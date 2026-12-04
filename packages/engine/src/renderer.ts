@@ -1,5 +1,6 @@
 import { flipRowsInPlace, resampleCells } from './cellops';
 import {
+  DEFAULT_EFFECTS,
   ROW_TABLE_STRIDE,
   effectsActive,
   fillRowTable,
@@ -199,6 +200,7 @@ const RASTER_UNIFORMS = [
   'uGrid',
   'uAtlasCols',
   'uGlyphCount',
+  'uBackground',
 ] as const;
 
 const RASTER_FX_UNIFORMS = [...RASTER_UNIFORMS, 'uRows', 'uSplitRed', 'uSplitBlue'] as const;
@@ -340,7 +342,7 @@ export function createRenderer(
   };
   // RGBA staging for the CPU colours (RGB8 is not a safe texture format for render targets).
   let rgba = new Uint8Array(cols * rows * 4).fill(255);
-  const effects: MutableEffects = { tear: 0, split: 0, scan: 0, seed: 0 };
+  const effects: MutableEffects = { ...DEFAULT_EFFECTS };
   // Per cell row: tear shift (cells) and scan gain, uploaded to the effects program's table.
   let rowTable = new Float32Array(rows * ROW_TABLE_STRIDE);
   let rowsNeutral = false; // the GPU table already holds the neutral values (shift 0, gain 1)
@@ -884,6 +886,13 @@ export function createRenderer(
     gl.useProgram(rp.program);
     gl.bindVertexArray(g.vao);
     gl.viewport(0, 0, w, h);
+    const bg = style.background;
+    gl.uniform3f(
+      (rp.u as Record<string, WebGLUniformLocation>).uBackground as WebGLUniformLocation,
+      bg[0] / 255,
+      bg[1] / 255,
+      bg[2] / 255,
+    );
     if (layoutDirty) {
       for (const lp of rasterPrograms(g)) {
         const u = lp.u as Record<string, WebGLUniformLocation>;
@@ -897,7 +906,7 @@ export function createRenderer(
     }
     if (fx) {
       const u = rp.u as Record<string, WebGLUniformLocation>;
-      const split = splitPixels(effects.split, layout.cellW);
+      const split = splitPixels(effects.split, layout.cellW, effects.splitCells);
       gl.uniform1i(u.uSplitRed as WebGLUniformLocation, splitRedPixels(split));
       gl.uniform1i(u.uSplitBlue as WebGLUniformLocation, splitBluePixels(split));
       // Bound on every fx draw (like the cell textures): a failed setGrid deletes the table it

@@ -43,7 +43,13 @@ describe('integer hash', () => {
 
 describe('normalizeEffects', () => {
   it('defaults to all zero', () => {
-    expect(normalizeEffects({})).toEqual({ tear: 0, split: 0, scan: 0, seed: 0 });
+    expect(normalizeEffects({})).toEqual({
+      tear: 0,
+      split: 0,
+      scan: 0,
+      seed: 0,
+      splitCells: SPLIT_MAX_CELLS,
+    });
     expect(effectsActive(DEFAULT_EFFECTS)).toBe(false);
   });
   it('clamps levels to 0..1 and keeps the base for NaN and non-numbers', () => {
@@ -336,18 +342,18 @@ describe('burst tail and normalisation', () => {
     expect(burstLevel(3.5, { start: 3, duration: Infinity })).toBe(0);
   });
   it('glitchBurstInto writes in place and agrees with glitchBurst', () => {
-    const out = { tear: 9, split: 9, scan: 9, seed: 9 };
+    const out = { tear: 9, split: 9, scan: 9, seed: 9, splitCells: 9 };
     const b = { start: 1, duration: 0.6, strength: 0.7, seed: 5 };
     const r = glitchBurstInto(out, 1.2, b);
     expect(r).toBe(out);
     expect(out).toEqual(glitchBurst(1.2, b));
     glitchBurstInto(out, 5, b);
-    expect(out).toEqual({ tear: 0, split: 0, scan: 0, seed: 5 });
+    expect(out).toEqual({ tear: 0, split: 0, scan: 0, seed: 5, splitCells: SPLIT_MAX_CELLS });
   });
   it('mergeEffectsInto clamps and keeps current values for bad input', () => {
-    const out = { tear: 0.5, split: 0.5, scan: 0.5, seed: 4 };
+    const out = { tear: 0.5, split: 0.5, scan: 0.5, seed: 4, splitCells: 2 };
     mergeEffectsInto(out, { tear: 7, split: Number.NaN, seed: -1 });
-    expect(out).toEqual({ tear: 1, split: 0.5, scan: 0.5, seed: 4294967295 });
+    expect(out).toEqual({ tear: 1, split: 0.5, scan: 0.5, seed: 4294967295, splitCells: 2 });
   });
 });
 
@@ -380,7 +386,7 @@ describe('row table', () => {
 describe('glitchBurst', () => {
   const burst = { start: 1, duration: 0.6, strength: 1, seed: 3 };
   it('is all zero levels at strength 0, outside the burst and for bad strength', () => {
-    const zero = { tear: 0, split: 0, scan: 0, seed: 3 };
+    const zero = { tear: 0, split: 0, scan: 0, seed: 3, splitCells: SPLIT_MAX_CELLS };
     expect(glitchBurst(1.2, { ...burst, strength: 0 })).toEqual(zero);
     expect(glitchBurst(0.5, burst)).toEqual(zero);
     expect(glitchBurst(1.6, burst)).toEqual(zero);
@@ -395,5 +401,35 @@ describe('glitchBurst', () => {
     const half = glitchBurst(1.2, { ...burst, strength: 0.5 });
     expect(half.tear).toBeCloseTo(0.5 * BURST_WEIGHTS.tear);
     expect(glitchBurst(1.2, { ...burst, strength: 9 }).tear).toBeCloseTo(BURST_WEIGHTS.tear);
+  });
+});
+
+describe('splitCells', () => {
+  it('defaults to SPLIT_MAX_CELLS and clamps to 0..SPLIT_LIMIT_CELLS', () => {
+    expect(DEFAULT_EFFECTS.splitCells).toBe(SPLIT_MAX_CELLS);
+    expect(normalizeEffects({}).splitCells).toBe(SPLIT_MAX_CELLS);
+    expect(normalizeEffects({ splitCells: 3.5 }).splitCells).toBe(3.5);
+    expect(normalizeEffects({ splitCells: -2 }).splitCells).toBe(0);
+    expect(normalizeEffects({ splitCells: 99 }).splitCells).toBe(8);
+    const base = normalizeEffects({ splitCells: 2.5 });
+    expect(normalizeEffects({ splitCells: Number.NaN }, base).splitCells).toBe(2.5);
+  });
+
+  it('splitPixels follows a custom width', () => {
+    expect(splitPixels(0, 10, 3.5)).toBe(0);
+    expect(splitPixels(1, 12, 3.5)).toBe(42);
+    expect(splitPixels(0.5, 11, 2.75)).toBe(Math.round(0.5 * 2.75 * 11));
+    let prev = -1;
+    for (let l = 0; l <= 1; l += 0.05) {
+      const v = splitPixels(l, 12, 4.25);
+      expect(v).toBeGreaterThanOrEqual(prev);
+      prev = v;
+    }
+  });
+
+  it('glitchBurst passes splitCells through and resets to the default', () => {
+    const b = { start: 0, duration: 1, strength: 1 };
+    expect(glitchBurst(0.5, { ...b, splitCells: 3.25 }).splitCells).toBe(3.25);
+    expect(glitchBurst(0.5, b).splitCells).toBe(SPLIT_MAX_CELLS);
   });
 });

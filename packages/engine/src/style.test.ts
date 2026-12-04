@@ -438,3 +438,32 @@ describe('new style parameters', () => {
     expect(c.stops[2]?.color).toEqual([255, 226, 176]);
   });
 });
+
+describe('background', () => {
+  it('defaults to black', () => {
+    expect(DEFAULT_STYLE.background).toEqual([0, 0, 0]);
+    expect(normalizeStyle({}).background).toEqual([0, 0, 0]);
+  });
+
+  it('clamps, rounds and ignores invalid values', () => {
+    expect(normalizeStyle({ background: [300, -5, 20.4] }).background).toEqual([255, 0, 20]);
+    const base = normalizeStyle({ background: [10, 0, 5] });
+    expect(normalizeStyle({ background: [Number.NaN, 1, 2] }, base).background).toEqual([10, 1, 2]);
+    expect(normalizeStyle({ background: [1, 2] as never }, base).background).toEqual([10, 0, 5]);
+  });
+
+  it('is not part of a preset, so applying one keeps the current background', () => {
+    const base = normalizeStyle({ background: [14, 5, 7] });
+    for (const preset of Object.values(PRESETS)) {
+      expect('background' in preset).toBe(false);
+      expect(normalizeStyle(preset, base).background).toEqual([14, 5, 7]);
+    }
+  });
+
+  it('survives a JSON round trip', () => {
+    const s = normalizeStyle({ background: [28, 4, 8] });
+    expect(normalizeStyle(JSON.parse(JSON.stringify(s)) as Partial<typeof s>).background).toEqual([
+      28, 4, 8,
+    ]);
+  });
+});

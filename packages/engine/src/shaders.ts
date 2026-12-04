@@ -47,22 +47,23 @@ uniform ivec2 uCell;         // cell size in pixels
 uniform ivec2 uGrid;         // cols, rows
 uniform int uAtlasCols;
 uniform int uGlyphCount;     // ramp length; indices are clamped to it
+uniform vec3 uBackground;    // colour of every pixel without glyph ink (0..1)
 
 out vec4 outColor;
 
 void main() {
   ivec2 p = ivec2(int(gl_FragCoord.x), uViewport.y - 1 - int(gl_FragCoord.y));
   ivec2 l = p - uOrigin;
-  outColor = vec4(0.0, 0.0, 0.0, 1.0);
+  outColor = vec4(uBackground, 1.0);
   if (l.x < 0 || l.y < 0) return;
   ivec2 c = l / uCell;
   if (c.x >= uGrid.x || c.y >= uGrid.y) return;
   int g = min(int(texelFetch(uGlyphs, c, 0).r), uGlyphCount - 1);
-  if (g <= 0) return; // empty cell: pure black
+  if (g <= 0) return; // empty cell: background
   ivec2 inCell = l - c * uCell;
   ivec2 t = ivec2(g % uAtlasCols, g / uAtlasCols) * uCell + inCell;
   float coverage = texelFetch(uAtlas, t, 0).a;
-  outColor = vec4(texelFetch(uColors, c, 0).rgb * coverage, 1.0);
+  outColor = vec4(texelFetch(uColors, c, 0).rgb * coverage + uBackground * (1.0 - coverage), 1.0);
 }
 `;
 
@@ -92,24 +93,27 @@ uniform int uAtlasCols;
 uniform int uGlyphCount;
 uniform int uSplitRed;       // pixels the red image moves right
 uniform int uSplitBlue;      // pixels green+blue move left
+uniform vec3 uBackground;    // colour of every pixel without glyph ink (0..1)
 
 out vec4 outColor;
 
-// Colour of one device pixel with the row's tear and scan applied (black outside the grid).
+// Colour of one device pixel with the row's tear and scan applied: glyph ink blended over the
+// background by coverage; the background alone outside the grid, in vacated and in empty cells.
+// Any offset works: the cell, row shift and glyph are looked up under the shifted pixel.
 vec3 shade(ivec2 p) {
   ivec2 l = p - uOrigin;
-  if (l.x < 0 || l.y < 0) return vec3(0.0);
+  if (l.x < 0 || l.y < 0) return uBackground;
   ivec2 c = l / uCell;
-  if (c.x >= uGrid.x || c.y >= uGrid.y) return vec3(0.0);
+  if (c.x >= uGrid.x || c.y >= uGrid.y) return uBackground;
   vec2 row = texelFetch(uRows, ivec2(0, c.y), 0).rg;
   ivec2 s = ivec2(c.x - int(row.x), c.y);
-  if (s.x < 0 || s.x >= uGrid.x) return vec3(0.0); // vacated by the shift: empty
+  if (s.x < 0 || s.x >= uGrid.x) return uBackground; // vacated by the shift: empty
   int g = min(int(texelFetch(uGlyphs, s, 0).r), uGlyphCount - 1);
-  if (g <= 0) return vec3(0.0);
+  if (g <= 0) return uBackground;
   ivec2 inCell = l - c * uCell;
   ivec2 t = ivec2(g % uAtlasCols, g / uAtlasCols) * uCell + inCell;
   float coverage = texelFetch(uAtlas, t, 0).a;
-  return texelFetch(uColors, s, 0).rgb * coverage * row.y;
+  return texelFetch(uColors, s, 0).rgb * row.y * coverage + uBackground * (1.0 - coverage);
 }
 
 void main() {

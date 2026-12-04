@@ -16,12 +16,16 @@ export interface Effects {
   readonly scan: number;
   /** Selects the pseudo-random band pattern (any integer, reduced to 32 bits). */
   readonly seed: number;
+  /**
+   * Total red-to-cyan separation at `split` level 1, in cell widths (0..SPLIT_LIMIT_CELLS,
+   * default SPLIT_MAX_CELLS). Caveat: at whole-cell separations each copy lands on the
+   * neighbouring glyph and the fringe cancels on uniform glyph fields, so prefer x.5 or x.75.
+   */
+  readonly splitCells: number;
 }
 
 /** Effects with writable fields, for hosts that reuse one object per frame. */
 export type MutableEffects = { -readonly [K in keyof Effects]: Effects[K] };
-
-export const DEFAULT_EFFECTS: Effects = Object.freeze({ tear: 0, split: 0, scan: 0, seed: 0 });
 
 // --- constants -----------------------------------------------------------------------------------
 
@@ -56,6 +60,16 @@ export const TEAR_THRESHOLD_SCALE = 65536;
  * glyph and the fringe cancels in uniform glyph fields.
  */
 export const SPLIT_MAX_CELLS = 0.75;
+/** Upper bound of `Effects.splitCells`. */
+export const SPLIT_LIMIT_CELLS = 8;
+
+export const DEFAULT_EFFECTS: Effects = Object.freeze({
+  tear: 0,
+  split: 0,
+  scan: 0,
+  seed: 0,
+  splitCells: SPLIT_MAX_CELLS,
+});
 
 /** Scan bands: count, travel speed (grid heights per second), half height (grid fraction), strength. */
 export const SCAN_BANDS = 4;
@@ -70,6 +84,11 @@ export const SCAN_EDGE = 3;
 const level01 = (v: unknown, fallback: number): number =>
   typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : fallback;
 
+const splitCellsOr = (v: unknown, fallback: number): number =>
+  typeof v === 'number' && Number.isFinite(v)
+    ? Math.min(SPLIT_LIMIT_CELLS, Math.max(0, v))
+    : fallback;
+
 /**
  * Merges a patch into `out` in place (no allocation): levels are clamped to 0..1, non-finite
  * values keep the current value of `out`, the seed is reduced to an unsigned 32-bit integer.
@@ -78,6 +97,7 @@ export function mergeEffectsInto(out: MutableEffects, patch: Partial<Effects>): 
   out.tear = level01(patch.tear, out.tear);
   out.split = level01(patch.split, out.split);
   out.scan = level01(patch.scan, out.scan);
+  out.splitCells = splitCellsOr(patch.splitCells, out.splitCells);
   if (typeof patch.seed === 'number' && Number.isFinite(patch.seed)) {
     out.seed = Math.trunc(patch.seed) >>> 0;
   }
@@ -157,8 +177,12 @@ export function tearShift(row: number, step: number, seed: number, level: number
 }
 
 /** Total red/blue separation in whole device pixels; ramps from 0 with the level. */
-export function splitPixels(level: number, cellW: number): number {
-  return level > 0 ? Math.round(level * SPLIT_MAX_CELLS * cellW) : 0;
+export function splitPixels(
+  level: number,
+  cellW: number,
+  splitCells: number = SPLIT_MAX_CELLS,
+): number {
+  return level > 0 ? Math.round(level * splitCells * cellW) : 0;
 }
 
 /** Pixels the red channel image is moved right; green and blue move left by `splitBluePixels`. */
@@ -262,6 +286,8 @@ export interface GlitchBurst extends BurstShape {
   strength: number;
   /** Band pattern seed, default 0. */
   seed?: number;
+  /** Total red/cyan separation at full split, in cell widths; default SPLIT_MAX_CELLS. */
+  splitCells?: number;
 }
 
 /**
@@ -282,10 +308,14 @@ export function glitchBurstInto(
   out.split = k * BURST_WEIGHTS.split;
   out.scan = k * BURST_WEIGHTS.scan;
   out.seed = 0;
-  return mergeEffectsInto(out, { seed: burst.seed ?? 0 });
+  out.splitCells = SPLIT_MAX_CELLS;
+  return mergeEffectsInto(out, {
+    seed: burst.seed ?? 0,
+    splitCells: burst.splitCells ?? SPLIT_MAX_CELLS,
+  });
 }
 
 /** Effects for one glitch burst at `time`: all-zero levels outside the burst or at strength 0. */
 export function glitchBurst(time: number, burst: GlitchBurst): Effects {
-  return Object.freeze(glitchBurstInto({ tear: 0, split: 0, scan: 0, seed: 0 }, time, burst));
+  return Object.freeze(glitchBurstInto({ ...DEFAULT_EFFECTS }, time, burst));
 }

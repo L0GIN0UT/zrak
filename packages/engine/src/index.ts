@@ -2,6 +2,8 @@ export { createRenderer } from './renderer';
 export type { CellGrid, Renderer, RendererOptions } from './renderer';
 export {
   DEFAULT_EFFECTS,
+  SPLIT_LIMIT_CELLS,
+  SPLIT_MAX_CELLS,
   burstLevel,
   effectsActive,
   glitchBurst,

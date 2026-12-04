@@ -61,10 +61,16 @@ export interface Style {
   readonly dither: number;
   readonly invert: boolean;
   readonly color: ColorMode;
+  /**
+   * sRGB 0..255 colour of every pixel not covered by glyph ink: empty cells, gaps inside cells
+   * and the letterbox around the grid. Glyph ink is blended over it by coverage. Default black;
+   * not part of the presets. Does not affect the cell grid.
+   */
+  readonly background: RGB;
 }
 
 /** A look: everything except the charset, which is chosen independently. */
-export type PresetStyle = Omit<Style, 'charset'>;
+export type PresetStyle = Omit<Style, 'charset' | 'background'>;
 
 export const MAX_PALETTE_STOPS = 8;
 
@@ -182,6 +188,7 @@ export const DEFAULT_STYLE: Style = deepFreeze<Style>({
   dither: 0,
   invert: false,
   color: WHITE_PALETTE,
+  background: [0, 0, 0],
 });
 
 /** 'luma' | 'saturation' | number -> number in 0..1, or `fallback` for anything else. */
@@ -189,6 +196,11 @@ function colorBy(v: unknown, fallback: number): number {
   if (v === 'luma') return 0;
   if (v === 'saturation') return 1;
   return num(v, STYLE_LIMITS.colorBy, fallback);
+}
+
+function normalizeBackground(v: unknown, base: RGB): RGB {
+  if (!Array.isArray(v) || v.length < 3) return base;
+  return [0, 1, 2].map((k) => Math.round(num(v[k], [0, 255], base[k] ?? 0))) as unknown as RGB;
 }
 
 function normalizeColor(c: unknown, base: ColorMode): ColorMode {
@@ -244,6 +256,7 @@ export function normalizeStyle(patch: Partial<Style>, base: Style = DEFAULT_STYL
     dither: num(patch.dither, STYLE_LIMITS.dither, base.dither),
     invert: typeof patch.invert === 'boolean' ? patch.invert : base.invert,
     color: patch.color === undefined ? base.color : normalizeColor(patch.color, base.color),
+    background: normalizeBackground(patch.background, base.background),
   });
 }
 

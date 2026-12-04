@@ -125,3 +125,23 @@ describe('effects shader reads a row table and has no effect maths', () => {
     expect(FRAGMENT_SHADER_FX).toContain('texelFetch(uRows, ivec2(0, c.y), 0).rg');
   });
 });
+
+describe('background colour', () => {
+  const OVER_BACKGROUND = '* coverage + uBackground * (1.0 - coverage)';
+
+  it('both raster shaders composite glyph ink over the background', () => {
+    for (const shader of [FRAGMENT_SHADER, FRAGMENT_SHADER_FX]) {
+      expect(shader).toContain('uniform vec3 uBackground;');
+      expect(shader.split(OVER_BACKGROUND).length - 1).toBe(1);
+    }
+  });
+  it('pixels without ink are the bare background', () => {
+    // Plain path: the default written before the grid test, kept for the letterbox and empty cells.
+    expect(FRAGMENT_SHADER).toContain('outColor = vec4(uBackground, 1.0);');
+    // Effects path: left/top of the grid, right/bottom of it, vacated by a tear, empty cell.
+    expect(FRAGMENT_SHADER_FX.match(/return uBackground;/g)?.length).toBe(4);
+  });
+  it('scan gain scales the ink only', () => {
+    expect(FRAGMENT_SHADER_FX).toContain(`.rgb * row.y ${OVER_BACKGROUND}`);
+  });
+});
