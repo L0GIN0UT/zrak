@@ -22,6 +22,14 @@ export type ColorMode =
       readonly stops: readonly PaletteStop[];
       /** 0 = hard steps between stops, 1 = linear blend. */
       readonly blend: number;
+      /**
+       * What drives the palette coordinate, 0..1 (default 0). 0 = luminance only. Above 0 the
+       * coordinate becomes `q * (1 - colorBy * saturation)` (see `paletteCoord`): saturated
+       * source areas move toward the low end of the palette, desaturated bright areas keep
+       * the high end. Glyph density is always luminance only. On input the strings 'luma'
+       * (0) and 'saturation' (1) are accepted too (JSON friendly); the stored value is a number.
+       */
+      readonly colorBy?: number;
     }
   | {
       /** Cell colour from the source, normalised so its brightest channel is 1 (hue kept). */
@@ -41,6 +49,16 @@ export interface Style {
   readonly blackThreshold: number;
   /** 0..1: local contrast and thin-line preservation (see `applyDetail`). */
   readonly detail: number;
+  /**
+   * 0..1: rolls off the top of the tone curve (see `applyShoulder`) so bright flat areas sit
+   * in the upper-middle of the ramp and the densest glyph is left for specular highlights.
+   */
+  readonly shoulder: number;
+  /**
+   * 0..1: static ordered dither (Bayer 4x4 by cell coordinates, see `ditherBrightness`), up to
+   * +-0.5 ramp step times this value. 0 = off. Identical every frame.
+   */
+  readonly dither: number;
   readonly invert: boolean;
   readonly color: ColorMode;
 }
@@ -56,6 +74,40 @@ export const DETAIL_LOCAL = 1;
 /** The coarse luma tap is read this many mip levels above the cell-footprint level. */
 export const DETAIL_COARSE_LOD = 3;
 
+/** Rec. 709 luma weights (linear light). */
+export const LUMA_WEIGHTS: RGB = [0.2126, 0.7152, 0.0722];
+
+/** sRGB OETF constants. */
+export const SRGB = {
+  linearSlope: 12.92,
+  scale: 1.055,
+  offset: 0.055,
+  gamma: 2.4,
+  /** Linear value at which the OETF switches from the linear segment to the power segment. */
+  cutoff: 0.0031308,
+} as const;
+
+/** Epsilons guarding the palette divisions; shared with the GLSL palette(). */
+export const PALETTE_EPS_AT = 1e-5;
+export const PALETTE_EPS_BLEND = 1e-4;
+/** Guards the hue normalisation and the saturation division. */
+export const COLOR_EPS = 1e-4;
+
+/**
+ * Shoulder: `f(v) = v - s * SHOULDER_GAIN * v^SHOULDER_POWER * (1 - v)`. The correction term
+ * vanishes at 0 and 1 (endpoints fixed) and its steepest slope is below 1 for
+ * SHOULDER_GAIN < 5.37, so f is monotonic for every s in 0..1. The POWER = 6 form leaves the
+ * lower half almost untouched and pulls v = 0.9 down to about 0.63 at s = 1.
+ */
+export const SHOULDER_GAIN = 5;
+export const SHOULDER_POWER = 6;
+
+/**
+ * Bayer 4x4 ranks, row-major (rank 0..15). The dither offset of a cell is
+ * `((rank + 0.5) / 16 - 0.5) * dither` ramp steps: in [-0.47, +0.47] and zero-mean over a block.
+ */
+export const BAYER_4X4: readonly number[] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
 /**
  * Named charsets. Order inside a string is irrelevant (the ramp is sorted by measured ink
  * coverage); the leading space documents that slot 0 of every ramp is the empty cell.
@@ -65,6 +117,11 @@ export const DETAIL_COARSE_LOD = 3;
 export const CHARSETS = Object.freeze({
   /** Short, tonal ramp: reads as texture rather than letters. */
   symbols: ' .:-=+*#%@',
+  /**
+   * `symbols` plus ` , ; $ &`: finer steps on smooth gradients. The ramp order comes from
+   * measured ink, not from the position in this string.
+   */
+  extended: ' .:-=+*#%@,;$&',
   /** Full printable ASCII. */
   ascii: ` ${Array.from({ length: 94 }, (_, i) => String.fromCharCode(33 + i)).join('')}`,
 } as const);
@@ -79,7 +136,10 @@ export const STYLE_LIMITS = {
   gamma: [0.2, 5],
   blackThreshold: [0, 0.95],
   detail: [0, 1],
+  shoulder: [0, 1],
+  dither: [0, 1],
   blend: [0, 1],
+  colorBy: [0, 1],
 } as const;
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
@@ -103,6 +163,7 @@ export const WHITE_PALETTE: ColorMode = deepFreeze<ColorMode>({
   mode: 'palette',
   stops: WHITE_PALETTE_STOPS,
   blend: 1,
+  colorBy: 0,
 });
 
 const SOURCE_COLOR: ColorMode = deepFreeze<ColorMode>({ mode: 'source' });
@@ -117,16 +178,25 @@ export const DEFAULT_STYLE: Style = deepFreeze<Style>({
   gamma: 1,
   blackThreshold: 0.1,
   detail: DEFAULT_DETAIL,
+  shoulder: 0,
+  dither: 0,
   invert: false,
   color: WHITE_PALETTE,
 });
+
+/** 'luma' | 'saturation' | number -> number in 0..1, or `fallback` for anything else. */
+function colorBy(v: unknown, fallback: number): number {
+  if (v === 'luma') return 0;
+  if (v === 'saturation') return 1;
+  return num(v, STYLE_LIMITS.colorBy, fallback);
+}
 
 function normalizeColor(c: unknown, base: ColorMode): ColorMode {
   if (typeof c !== 'object' || c === null) return base;
   const mode = (c as { mode?: unknown }).mode;
   if (mode === 'source') return SOURCE_COLOR;
   if (mode === 'palette') {
-    const p = c as { stops?: unknown; blend?: unknown };
+    const p = c as { stops?: unknown; blend?: unknown; colorBy?: unknown };
     const baseStops = base.mode === 'palette' ? base.stops : WHITE_PALETTE_STOPS;
     const stops: PaletteStop[] = [];
     if (Array.isArray(p.stops)) {
@@ -147,6 +217,7 @@ function normalizeColor(c: unknown, base: ColorMode): ColorMode {
       mode: 'palette',
       stops: (stops.length > 0 ? stops : baseStops).slice(0, MAX_PALETTE_STOPS),
       blend: num(p.blend, STYLE_LIMITS.blend, base.mode === 'palette' ? base.blend : 1),
+      colorBy: colorBy(p.colorBy, base.mode === 'palette' ? (base.colorBy ?? 0) : 0),
     };
   }
   return base;
@@ -169,6 +240,8 @@ export function normalizeStyle(patch: Partial<Style>, base: Style = DEFAULT_STYL
     gamma: num(patch.gamma, STYLE_LIMITS.gamma, base.gamma),
     blackThreshold: num(patch.blackThreshold, STYLE_LIMITS.blackThreshold, base.blackThreshold),
     detail: num(patch.detail, STYLE_LIMITS.detail, base.detail),
+    shoulder: num(patch.shoulder, STYLE_LIMITS.shoulder, base.shoulder),
+    dither: num(patch.dither, STYLE_LIMITS.dither, base.dither),
     invert: typeof patch.invert === 'boolean' ? patch.invert : base.invert,
     color: patch.color === undefined ? base.color : normalizeColor(patch.color, base.color),
   });
@@ -187,8 +260,8 @@ export function samplePalette(
     const b = stops[i];
     const a = stops[i - 1];
     if (!a || !b || t > b.at) continue;
-    const s = (t - a.at) / Math.max(b.at - a.at, 1e-5);
-    const u = clamp((s - 0.5) / Math.max(blend, 1e-4) + 0.5, 0, 1);
+    const s = (t - a.at) / Math.max(b.at - a.at, PALETTE_EPS_AT);
+    const u = clamp((s - 0.5) / Math.max(blend, PALETTE_EPS_BLEND) + 0.5, 0, 1);
     return [
       a.color[0] + (b.color[0] - a.color[0]) * u,
       a.color[1] + (b.color[1] - a.color[1]) * u,
@@ -200,12 +273,14 @@ export function samplePalette(
 
 /** sRGB OETF: linear 0..1 -> encoded 0..1. */
 export function srgbEncode(x: number): number {
-  return x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
+  return x <= SRGB.cutoff
+    ? SRGB.linearSlope * x
+    : SRGB.scale * Math.pow(x, 1 / SRGB.gamma) - SRGB.offset;
 }
 
 /** Rec. 709 luminance of linear RGB. */
 export function linearLuminance(r: number, g: number, b: number): number {
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return LUMA_WEIGHTS[0] * r + LUMA_WEIGHTS[1] * g + LUMA_WEIGHTS[2] * b;
 }
 
 /**
@@ -221,6 +296,52 @@ export function applyDetail(mean: number, max: number, coarse: number, detail: n
     0,
     1,
   );
+}
+
+/**
+ * Highlight shoulder on encoded brightness 0..1 (after invert, before the black threshold):
+ * identity at s = 0, f(0) = 0, f(1) = 1, smooth and monotonic. Mirrors the GLSL convert pass.
+ */
+export function applyShoulder(v: number, shoulder: number): number {
+  const v2 = v * v;
+  const v6 = v2 * v2 * v2; // SHOULDER_POWER = 6
+  return v - shoulder * SHOULDER_GAIN * v6 * (1 - v);
+}
+
+/** Bayer 4x4 dither offset of cell (x, y) in ramp steps, in (-0.5, 0.5); zero-mean per 4x4 block. */
+export function bayerOffset(x: number, y: number): number {
+  const rank = BAYER_4X4[((y & 3) << 2) | (x & 3)] ?? 0;
+  return (rank + 0.5) / 16 - 0.5;
+}
+
+/**
+ * Dithers a post-threshold brightness `q` (0 = empty cell, otherwise (0, 1]) for cell (x, y).
+ * `rampStep` is the brightness width of one ramp step. An empty cell stays empty. Static: no
+ * time term. Mirrors the GLSL convert pass.
+ */
+export function ditherBrightness(
+  q: number,
+  x: number,
+  y: number,
+  dither: number,
+  rampStep: number,
+): number {
+  if (!(q > 0)) return 0;
+  return clamp(q + dither * bayerOffset(x, y) * rampStep, 0, 1);
+}
+
+/** HSV-style saturation (max - min) / max of an encoded colour; 0 for black. */
+export function saturationOf(r: number, g: number, b: number): number {
+  const mx = Math.max(r, g, b);
+  return (mx - Math.min(r, g, b)) / Math.max(mx, COLOR_EPS);
+}
+
+/**
+ * Palette coordinate from the post-threshold luminance `q` and the source `saturation` (both
+ * 0..1): `q * (1 - colorBy * saturation)`. colorBy 0 = luminance only.
+ */
+export function paletteCoord(q: number, saturation: number, colorBy: number): number {
+  return q * (1 - colorBy * saturation);
 }
 
 /**
@@ -241,6 +362,7 @@ export function toneMap(
   v = clamp((v - 0.5) * style.contrast + 0.5, 0, 1);
   v = Math.pow(v, 1 / style.gamma);
   if (style.invert) v = 1 - v;
+  v = applyShoulder(v, style.shoulder);
   if (v <= style.blackThreshold) return 0;
   return (v - style.blackThreshold) / (1 - style.blackThreshold);
 }
@@ -251,54 +373,69 @@ export type PresetName = 'crimson' | 'mono' | 'amber' | 'source';
  * The four built-in looks, deeply frozen. They carry no charset, so `setStyle(PRESETS.x)`
  * never resets a custom one. Spread to customise: `{ ...PRESETS.crimson, detail: 0.3 }`.
  *
- * Gamma values are > 1 on purpose: mid tones (an iris at ~0.45 luma) must land on mid-density
- * glyphs instead of sparse punctuation.
+ * Gamma values are >= 1 on purpose: mid tones (an iris at ~0.45 luma) must land on mid-density
+ * glyphs instead of sparse punctuation. The shoulder then keeps flat highlights (a sclera at
+ * ~0.9 encoded) around 0.65 of the ramp so the densest glyph is left for real highlights, and
+ * the dither smooths the ~9 visible steps of the 10-glyph ramp.
  */
 export const PRESETS: Readonly<Record<PresetName, PresetStyle>> = deepFreeze({
-  // Ref 1: black / crimson / white. Shadows empty, mid tones crimson, highlights white; the
-  // crimson -> white switch sits at 0.60 of the post-threshold axis.
+  // Ref 1: black / crimson / white. Shadows empty, saturated or dark areas crimson, bright
+  // desaturated areas white. colorBy 0.65 makes the palette coordinate q * (1 - 0.65 * saturation):
+  // dark iris fibres (saturation ~0.7, q ~0.25) land at ~0.14 = crimson, bright fibres at ~0.36 =
+  // pink-white, and a sclera (saturation ~0.07, q ~0.65) at ~0.6, well above the white stop so a
+  // small change in luminance cannot flip a flat highlight between white and crimson.
   crimson: {
     exposure: 0,
-    contrast: 1.1,
-    gamma: 1.25,
+    contrast: 1.05,
+    gamma: 1.1,
     blackThreshold: 0.1,
     detail: DEFAULT_DETAIL,
+    shoulder: 0.85,
+    dither: 0.35,
     invert: false,
     color: {
       mode: 'palette',
       stops: [
         { at: 0, color: [58, 6, 16] }, // shadow #3A0610
-        { at: 0.22, color: [179, 18, 45] }, // mid #B3122D
-        { at: 0.5, color: [179, 18, 45] },
-        { at: 0.7, color: [244, 238, 238] }, // highlight #F4EEEE
+        { at: 0.12, color: [179, 18, 45] }, // mid #B3122D
+        { at: 0.28, color: [179, 18, 45] },
+        { at: 0.42, color: [244, 238, 238] }, // highlight #F4EEEE
       ],
       blend: 0.8,
+      colorBy: 0.65,
     },
   },
+  // Gradient test: full dither so the ramp reads as a continuous tone.
   mono: {
     exposure: 0,
     contrast: 1.05,
     gamma: 1.1,
     blackThreshold: 0.08,
     detail: DEFAULT_DETAIL,
+    shoulder: 0.5,
+    dither: 1,
     invert: false,
     color: WHITE_PALETTE,
   },
-  // Ref 2: amber on black.
+  // Ref 2: amber on black, with a cream tone on the top ~15 % so highlights do not go flat orange.
   amber: {
     exposure: 0,
     contrast: 1.1,
-    gamma: 1.2,
+    gamma: 1.1,
     blackThreshold: 0.1,
     detail: DEFAULT_DETAIL,
+    shoulder: 0.6,
+    dither: 0.7,
     invert: false,
     color: {
       mode: 'palette',
       stops: [
         { at: 0, color: [200, 120, 42] }, // mid #C8782A
-        { at: 1, color: [255, 179, 71] }, // peak #FFB347
+        { at: 0.55, color: [255, 179, 71] }, // peak #FFB347
+        { at: 0.85, color: [255, 226, 176] }, // cream #FFE2B0
       ],
       blend: 1,
+      colorBy: 0,
     },
   },
   source: {
@@ -307,6 +444,8 @@ export const PRESETS: Readonly<Record<PresetName, PresetStyle>> = deepFreeze({
     gamma: 1.15,
     blackThreshold: 0.1,
     detail: DEFAULT_DETAIL,
+    shoulder: 0.5,
+    dither: 0.5,
     invert: false,
     color: SOURCE_COLOR,
   },

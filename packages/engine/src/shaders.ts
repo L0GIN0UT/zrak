@@ -1,4 +1,24 @@
-import { DETAIL_COARSE_LOD, DETAIL_LOCAL, DETAIL_THIN, MAX_PALETTE_STOPS } from './style';
+import { LUT_SIZE } from './ramp';
+import {
+  BAYER_4X4,
+  COLOR_EPS,
+  DETAIL_COARSE_LOD,
+  DETAIL_LOCAL,
+  DETAIL_THIN,
+  LUMA_WEIGHTS,
+  MAX_PALETTE_STOPS,
+  PALETTE_EPS_AT,
+  PALETTE_EPS_BLEND,
+  SHOULDER_GAIN,
+  SHOULDER_POWER,
+  SRGB,
+} from './style';
+
+/** GLSL float literal with full round-trip precision (never truncated, always has a point or exponent). */
+export function glslFloat(n: number): string {
+  const t = String(n);
+  return /[.e]/i.test(t) ? t : `${t}.0`;
+}
 
 export const VERTEX_SHADER = `#version 300 es
 // Full-screen triangle generated from gl_VertexID: no vertex buffers.
@@ -46,14 +66,34 @@ void main() {
 }
 `;
 
+/**
+ * Premultiply pass: straight-alpha source (SRGB8_ALPHA8, sampled as linear) -> linear
+ * premultiplied colour, written to level 0 of the mipmapped source texture (also
+ * SRGB8_ALPHA8, so the write re-encodes to sRGB and later samples decode back to linear).
+ * Mips are then generated from premultiplied linear data, so a cell covering half-transparent
+ * content gets mean(rgb * a), and colour hidden under alpha 0 contributes nothing.
+ */
+export const PREMULTIPLY_SHADER = `#version 300 es
+precision highp float;
+precision highp sampler2D;
+
+uniform sampler2D uRaw; // SRGB8_ALPHA8, straight alpha, no mips
+out vec4 outColor;
+
+void main() {
+  vec4 t = texelFetch(uRaw, ivec2(gl_FragCoord.xy), 0);
+  outColor = vec4(t.rgb * t.a, t.a);
+}
+`;
+
 /** Taps per axis inside a cell; the shader's TAPS constant is generated from it. */
 export const CONVERT_TAPS = 4;
 
 /**
  * Convert pass: renders a cols x rows target, one fragment per cell, into two attachments
  * (glyph index R16UI, colour RGBA8). The source is an sRGB8_ALPHA8 mipmapped texture, so
- * every tap returns linear light already filtered in linear space; alpha is applied per tap in
- * linear light (composite over black). Each cell averages TAPS x TAPS trilinear taps spread
+ * every tap returns linear light already filtered in linear space. The texture holds PREMULTIPLIED
+ * data (see PREMULTIPLY_SHADER), i.e. the source composited over black. Each cell averages TAPS x TAPS trilinear taps spread
  * over its footprint at the mip level whose texel is 1/TAPS of the cell: an area average, no
  * aliasing on high-resolution input. The same taps give the brightest tap (thin-line
  * preservation); one more tap DETAIL_COARSE_LOD levels up gives the neighbourhood luma (local
@@ -65,7 +105,7 @@ precision highp int;
 precision highp sampler2D;
 precision highp usampler2D;
 
-uniform sampler2D uSrc;      // SRGB8_ALPHA8 + mipmaps: sampled rgb is linear, straight alpha
+uniform sampler2D uSrc;      // SRGB8_ALPHA8 + mipmaps: sampled rgb is linear and premultiplied
 uniform usampler2D uLut;     // R16UI 256x1: brightness -> glyph index
 uniform ivec2 uGrid;
 uniform vec2 uSrcOrigin;     // source UV at the grid's top-left
@@ -76,6 +116,10 @@ uniform float uContrast;
 uniform float uInvGamma;
 uniform float uThreshold;
 uniform float uDetail;
+uniform float uShoulder;
+uniform float uDither;
+uniform float uRampStep;     // brightness width of one ramp step
+uniform float uColorBy;      // palette coordinate: 0 luminance .. 1 luminance * (1 - saturation)
 uniform int uInvert;
 uniform int uColorMode;      // 0 palette, 1 source
 uniform vec3 uPalColor[${MAX_PALETTE_STOPS}];
@@ -87,14 +131,41 @@ layout(location = 0) out uvec4 outGlyph;
 layout(location = 1) out vec4 outColor;
 
 const int TAPS = ${CONVERT_TAPS};
-const float DETAIL_THIN = ${DETAIL_THIN.toFixed(4)};
-const float DETAIL_LOCAL = ${DETAIL_LOCAL.toFixed(4)};
-const float COARSE_LOD = ${DETAIL_COARSE_LOD.toFixed(1)};
-const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+const float DETAIL_THIN = ${glslFloat(DETAIL_THIN)};
+const float DETAIL_LOCAL = ${glslFloat(DETAIL_LOCAL)};
+const float COARSE_LOD = ${glslFloat(DETAIL_COARSE_LOD)};
+const vec3 LUMA = vec3(${LUMA_WEIGHTS.map(glslFloat).join(', ')});
+const float SRGB_SLOPE = ${glslFloat(SRGB.linearSlope)};
+const float SRGB_SCALE = ${glslFloat(SRGB.scale)};
+const float SRGB_OFFSET = ${glslFloat(SRGB.offset)};
+const float SRGB_GAMMA = ${glslFloat(SRGB.gamma)};
+const float SRGB_CUTOFF = ${glslFloat(SRGB.cutoff)};
+const float SHOULDER_GAIN = ${glslFloat(SHOULDER_GAIN)};
+const int SHOULDER_POWER = ${SHOULDER_POWER};
+const float EPS_AT = ${glslFloat(PALETTE_EPS_AT)};
+const float EPS_BLEND = ${glslFloat(PALETTE_EPS_BLEND)};
+const float EPS_COLOR = ${glslFloat(COLOR_EPS)};
+const float LUT_MAX = ${glslFloat(LUT_SIZE - 1)};
+const int BAYER[16] = int[16](${BAYER_4X4.join(', ')});
 
 vec3 encode(vec3 x) {
   x = clamp(x, 0.0, 1.0);
-  return mix(12.92 * x, 1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, x));
+  return mix(
+    SRGB_SLOPE * x,
+    SRGB_SCALE * pow(x, vec3(1.0 / SRGB_GAMMA)) - SRGB_OFFSET,
+    step(SRGB_CUTOFF, x));
+}
+
+// v - s * GAIN * v^POWER * (1 - v); mirrors applyShoulder() in style.ts.
+float shoulder(float v, float s) {
+  float p = v;
+  for (int i = 1; i < SHOULDER_POWER; i++) p *= v;
+  return v - s * SHOULDER_GAIN * p * (1.0 - v);
+}
+
+// Zero-mean static Bayer offset of a cell in ramp steps; mirrors bayerOffset().
+float bayer(ivec2 cell) {
+  return (float(BAYER[((cell.y & 3) << 2) | (cell.x & 3)]) + 0.5) / 16.0 - 0.5;
 }
 
 float encode1(float y) {
@@ -107,8 +178,8 @@ vec3 palette(float t) {
     if (i >= uPalCount) break;
     if (t <= uPalAt[i]) {
       float a = uPalAt[i - 1];
-      float s = (t - a) / max(uPalAt[i] - a, 1e-5);
-      s = clamp((s - 0.5) / max(uPalBlend, 1e-4) + 0.5, 0.0, 1.0);
+      float s = (t - a) / max(uPalAt[i] - a, EPS_AT);
+      s = clamp((s - 0.5) / max(uPalBlend, EPS_BLEND) + 0.5, 0.0, 1.0);
       return mix(uPalColor[i - 1], uPalColor[i], s);
     }
   }
@@ -129,7 +200,7 @@ void main() {
       vec2 uv = uSrcOrigin + g * uSrcSpan;
       if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
         vec4 t = textureLod(uSrc, uv, uLod);
-        vec3 c = t.rgb * t.a;
+        vec3 c = t.rgb; // already premultiplied
         acc += c;
         yMax = max(yMax, dot(c, LUMA));
         w += 1.0;
@@ -145,7 +216,7 @@ void main() {
     vec2 centre = clamp(uSrcOrigin + ((vec2(cell) + 0.5) / vec2(uGrid)) * uSrcSpan, 0.0, 1.0);
     vec4 ct = textureLod(uSrc, centre, uLod + COARSE_LOD);
     float eMax = encode1(yMax * uGain);
-    float eCoarse = encode1(dot(ct.rgb * ct.a, LUMA) * uGain);
+    float eCoarse = encode1(dot(ct.rgb, LUMA) * uGain);
     v = clamp(
       eMean + DETAIL_THIN * uDetail * (eMax - eMean) + DETAIL_LOCAL * uDetail * (eMean - eCoarse),
       0.0, 1.0);
@@ -153,19 +224,27 @@ void main() {
   v = clamp((v - 0.5) * uContrast + 0.5, 0.0, 1.0);
   v = pow(v, uInvGamma);
   if (uInvert != 0) v = 1.0 - v;
-  if (v <= uThreshold) return; // black is empty
+  v = shoulder(v, uShoulder);
+  if (v <= uThreshold) return; // black is empty; dither below never lifts a cell out of it
 
   float q = (v - uThreshold) / (1.0 - uThreshold);
-  int k = int(q * 255.0 + 0.5);
+  // Static ordered dither on the glyph lookup only; colour keeps the undithered q.
+  float qd = clamp(q + uDither * bayer(cell) * uRampStep, 0.0, 1.0);
+  int k = int(qd * LUT_MAX + 0.5);
   outGlyph = uvec4(texelFetch(uLut, ivec2(k, 0), 0).r, 0u, 0u, 0u);
 
   vec3 col;
   if (uColorMode == 0) {
-    col = palette(q);
+    float sat = 0.0;
+    if (uColorBy > 0.0) {
+      vec3 e = encode(lin);
+      sat = (max(e.r, max(e.g, e.b)) - min(e.r, min(e.g, e.b))) / max(max(e.r, max(e.g, e.b)), EPS_COLOR);
+    }
+    col = palette(q * (1.0 - uColorBy * sat));
   } else {
     // Hue only: the brightest channel is 1, glyph density carries the brightness.
     col = encode(lin);
-    col /= max(max(col.r, max(col.g, col.b)), 1e-4);
+    col /= max(max(col.r, max(col.g, col.b)), EPS_COLOR);
   }
   outColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }

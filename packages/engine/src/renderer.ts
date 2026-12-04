@@ -2,7 +2,13 @@ import { assertFontAvailable, createAtlas, createRamp, type Atlas, type FontSpec
 import { fitSourceRect, sourceLod, type FitMode } from './fit';
 import { computeLayout, gridAspect, type GridLayout } from './layout';
 import { LUT_SIZE, type Ramp } from './ramp';
-import { CONVERT_SHADER, CONVERT_TAPS, FRAGMENT_SHADER, VERTEX_SHADER } from './shaders';
+import {
+  CONVERT_SHADER,
+  CONVERT_TAPS,
+  FRAGMENT_SHADER,
+  PREMULTIPLY_SHADER,
+  VERTEX_SHADER,
+} from './shaders';
 import { MAX_PALETTE_STOPS, normalizeStyle, type Style } from './style';
 
 export interface RendererOptions {
@@ -24,7 +30,15 @@ export interface RendererOptions {
   onContextLost?: () => void;
   /** The context was restored and all GPU state rebuilt; the next draw() shows the image. */
   onContextRestored?: () => void;
-  /** Rebuilding the GPU state after a context restore failed; the renderer stays `lost`. */
+  /**
+   * A failure that happens outside a call the host made: rebuilding the GPU state after a
+   * context restore failed (the renderer stays `lost`), the glyph atlas could not be built for
+   * the current layout, or the source could not be uploaded (e.g. a video grew past the texture
+   * limit). Each failure is reported once and latched: drawing does not retry (and does not
+   * throw) until the next layout, font, charset or source change. Without a handler the first
+   * atlas or source failure is thrown from `draw()` instead, and a failed context restore is
+   * logged with `console.error` (there is no caller to throw to).
+   */
   onError?: (err: unknown) => void;
 }
 
@@ -74,6 +88,13 @@ export interface Renderer {
   /**
    * Uses `source` (image, bitmap, video, canvas) as the cell producer; null returns to `cells`.
    * Throws synchronously for a closed ImageBitmap or a source larger than the GPU texture limit.
+   *
+   * Alpha: the source is read as STRAIGHT (non-premultiplied) alpha in sRGB and premultiplied
+   * in linear light on the GPU. The `UNPACK_*` pixel-store flags are ignored for ImageBitmap,
+   * so a bitmap must be created with `createImageBitmap(src, { premultiplyAlpha: 'none' })`;
+   * a premultiplied bitmap would be darkened twice at soft edges. Leave its
+   * `colorSpaceConversion` at the default so wide-gamut photos are converted to sRGB.
+   * Fully transparent areas become empty cells.
    */
   setSource(source: TexImageSource | null): void;
   /** Marks the source as changed (a new video frame, a redrawn canvas); re-uploaded on the next draw. */
@@ -97,7 +118,12 @@ interface Gpu {
   readonly colorTex: WebGLTexture;
   readonly lutTex: WebGLTexture;
   readonly atlasTex: WebGLTexture;
+  readonly premul: Program;
+  readonly srcFbo: WebGLFramebuffer;
   readonly maxTexture: number;
+  /** Straight-alpha upload target, single level. */
+  rawTex: WebGLTexture | null;
+  /** Premultiplied linear data with mips: what the convert pass samples. */
   srcTex: WebGLTexture | null;
   srcW: number;
   srcH: number;
@@ -128,6 +154,10 @@ const CONVERT_UNIFORMS = [
   'uInvGamma',
   'uThreshold',
   'uDetail',
+  'uShoulder',
+  'uDither',
+  'uRampStep',
+  'uColorBy',
   'uInvert',
   'uColorMode',
   'uPalColor',
@@ -136,9 +166,10 @@ const CONVERT_UNIFORMS = [
   'uPalBlend',
 ] as const;
 
-// Texture units: 0 glyphs, 1 colours, 2 atlas (raster); 3 source, 4 LUT (convert).
+// Texture units: 0 glyphs, 1 colours, 2 atlas (raster); 3 source, 4 LUT (convert); 5 raw upload.
 const UNIT_SRC = 3;
 const UNIT_LUT = 4;
+const UNIT_RAW = 5;
 
 function compile(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
   const shader = gl.createShader(type);
@@ -252,6 +283,9 @@ export function createRenderer(
   let convertDirty = true; // the convert pass must run
   let cellsBlank = false; // the cell textures were cleared because the source is not uploadable
   let lastAspect = Number.NaN; // grid aspect the convert uniforms were computed for
+  // Failure latches (see RendererOptions.onError): set when reported, cleared by clearFaults().
+  let atlasFault = false;
+  let srcFault = false;
 
   // --- GL object construction -------------------------------------------------
   function build(): Gpu {
@@ -305,6 +339,8 @@ export function createRenderer(
 
       const raster = link(FRAGMENT_SHADER, RASTER_UNIFORMS);
       const convert = link(CONVERT_SHADER, CONVERT_UNIFORMS);
+      const premul = link(PREMULTIPLY_SHADER, ['uRaw']);
+      const srcFbo = track(gl.createFramebuffer(), (f) => gl.deleteFramebuffer(f), 'framebuffer');
       const vao = track(gl.createVertexArray(), (v) => gl.deleteVertexArray(v), 'vertex array');
 
       // The cell texture pair: both producers write it, the raster pass reads it.
@@ -336,6 +372,8 @@ export function createRenderer(
       gl.uniform1i(raster.u.uColors as WebGLUniformLocation, 1);
       gl.uniform1i(raster.u.uAtlas as WebGLUniformLocation, 2);
       gl.uniform2i(raster.u.uGrid as WebGLUniformLocation, cols, rows);
+      gl.useProgram(premul.program);
+      gl.uniform1i(premul.u.uRaw as WebGLUniformLocation, UNIT_RAW);
       gl.useProgram(convert.program);
       gl.uniform1i(convert.u.uSrc as WebGLUniformLocation, UNIT_SRC);
       gl.uniform1i(convert.u.uLut as WebGLUniformLocation, UNIT_LUT);
@@ -350,13 +388,15 @@ export function createRenderer(
         colorTex,
         lutTex,
         atlasTex,
+        premul,
+        srcFbo,
         maxTexture: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
+        rawTex: null,
         srcTex: null,
         srcW: 0,
         srcH: 0,
         free() {
-          if (result.srcTex) gl.deleteTexture(result.srcTex);
-          result.srcTex = null;
+          dropSource(result);
           for (let i = made.length - 1; i >= 0; i--) made[i]?.();
           made.length = 0;
         },
@@ -368,7 +408,35 @@ export function createRenderer(
     }
   }
 
+  /** Reports a latched failure once; without a handler it is thrown to the caller of draw(). */
+  function report(err: unknown): void {
+    if (options.onError) options.onError(err);
+    else throw err;
+  }
+
+  /** Layout, font, charset and source changes re-arm everything a latch had switched off. */
+  function clearFaults(): void {
+    atlasFault = false;
+    if (srcFault) {
+      srcFault = false;
+      srcDirty = source !== null;
+      convertDirty = true;
+    }
+  }
+
+  /** Deletes the source textures (the stale image must never be shown once an upload failed). */
+  function dropSource(g: Gpu): void {
+    if (g.srcTex) gl.deleteTexture(g.srcTex);
+    if (g.rawTex) gl.deleteTexture(g.rawTex);
+    g.srcTex = null;
+    g.rawTex = null;
+    g.srcW = 0;
+    g.srcH = 0;
+  }
+
   function markAllDirty(): void {
+    atlasFault = false;
+    srcFault = false;
     atlasUploaded = false;
     lutDirty = true;
     layoutDirty = true;
@@ -379,10 +447,18 @@ export function createRenderer(
   }
 
   // --- per-frame helpers (no allocations) --------------------------------------
-  function syncAtlas(g: Gpu): void {
+  /** False while the atlas cannot be built for the current layout (reported once, latched). */
+  function syncAtlas(g: Gpu): boolean {
+    if (atlasFault) return false;
     if (atlas.cellW !== layout.cellW || atlas.cellH !== layout.cellH) {
       // CPU work first: if it throws, no GL state has been touched.
-      atlas = createAtlas(ramp, font, layout.cellW, layout.cellH, maxTexture);
+      try {
+        atlas = createAtlas(ramp, font, layout.cellW, layout.cellH, maxTexture);
+      } catch (err) {
+        atlasFault = true;
+        report(err);
+        return false;
+      }
       atlasUploaded = false;
     }
     if (!atlasUploaded) {
@@ -421,40 +497,72 @@ export function createRenderer(
       lutDirty = false;
       convertDirty = true;
     }
+    return true;
+  }
+
+  /** An upload failed: drop the stale image, report once, retry only after clearFaults(). */
+  function failSource(g: Gpu, err: unknown): void {
+    srcFault = true;
+    srcDirty = false;
+    dropSource(g);
+    report(err);
+  }
+
+  /** (Re)creates the raw and premultiplied textures and the framebuffer that fills the latter. */
+  function allocSource(g: Gpu, w: number, h: number): void {
+    dropSource(g);
+    const params = (filter: number, mag: number): void => {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mag);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    };
+    const raw = gl.createTexture();
+    const tex = gl.createTexture();
+    g.rawTex = raw;
+    g.srcTex = tex;
+    if (!raw || !tex) throw new Error('Could not create source texture');
+    gl.activeTexture(gl.TEXTURE0 + UNIT_RAW);
+    gl.bindTexture(gl.TEXTURE_2D, raw);
+    params(gl.NEAREST, gl.NEAREST); // texelFetch only
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.SRGB8_ALPHA8, w, h);
+    gl.activeTexture(gl.TEXTURE0 + UNIT_SRC);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    // Mipmaps + trilinear: with 4x4 taps per cell this is an area average (see shaders).
+    params(gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR);
+    const levels = Math.floor(Math.log2(Math.max(w, h))) + 1;
+    gl.texStorage2D(gl.TEXTURE_2D, levels, gl.SRGB8_ALPHA8, w, h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, g.srcFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      throw new Error(`Source render target is incomplete (0x${status.toString(16)})`);
+    }
+    g.srcW = w;
+    g.srcH = h;
+    uniformsDirty = true;
   }
 
   function uploadSource(g: Gpu, src: TexImageSource): void {
     readSourceSize(src, srcSize);
     if (srcSize.w <= 0 || srcSize.h <= 0) return; // e.g. a video without data yet: retry next draw
     if (srcSize.w > g.maxTexture || srcSize.h > g.maxTexture) {
-      srcDirty = false;
-      throw new Error(sizeMessage(srcSize.w, srcSize.h, g.maxTexture));
+      failSource(g, new Error(sizeMessage(srcSize.w, srcSize.h, g.maxTexture)));
+      return;
     }
-    gl.activeTexture(gl.TEXTURE0 + UNIT_SRC);
-    if (!g.srcTex || g.srcW !== srcSize.w || g.srcH !== srcSize.h) {
-      if (g.srcTex) gl.deleteTexture(g.srcTex);
-      const tex = gl.createTexture();
-      g.srcTex = tex;
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      // Mipmaps + trilinear: with 4x4 taps per cell this is an area average (see shaders).
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      const levels = Math.floor(Math.log2(Math.max(srcSize.w, srcSize.h))) + 1;
-      gl.texStorage2D(gl.TEXTURE_2D, levels, gl.SRGB8_ALPHA8, srcSize.w, srcSize.h);
-      g.srcW = srcSize.w;
-      g.srcH = srcSize.h;
-      uniformsDirty = true;
-    } else {
-      gl.bindTexture(gl.TEXTURE_2D, g.srcTex);
-    }
-    // Source-specific pixel store state, set only around the upload: straight alpha (the
-    // convert shader premultiplies in linear light), no colour conversion, no flip.
+    // Source-specific pixel store state, set only around the upload: straight alpha, no
+    // colour conversion, no flip (all ignored for ImageBitmap, see setSource).
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     try {
+      if (!g.srcTex || !g.rawTex || g.srcW !== srcSize.w || g.srcH !== srcSize.h) {
+        allocSource(g, srcSize.w, srcSize.h);
+      }
+      gl.activeTexture(gl.TEXTURE0 + UNIT_RAW);
+      gl.bindTexture(gl.TEXTURE_2D, g.rawTex);
       gl.texSubImage2D(
         gl.TEXTURE_2D,
         0,
@@ -466,10 +574,20 @@ export function createRenderer(
         gl.UNSIGNED_BYTE,
         src,
       );
+      // Straight sRGB -> linear premultiplied, written (re-encoded) into level 0 of the source.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, g.srcFbo);
+      gl.viewport(0, 0, srcSize.w, srcSize.h);
+      gl.useProgram(g.premul.program);
+      gl.bindVertexArray(g.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.activeTexture(gl.TEXTURE0 + UNIT_SRC);
+      gl.bindTexture(gl.TEXTURE_2D, g.srcTex);
       gl.generateMipmap(gl.TEXTURE_2D);
     } catch (err) {
-      srcDirty = false; // do not retry (and throw) on every frame; updateSource() re-arms it
-      throw err;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      failSource(g, err);
+      return;
     } finally {
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
     }
@@ -494,6 +612,12 @@ export function createRenderer(
     gl.uniform1f(u.uInvGamma as WebGLUniformLocation, 1 / style.gamma);
     gl.uniform1f(u.uThreshold as WebGLUniformLocation, style.blackThreshold);
     gl.uniform1f(u.uDetail as WebGLUniformLocation, style.detail);
+    gl.uniform1f(u.uShoulder as WebGLUniformLocation, style.shoulder);
+    gl.uniform1f(u.uDither as WebGLUniformLocation, style.dither);
+    gl.uniform1f(
+      u.uRampStep as WebGLUniformLocation,
+      ramp.chars.length > 1 ? 1 / (ramp.chars.length - 1) : 0,
+    );
     gl.uniform1i(u.uInvert as WebGLUniformLocation, style.invert ? 1 : 0);
     const c = style.color;
     gl.uniform1i(u.uColorMode as WebGLUniformLocation, c.mode === 'palette' ? 0 : 1);
@@ -510,6 +634,7 @@ export function createRenderer(
     gl.uniform1fv(u.uPalAt as WebGLUniformLocation, palAt);
     gl.uniform1i(u.uPalCount as WebGLUniformLocation, n);
     gl.uniform1f(u.uPalBlend as WebGLUniformLocation, c.mode === 'palette' ? c.blend : 1);
+    gl.uniform1f(u.uColorBy as WebGLUniformLocation, c.mode === 'palette' ? (c.colorBy ?? 0) : 0);
     uniformsDirty = false;
   }
 
@@ -571,7 +696,7 @@ export function createRenderer(
   function drawFrame(): void {
     const g = gpu;
     if (disposed || lost || !g) return;
-    syncAtlas(g);
+    if (!syncAtlas(g)) return; // atlas unavailable for this layout: nothing sensible to draw
 
     if (source) runConvert(g);
     else uploadCpuCells(g);
@@ -602,6 +727,7 @@ export function createRenderer(
     const h = lost ? canvas.height : gl.drawingBufferHeight;
     layout = computeLayout(w, h, cols, rows, cellAspect);
     layoutDirty = true;
+    clearFaults();
     if (gridAspect(layout) !== lastAspect) {
       // The image fit depends on the real (integer-cell) aspect: redo the convert pass.
       uniformsDirty = true;
@@ -623,7 +749,8 @@ export function createRenderer(
       gpu = build();
     } catch (err) {
       gpu = null; // stay lost: drawing remains a no-op, the host decides what to do
-      options.onError?.(err);
+      if (options.onError) options.onError(err);
+      else console.error(err);
       return;
     }
     lost = false;
@@ -662,7 +789,9 @@ export function createRenderer(
     font = face.font;
     atlasUploaded = false;
     lutDirty = true;
+    uniformsDirty = true; // the dither step depends on the ramp length
     convertDirty = true;
+    clearFaults();
   }
 
   const renderer: Renderer = {
@@ -718,12 +847,9 @@ export function createRenderer(
       source = src;
       const g = gpu;
       // Drop the previous texture: until the new source is uploaded nothing stale is shown.
-      if (g?.srcTex) gl.deleteTexture(g.srcTex);
-      if (g) {
-        g.srcTex = null;
-        g.srcW = 0;
-        g.srcH = 0;
-      }
+      if (g) dropSource(g);
+      srcFault = false;
+      atlasFault = false;
       if (!src) {
         srcDirty = false;
         cellsBlank = false;
@@ -734,7 +860,7 @@ export function createRenderer(
       convertDirty = true;
     },
     updateSource() {
-      if (source) srcDirty = true;
+      if (source && !srcFault) srcDirty = true;
     },
     setFit(mode) {
       fit = mode;

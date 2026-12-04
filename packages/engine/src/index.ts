@@ -15,8 +15,13 @@ export {
   MAX_PALETTE_STOPS,
   PRESETS,
   applyDetail,
+  applyShoulder,
+  bayerOffset,
+  ditherBrightness,
   normalizeStyle,
+  paletteCoord,
   samplePalette,
+  saturationOf,
   toneMap,
 } from './style';
 export type {

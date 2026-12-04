@@ -1,7 +1,8 @@
-// Generates the three synthetic test images used by the playground (no third-party
-// material, no network): an eye, a gradient/detail scene and a bright object on black.
+// Generates the four synthetic test images used by the playground (no third-party
+// material, no network): an eye, a gradient/detail scene, a bright object on black and a
+// bright shape with a soft edge on a fully transparent (loud magenta) background.
 // Run: pnpm --filter @asci/playground gen:images
-// `--if-missing` skips generation when all three files already exist.
+// `--if-missing` skips generation when all the files already exist.
 import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -35,13 +36,14 @@ function chunk(type, data) {
   return Buffer.concat([head, data, tail]);
 }
 
-function encodePng(width, height, pixels) {
+/** 8-bit PNG; `channels` is 3 (RGB) or 4 (RGBA, straight alpha). */
+function encodePng(width, height, pixels, channels = 3) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB
-  const stride = width * 3;
+  ihdr[9] = channels === 4 ? 6 : 2; // RGBA : RGB
+  const stride = width * channels;
   const raw = Buffer.alloc((stride + 1) * height);
   for (let y = 0; y < height; y++) {
     raw[y * (stride + 1)] = 0;
@@ -76,6 +78,42 @@ function render(shade) {
       out[o] = Math.round(clamp(r / 4) * 255);
       out[o + 1] = Math.round(clamp(g / 4) * 255);
       out[o + 2] = Math.round(clamp(b / 4) * 255);
+    }
+  }
+  return out;
+}
+
+/**
+ * Like render(), for `shade(x, y) -> [r, g, b, a]` with straight alpha. Supersamples in
+ * premultiplied form; where the covered alpha is 0 the colour of the first sample is kept, so
+ * the hidden colour under a transparent pixel survives in the file.
+ */
+function renderRGBA(shade) {
+  const out = Buffer.alloc(W * H * 4);
+  const offs = [0.25, 0.75];
+  for (let py = 0; py < H; py++) {
+    for (let px = 0; px < W; px++) {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      let first = null;
+      for (const oy of offs) {
+        for (const ox of offs) {
+          const c = shade((px + ox) / K, (py + oy) / K);
+          first ??= c;
+          r += c[0] * c[3];
+          g += c[1] * c[3];
+          b += c[2] * c[3];
+          a += c[3];
+        }
+      }
+      const o = (py * W + px) * 4;
+      const col = a > 0 ? [r / a, g / a, b / a] : first;
+      out[o] = Math.round(clamp(col[0]) * 255);
+      out[o + 1] = Math.round(clamp(col[1]) * 255);
+      out[o + 2] = Math.round(clamp(col[2]) * 255);
+      out[o + 3] = Math.round(clamp(a / 4) * 255);
     }
   }
   return out;
@@ -240,11 +278,36 @@ function object(x, y) {
   return col;
 }
 
+// --- (d) alpha: a bright shape on a fully transparent background -------------------------
+// Outside the shape alpha is 0 but the hidden colour is loud magenta: anything that bleeds
+// transparent-pixel colour into the image (straight-alpha mips, no premultiplication) shows up.
+// The edge fades over ~70 px through partial alpha while the colour stays bright, so a correct
+// pipeline shows sparser glyphs there, never a dark or magenta halo.
+function alphaScene(x, y) {
+  const dx = x - 768;
+  const dy = y - 512;
+  const d = Math.hypot(dx, dy);
+  const wobble = 1 + 0.06 * Math.sin(Math.atan2(dy, dx) * 5);
+  const R = 330 * wobble;
+  const a = 1 - smoothstep(R - 70, R, d);
+  const hidden = [1, 0, 1, 0];
+  if (a <= 0) return hidden;
+  // warm white core fading to orange, a darker ring and a hot highlight for structure
+  const t = smoothstep(0, R, d);
+  let col = mix3(rgb(255, 244, 222), rgb(255, 150, 64), t * 0.8);
+  col = mix3(col, rgb(120, 54, 20), 0.55 * (1 - smoothstep(0, 9, Math.abs(d - R * 0.5))));
+  const hx = (x - 668) / 70;
+  const hy = (y - 410) / 50;
+  col = mix3(col, [1, 1, 1], 1 - smoothstep(0.6, 1.1, Math.hypot(hx, hy)));
+  return [col[0], col[1], col[2], a];
+}
+
 const outDir = fileURLToPath(new URL('../public/test-images/', import.meta.url));
 const scenes = [
   ['eye', eye],
   ['gradient', gradient],
   ['object', object],
+  ['alpha', alphaScene, true],
 ];
 if (
   process.argv.includes('--if-missing') &&
@@ -253,7 +316,8 @@ if (
   process.stdout.write('test images present, skipping generation\n');
 } else {
   mkdirSync(outDir, { recursive: true });
-  for (const [name, shade] of scenes) {
-    writeFileSync(outDir + name + '.png', encodePng(W, H, render(shade)));
+  for (const [name, shade, hasAlpha] of scenes) {
+    const png = hasAlpha ? encodePng(W, H, renderRGBA(shade), 4) : encodePng(W, H, render(shade));
+    writeFileSync(outDir + name + '.png', png);
   }
 }

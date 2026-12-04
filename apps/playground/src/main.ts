@@ -1,4 +1,6 @@
 import '@fontsource/jetbrains-mono/400.css';
+import '@fontsource/jetbrains-mono/500.css';
+import '@fontsource/jetbrains-mono/600.css';
 import '@fontsource/jetbrains-mono/700.css';
 import {
   CHARSETS,
@@ -16,17 +18,24 @@ import { FrameStats } from './stats';
 const COLS = 168;
 const ROWS = 74;
 const FONT_FAMILY = '"JetBrains Mono"';
-const WEIGHTS = [400, 700] as const;
+const WEIGHTS = [400, 500, 600, 700] as const;
 type Weight = (typeof WEIGHTS)[number];
-// Bold gets closest to the reference density: white areas read as solid, not grey and thin.
-const DEFAULT_WEIGHT: Weight = 700;
+// 700 slabs out at 100 % zoom (open counters close up and the dotted texture of the references
+// is lost) and 400 is thin on a phone; 500 keeps the counters open with a little more ink.
+const DEFAULT_WEIGHT: Weight = 500;
+/**
+ * Straight alpha: what Renderer.setSource expects from a bitmap (the UNPACK_* pixel-store flags
+ * are ignored for ImageBitmap, these options decide). Colour conversion stays at the default so
+ * Display-P3 or AdobeRGB photos are converted to sRGB instead of shifting.
+ */
+const BITMAP_OPTIONS = { premultiplyAlpha: 'none', colorSpaceConversion: 'default' } as const;
 /** Largest side a dropped file is decoded at (the GPU limit is often 8192-16384). */
 const MAX_SOURCE_SIDE = 4096;
 
 const CHARSET_KEYS = Object.keys(CHARSETS) as CharsetName[];
 
 const PRESET_KEYS: readonly PresetName[] = ['crimson', 'mono', 'amber', 'source'];
-const TEST_IMAGES = ['eye', 'gradient', 'object'] as const;
+const TEST_IMAGES = ['eye', 'gradient', 'object', 'alpha'] as const;
 
 const canvas = document.querySelector<HTMLCanvasElement>('#view');
 const hud = document.querySelector<HTMLElement>('#hud');
@@ -42,12 +51,13 @@ const isCharset = (v: string | null): v is CharsetName =>
 
 /** Decodes a file; anything larger than MAX_SOURCE_SIDE is decoded downscaled. */
 async function decodeFile(file: File): Promise<ImageBitmap> {
-  const full = await createImageBitmap(file);
+  const full = await createImageBitmap(file, BITMAP_OPTIONS);
   const longest = Math.max(full.width, full.height);
   if (longest <= MAX_SOURCE_SIDE) return full;
   const k = MAX_SOURCE_SIDE / longest;
   try {
     return await createImageBitmap(full, {
+      ...BITMAP_OPTIONS,
       resizeWidth: Math.max(1, Math.round(full.width * k)),
       resizeHeight: Math.max(1, Math.round(full.height * k)),
       resizeQuality: 'high',
@@ -78,14 +88,19 @@ async function start(
     : DEFAULT_WEIGHT;
   const requestedCharset = params.get('charset');
   let charsetName: CharsetName = isCharset(requestedCharset) ? requestedCharset : 'symbols';
-  const detailParam = params.get('detail');
-  const detail = detailParam !== null && detailParam !== '' ? Number(detailParam) : Number.NaN;
-  const detailPatch = Number.isFinite(detail) ? { detail } : {};
+  // Optional numeric overrides on top of every preset: ?detail=&shoulder=&dither=
+  const overrides: { detail?: number; shoulder?: number; dither?: number } = {};
+  for (const key of ['detail', 'shoulder', 'dither'] as const) {
+    const raw = params.get(key);
+    const value = raw !== null && raw !== '' ? Number(raw) : Number.NaN;
+    if (Number.isFinite(value)) overrides[key] = value;
+  }
   let errorText = '';
   let errorAt = -Infinity;
   const fail = (err: unknown): void => {
     errorText = err instanceof Error ? err.message : String(err);
     errorAt = performance.now();
+    console.error(err); // the HUD may be hidden (?hud=0)
   };
   if (requestedCharset !== null && !isCharset(requestedCharset)) {
     // e.g. ?charset=blocks: the bundled font has no block elements, so it is not offered.
@@ -105,8 +120,9 @@ async function start(
     cols: COLS,
     rows: ROWS,
     font: { family: FONT_FAMILY, weight },
-    style: { ...PRESETS[preset], ...detailPatch, charset: CHARSETS[charsetName] },
+    style: { ...PRESETS[preset], ...overrides, charset: CHARSETS[charsetName] },
     fit,
+    onError: fail,
   });
 
   let sourceName = 'test pattern';
@@ -130,7 +146,7 @@ async function start(
     }
   };
   const setPreset = (name: PresetName): void => {
-    renderer.setStyle({ ...PRESETS[name], ...detailPatch });
+    renderer.setStyle({ ...PRESETS[name], ...overrides });
     preset = name;
   };
   const cycleCharset = (): void => {
@@ -140,7 +156,7 @@ async function start(
     charsetName = next;
   };
   const toggleWeight = (): void => {
-    const next: Weight = weight === 700 ? 400 : 700;
+    const next: Weight = WEIGHTS[(WEIGHTS.indexOf(weight) + 1) % WEIGHTS.length] ?? DEFAULT_WEIGHT;
     renderer.setFont({ family: FONT_FAMILY, weight: next });
     weight = next;
   };
@@ -228,7 +244,8 @@ async function start(
       const style = renderer.style;
       hud.textContent =
         `preset ${preset} (keys 1-4)  source ${sourceName}\n` +
-        `charset ${charsetName} (c)  weight ${renderer.font.weight ?? 400} (b)  detail ${style.detail.toFixed(2)}\n` +
+        `charset ${charsetName} (c)  weight ${renderer.font.weight ?? 400} (b)\n` +
+        `detail ${style.detail.toFixed(2)}  shoulder ${style.shoulder.toFixed(2)}  dither ${style.dither.toFixed(2)}\n` +
         `grid ${COLS}x${ROWS}  ramp ${renderer.ramp.chars.length} glyphs\n` +
         `${s.fps.toFixed(1)} FPS  frame avg ${s.avgMs.toFixed(2)} ms  worst ${s.worstMs.toFixed(2)} ms` +
         (now - errorAt < 6000 ? `\nerror: ${errorText}` : '');
@@ -239,6 +256,7 @@ async function start(
 }
 
 function reportError(err: unknown): void {
+  console.error(err);
   if (hud) hud.textContent = `error: ${err instanceof Error ? err.message : String(err)}`;
 }
 
