@@ -5,13 +5,14 @@
 //! discards the values.
 
 use serde::Serialize;
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN,
+    GetClientRect, GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 use crate::util::CmdResult;
@@ -26,6 +27,39 @@ pub struct PointerSample {
     pub right: bool,
     pub middle: bool,
     pub in_virtual_screen: bool,
+    /// The window's client area in the same coordinates (so the page can place the cursor on its
+    /// canvas without knowing where the window is); `None` when it cannot be read.
+    pub client: Option<ClientArea>,
+}
+
+/// Client area of a window: top-left corner in virtual-screen coordinates and size, physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ClientArea {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Where the client area of `hwnd` is on the virtual screen. Works for a top-level window and for
+/// the child of the desktop window alike (wallpaper mode). A minimised window reports size 0.
+pub fn client_area(hwnd: HWND) -> Option<ClientArea> {
+    let mut origin = POINT::default();
+    let mut rect = RECT::default();
+    // SAFETY: `origin` and `rect` are valid out parameters; an invalid handle makes the calls fail,
+    // which is handled below.
+    unsafe {
+        if !ClientToScreen(hwnd, &raw mut origin).as_bool() {
+            return None;
+        }
+        GetClientRect(hwnd, &raw mut rect).ok()?;
+    }
+    Some(ClientArea {
+        x: origin.x,
+        y: origin.y,
+        width: rect.right - rect.left,
+        height: rect.bottom - rect.top,
+    })
 }
 
 /// `[left, top, width, height]` of the rectangle spanning all monitors, in physical pixels.
@@ -48,7 +82,8 @@ fn is_down(vk: i32) -> bool {
     state < 0
 }
 
-pub fn sample() -> CmdResult<PointerSample> {
+/// `window` is the window whose client area is reported alongside the cursor.
+pub fn sample(window: Option<HWND>) -> CmdResult<PointerSample> {
     let mut p = POINT::default();
     // SAFETY: `p` is a valid out parameter. Fails e.g. on the secure desktop (lock screen).
     unsafe { GetCursorPos(&raw mut p) }.map_err(|e| format!("GetCursorPos: {e}"))?;
@@ -60,5 +95,24 @@ pub fn sample() -> CmdResult<PointerSample> {
         right: is_down(i32::from(VK_RBUTTON.0)),
         middle: is_down(i32::from(VK_MBUTTON.0)),
         in_virtual_screen: p.x >= vx && p.x < vx + vw && p.y >= vy && p.y < vy + vh,
+        client: window.and_then(client_area),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_without_a_window_has_no_client_area() {
+        // GetCursorPos can fail on a locked desktop, so only the shape is checked here.
+        if let Ok(s) = sample(None) {
+            assert!(s.client.is_none());
+        }
+    }
+
+    #[test]
+    fn an_invalid_window_has_no_client_area() {
+        assert!(client_area(HWND(std::ptr::null_mut())).is_none());
+    }
 }

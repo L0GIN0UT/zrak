@@ -95,8 +95,8 @@ pub fn wallpaper_state(
 }
 
 #[tauri::command]
-pub async fn pointer_sample() -> CmdResult<PointerSample> {
-    pointer::sample()
+pub async fn pointer_sample(window: WebviewWindow) -> CmdResult<PointerSample> {
+    pointer::sample(window.hwnd().ok())
 }
 
 #[tauri::command]

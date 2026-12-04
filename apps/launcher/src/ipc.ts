@@ -75,3 +75,17 @@ export async function probeCommands(): Promise<ProbeReport> {
   }
   return { pointer, audio, wallpaper, ffmpegUnknownJobRejected, errors };
 }
+
+/** One global pointer reading, physical pixels on the virtual screen. */
+export interface PointerSample {
+  x: number;
+  y: number;
+  left: boolean;
+  right: boolean;
+  middle: boolean;
+  inVirtualScreen: boolean;
+  /** The window's client area in the same coordinates; null when it cannot be read. */
+  client: { x: number; y: number; width: number; height: number } | null;
+}
+
+export const pointerSample = (): Promise<PointerSample> => invoke<PointerSample>('pointer_sample');

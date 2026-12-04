@@ -1,7 +1,26 @@
-import { defineConfig } from 'vite';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { defineConfig, type Plugin } from 'vite';
+
+/** Ships the font licence (SIL OFL 1.1) next to the bundled font files in `assets/`. */
+function fontLicence(): Plugin {
+  return {
+    name: 'font-licence',
+    generateBundle() {
+      const pkg = createRequire(import.meta.url).resolve('@fontsource/jetbrains-mono/package.json');
+      this.emitFile({
+        type: 'asset',
+        fileName: 'assets/JetBrainsMono-OFL.txt',
+        source: readFileSync(join(dirname(pkg), 'LICENSE')),
+      });
+    },
+  };
+}
 
 export default defineConfig({
   base: './',
+  plugins: [fontLicence()],
   // Tauri expects a fixed port; 5173 belongs to the playground.
   server: { port: 1420, strictPort: true, host: '127.0.0.1' },
   clearScreen: false,

@@ -113,7 +113,7 @@ fn pointer_samples() -> Value {
     let (mut l, mut r, mut m) = (false, false, false);
     let mut last_error = None;
     for _ in 0..20 {
-        match pointer::sample() {
+        match pointer::sample(None) {
             Ok(s) => {
                 ok_count += 1;
                 inside += u32::from(s.in_virtual_screen);

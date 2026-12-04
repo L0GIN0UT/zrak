@@ -1,14 +1,19 @@
-import '@fontsource/jetbrains-mono/500.css';
-import { CHARSETS, PRESETS, createRenderer, loadFont, type Renderer } from '@asci/engine';
-import { launchInfo, probeCommands, reportProbe, reportStats } from './ipc';
-import { fillEye, fillMarker } from './scene';
+// Only the latin subset of the one weight the eye theme uses (SIL OFL 1.1, licence shipped next to
+// the font files, see vite.config.ts). The CSP allows fonts from 'self' only.
+import '@fontsource/jetbrains-mono/latin-700.css';
+import { DEFAULT_EFFECTS, PRESETS, createRenderer, loadFont, type Renderer } from '@asci/engine';
+import { THEMES, type MutableThemeSurface } from '@asci/themes';
+import { PointerInput, PollLoop, ThemeClock } from './input';
+import { launchInfo, pointerSample, probeCommands, reportProbe, reportStats } from './ipc';
+import { fillMarker } from './scene';
 import { FrameWindow } from './stats';
 
-const COLS = 168;
-const ROWS = 74;
-const FONT = { family: '"JetBrains Mono"', weight: 500 } as const;
+const THEME_ID = 'eye';
+const FONT_FAMILY = '"JetBrains Mono"';
 const REPORT_EVERY_MS = 250;
 const WINDOW_MS = 2000;
+/** Pointer requests are at least this far apart (about 120 Hz); the theme smooths the gaze itself. */
+const POINTER_INTERVAL_MS = 8;
 
 declare global {
   interface Window {
@@ -49,31 +54,75 @@ function gpuName(): string {
 async function start(view: HTMLCanvasElement): Promise<void> {
   const info = await launchInfo(); // fails fast when IPC is not available (plain browser)
   if (info.notice) showNotice(info.notice);
-  await loadFont({ ...FONT }, CHARSETS.ascii);
+  /** A broken theme or renderer is reported once on the notice line; the app keeps running. */
+  let reported = false;
+  const fail = (err: unknown): void => {
+    if (reported) return;
+    reported = true;
+    console.error(err);
+    showNotice(`Theme problem: ${err instanceof Error ? err.message : String(err)}`);
+  };
+
+  const entry = THEMES[THEME_ID];
+  if (!entry) throw new Error(`theme "${THEME_ID}" is not registered`);
+  const def = entry.theme;
+  const font = { family: FONT_FAMILY, weight: def.fontWeight };
+  await loadFont(font, def.charset);
   const renderer: Renderer = createRenderer(view, {
-    cols: COLS,
-    rows: ROWS,
-    font: { ...FONT },
-    style: { ...PRESETS.crimson, charset: CHARSETS.symbols },
-    fit: 'cover',
-    onError: (err) => console.error(err),
+    cols: def.grid.cols,
+    rows: def.grid.rows,
+    font,
+    // The bars around a letterboxed grid are the theme's background, not black.
+    style: {
+      ...PRESETS.crimson,
+      charset: def.charset,
+      ...(def.background ? { background: [...def.background] } : {}),
+    },
+    ...(def.cellAspect !== undefined ? { cellAspect: def.cellAspect } : {}),
+    onError: (err) => fail(err),
   });
+  if (def.background) document.body.style.background = `rgb(${def.background.join(' ')})`;
 
   const fit = (w: number, h: number): void =>
     renderer.resize(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
   fit(window.innerWidth * devicePixelRatio, window.innerHeight * devicePixelRatio);
   new ResizeObserver((entries) => {
-    const entry = entries[0];
-    if (!entry) return;
-    const px = entry.devicePixelContentBoxSize?.[0];
+    const box = entries[0];
+    if (!box) return;
+    const px = box.devicePixelContentBoxSize?.[0];
     if (px) fit(px.inlineSize, px.blockSize);
-    else
-      fit(entry.contentRect.width * devicePixelRatio, entry.contentRect.height * devicePixelRatio);
+    else fit(box.contentRect.width * devicePixelRatio, box.contentRect.height * devicePixelRatio);
   }).observe(view, { box: 'device-pixel-content-box' });
+
+  // --- theme, input, clock ---------------------------------------------------------------------
+  const runner = entry.createRunner(1);
+  const parked = entry.scripts.rest?.(0); // where the theme parks the gaze until the cursor moves
+  const pointer = new PointerInput({
+    pointerX: parked?.pointerX ?? -1.4,
+    pointerY: parked?.pointerY ?? -1,
+  });
+  const clock = new ThemeClock();
+  const surface: MutableThemeSurface = {
+    cols: renderer.cells.cols,
+    rows: renderer.cells.rows,
+    cellAspect: def.cellAspect ?? 2 / 3,
+    glyphs: renderer.cells.glyphs,
+    colors: renderer.cells.colors,
+    chars: Object.freeze([...renderer.ramp.chars]),
+  };
+  const fx = { ...DEFAULT_EFFECTS };
+  let surfaceRamp = renderer.ramp;
+  let themeBroken = false;
+
+  // The global cursor and left button come from Rust by polling (no hooks, no keyboard), one request
+  // in flight at most. The loop runs only while frames are drawn.
+  const poll = new PollLoop(async () => {
+    const sample = await pointerSample();
+    pointer.apply(sample, { width: view.width, height: view.height }, renderer.layout);
+  }, POINTER_INTERVAL_MS);
 
   const gpu = gpuName();
   const win = new FrameWindow(WINDOW_MS);
-  const t0 = performance.now();
   let frames = 0;
   let firstFrameEpochMs: number | null = null;
 
@@ -82,12 +131,33 @@ async function start(view: HTMLCanvasElement): Promise<void> {
   let paused = false;
   let rafId = 0;
   const frame = (nowMs: number): void => {
-    const t = (nowMs - t0) / 1000;
-    const grid = renderer.cells;
-    if (info.debugMarker)
-      fillMarker(grid.glyphs, grid.colors, grid.cols, grid.rows, renderer.ramp.lut);
-    else fillEye(grid.glyphs, grid.colors, grid.cols, grid.rows, t, renderer.ramp.lut);
-    renderer.draw(t);
+    const t = clock.tick(nowMs);
+    try {
+      const grid = renderer.cells;
+      if (info.debugMarker) {
+        fillMarker(grid.glyphs, grid.colors, grid.cols, grid.rows, renderer.ramp.lut);
+      } else if (!themeBroken) {
+        runner.advance(t, pointer.input);
+        surface.cols = grid.cols;
+        surface.rows = grid.rows;
+        surface.glyphs = grid.glyphs;
+        surface.colors = grid.colors;
+        if (renderer.ramp !== surfaceRamp) {
+          surfaceRamp = renderer.ramp;
+          surface.chars = Object.freeze([...surfaceRamp.chars]);
+        }
+        runner.render(surface, fx);
+        renderer.setEffects(fx);
+      }
+    } catch (err) {
+      themeBroken = true; // keep the loop and the last picture
+      fail(err);
+    }
+    try {
+      renderer.draw(t);
+    } catch (err) {
+      fail(err);
+    }
     frames++;
     firstFrameEpochMs ??= performance.timeOrigin + performance.now();
     win.push(nowMs);
@@ -95,6 +165,7 @@ async function start(view: HTMLCanvasElement): Promise<void> {
     rafId = requestAnimationFrame(frame);
   };
   rafId = requestAnimationFrame(frame);
+  poll.start();
 
   // WebView2 keeps `visibilityState` at "visible" for a minimised or covered window, so Rust (which
   // knows) calls this. Resuming schedules a frame at once; the idle gap is not a slow frame.
@@ -103,8 +174,11 @@ async function start(view: HTMLCanvasElement): Promise<void> {
     paused = next;
     if (paused) {
       cancelAnimationFrame(rafId);
+      poll.stop();
+      clock.suspend(); // the theme continues from where it stopped
     } else {
       win.reset();
+      poll.start();
       rafId = requestAnimationFrame(frame);
     }
   };
