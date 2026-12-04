@@ -41,6 +41,14 @@ export function computeLayout(
   };
 }
 
+/**
+ * Physical width / height of the grid as drawn: integer cells, so this differs from the
+ * nominal `cols * cellAspect / rows` (by up to ~12 % at small sizes). Image fitting must use it.
+ */
+export function gridAspect(layout: GridLayout): number {
+  return layout.width / layout.height;
+}
+
 /** Cell index (row-major) under a canvas pixel (origin top-left), or -1 outside the grid. */
 export function pixelToCellIndex(
   layout: GridLayout,

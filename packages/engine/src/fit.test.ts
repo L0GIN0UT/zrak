@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fitSourceRect, sourceLod } from './fit';
+import { computeLayout, gridAspect } from './layout';
 
 const G = 1.5; // 168x74 grid at cell aspect 2/3
 
@@ -59,5 +60,20 @@ describe('sourceLod', () => {
     const lod = sourceLod(4096, 2731, big, 168, 74, 4);
     expect(lod).toBeGreaterThan(1);
     expect(lod).toBeLessThanOrEqual(12);
+  });
+});
+
+describe('fit with the real layout aspect', () => {
+  it('integer cells change the grid aspect, and the fit follows it', () => {
+    const layout = computeLayout(400, 200, 168, 74); // 1x2 px cells: far from 2/3
+    const real = gridAspect(layout);
+    const nominal = (168 * (2 / 3)) / 74;
+    expect(real).toBeCloseTo((168 * layout.cellW) / (74 * layout.cellH), 12);
+    expect(Math.abs(real - nominal) / nominal).toBeGreaterThan(0.1);
+    // A source with exactly the on-screen aspect is shown unstretched and uncropped.
+    const exact = fitSourceRect(real * 1000, 1000, real, 'cover');
+    expect(exact).toEqual({ u0: 0, v0: 0, du: 1, dv: 1 });
+    // Using the nominal aspect instead would crop it.
+    expect(fitSourceRect(real * 1000, 1000, nominal, 'cover').dv).toBeLessThan(1);
   });
 });

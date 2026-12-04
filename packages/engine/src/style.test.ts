@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { buildRamp, uniqueGlyphs } from './ramp';
 import {
+  CHARSETS,
   DEFAULT_STYLE,
+  DETAIL_LOCAL,
+  DETAIL_THIN,
   MAX_PALETTE_STOPS,
   PRESETS,
+  applyDetail,
   normalizeStyle,
   samplePalette,
   srgbEncode,
@@ -88,6 +93,112 @@ describe('toneMap', () => {
   });
 });
 
+describe('toneMap edge cases', () => {
+  const ys = [0, 0.001, 0.01, 0.05, 0.2, 0.5, 1];
+  const check = (style: typeof DEFAULT_STYLE): number[] => {
+    const out = ys.map((y) => toneMap(y, style));
+    for (const q of out) {
+      expect(Number.isFinite(q)).toBe(true);
+      expect(q).toBeGreaterThanOrEqual(0);
+      expect(q).toBeLessThanOrEqual(1);
+    }
+    return out;
+  };
+  const base = { ...DEFAULT_STYLE, detail: 0 };
+
+  it('threshold 0: only true black is empty, white is 1', () => {
+    const out = check({ ...base, blackThreshold: 0 });
+    expect(out[0]).toBe(0);
+    expect(out[1]).toBeGreaterThan(0);
+    expect(out[6]).toBeCloseTo(1, 10);
+  });
+  it('threshold 0.95: nearly everything is empty, white still maps to 1', () => {
+    const out = check({ ...base, blackThreshold: 0.95 });
+    expect(out.slice(0, 6).every((q) => q === 0)).toBe(true);
+    expect(out[6]).toBeCloseTo(1, 10);
+  });
+  it('gamma 0.2 darkens and gamma 5 brightens mid tones; both stay monotonic', () => {
+    const lo = check({ ...base, blackThreshold: 0, gamma: 0.2 });
+    const hi = check({ ...base, blackThreshold: 0, gamma: 5 });
+    expect(lo[5] ?? 1).toBeLessThan(hi[5] ?? 0);
+    for (const out of [lo, hi]) expect([...out].sort((a, b) => a - b)).toEqual(out);
+  });
+  it('contrast 0 flattens every input to one value, contrast 4 stays in range', () => {
+    const flat = check({ ...base, blackThreshold: 0, contrast: 0 });
+    expect(new Set(flat).size).toBe(1);
+    check({ ...base, contrast: 4 });
+  });
+  it('invert + threshold: black becomes the brightest, white is empty at threshold > 0', () => {
+    const out = check({ ...base, invert: true, blackThreshold: 0.1 });
+    expect(out[0]).toBeCloseTo(1, 10);
+    expect(out[6]).toBe(0);
+    expect([...out].sort((a, b) => b - a)).toEqual(out);
+  });
+});
+
+describe('applyDetail', () => {
+  it('is the identity for flat areas and for detail 0', () => {
+    expect(applyDetail(0.4, 0.4, 0.4, 1)).toBeCloseTo(0.4, 12);
+    expect(applyDetail(0.4, 0.9, 0.1, 0)).toBe(0.4);
+  });
+  it('pulls the mean toward the brightest tap (thin lines)', () => {
+    const v = applyDetail(0.3, 0.9, 0.3, 1);
+    expect(v).toBeCloseTo(0.3 + DETAIL_THIN * 0.6, 12);
+  });
+  it('adds local contrast against the neighbourhood and clamps', () => {
+    expect(applyDetail(0.5, 0.5, 0.3, 0.5)).toBeCloseTo(0.5 + DETAIL_LOCAL * 0.5 * 0.2, 12);
+    expect(applyDetail(0.9, 1, 0, 1)).toBe(1);
+    expect(applyDetail(0.1, 0.1, 0.9, 1)).toBe(0);
+  });
+  it('is monotonic in detail when the tap max exceeds the mean', () => {
+    let prev = -1;
+    for (let d = 0; d <= 10; d++) {
+      const v = applyDetail(0.4, 0.8, 0.4, d / 10);
+      expect(v).toBeGreaterThanOrEqual(prev);
+      prev = v;
+    }
+  });
+  it('toneMap feeds detail through: a bright thin line survives', () => {
+    const s = { ...DEFAULT_STYLE, blackThreshold: 0.1 };
+    expect(toneMap(0.02, s, 0.6, 0.02)).toBeGreaterThan(toneMap(0.02, s));
+  });
+});
+
+describe('charsets and presets', () => {
+  it('named charsets have unique glyphs and start with the empty cell', () => {
+    for (const set of Object.values(CHARSETS)) {
+      expect(set[0]).toBe(' ');
+      const glyphs = uniqueGlyphs(set);
+      expect(glyphs.length).toBe(set.length - 1);
+      expect(
+        buildRamp(
+          glyphs,
+          glyphs.map((_, i) => i + 1),
+        ).chars[0],
+      ).toBe(' ');
+    }
+    expect(CHARSETS.symbols).toBe(' .:-=+*#%@');
+    expect(DEFAULT_STYLE.charset).toBe(CHARSETS.symbols);
+    expect(uniqueGlyphs(CHARSETS.ascii)).toHaveLength(94);
+  });
+  it('presets carry no charset, so applying one keeps a custom charset', () => {
+    for (const p of Object.values(PRESETS)) expect('charset' in p).toBe(false);
+    const custom = normalizeStyle({ charset: 'abc' });
+    expect(normalizeStyle(PRESETS.crimson, custom).charset).toBe('abc');
+  });
+  it('presets, defaults and normalised styles are frozen', () => {
+    expect(Object.isFrozen(PRESETS.crimson)).toBe(true);
+    expect(Object.isFrozen(PRESETS.crimson.color)).toBe(true);
+    if (PRESETS.crimson.color.mode !== 'palette') throw new Error('mode');
+    expect(Object.isFrozen(PRESETS.crimson.color.stops[0])).toBe(true);
+    expect(Object.isFrozen(DEFAULT_STYLE)).toBe(true);
+    expect(Object.isFrozen(normalizeStyle({ exposure: 1 }))).toBe(true);
+    expect(() => {
+      (PRESETS.crimson as { gamma: number }).gamma = 3;
+    }).toThrow();
+  });
+});
+
 describe('normalizeStyle', () => {
   it('clamps numeric parameters to their ranges', () => {
     const s = normalizeStyle({
@@ -95,7 +206,9 @@ describe('normalizeStyle', () => {
       contrast: -5,
       gamma: 0,
       blackThreshold: 3,
+      detail: 7,
     });
+    expect(s.detail).toBe(1);
     expect(s.exposure).toBe(4);
     expect(s.contrast).toBe(0);
     expect(s.gamma).toBe(0.2);
@@ -139,7 +252,7 @@ describe('normalizeStyle', () => {
   it('falls back to the base palette when no valid stop is given', () => {
     const s = normalizeStyle(
       { color: { mode: 'palette', stops: [], blend: 0.5 } },
-      PRESETS.crimson,
+      { ...DEFAULT_STYLE, ...PRESETS.crimson },
     );
     if (s.color.mode !== 'palette') throw new Error('mode');
     expect(s.color.stops).toEqual(
@@ -148,13 +261,13 @@ describe('normalizeStyle', () => {
     expect(s.color.blend).toBe(0.5);
   });
 
-  it('clamps the source colour floor and does not mutate its input', () => {
-    const s = normalizeStyle({ color: { mode: 'source', minLevel: 4 } });
-    expect(s.color).toEqual({ mode: 'source', minLevel: 1 });
+  it('accepts the source colour mode and does not mutate defaults', () => {
+    const s = normalizeStyle({ color: { mode: 'source' } });
+    expect(s.color).toEqual({ mode: 'source' });
     expect(DEFAULT_STYLE.exposure).toBe(0);
   });
 
   it('presets are valid fixed points of normalizeStyle', () => {
-    for (const p of Object.values(PRESETS)) expect(normalizeStyle(p)).toEqual(p);
+    for (const p of Object.values(PRESETS)) expect(normalizeStyle(p)).toMatchObject(p);
   });
 });

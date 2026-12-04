@@ -1,8 +1,10 @@
 // Generates the three synthetic test images used by the playground (no third-party
 // material, no network): an eye, a gradient/detail scene and a bright object on black.
 // Run: pnpm --filter @asci/playground gen:images
+// `--if-missing` skips generation when all three files already exist.
 import { Buffer } from 'node:buffer';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import process from 'node:process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 
@@ -239,11 +241,19 @@ function object(x, y) {
 }
 
 const outDir = fileURLToPath(new URL('../public/test-images/', import.meta.url));
-mkdirSync(outDir, { recursive: true });
-for (const [name, shade] of [
+const scenes = [
   ['eye', eye],
   ['gradient', gradient],
   ['object', object],
-]) {
-  writeFileSync(outDir + name + '.png', encodePng(W, H, render(shade)));
+];
+if (
+  process.argv.includes('--if-missing') &&
+  scenes.every(([name]) => existsSync(outDir + name + '.png'))
+) {
+  process.stdout.write('test images present, skipping generation\n');
+} else {
+  mkdirSync(outDir, { recursive: true });
+  for (const [name, shade] of scenes) {
+    writeFileSync(outDir + name + '.png', encodePng(W, H, render(shade)));
+  }
 }

@@ -1,6 +1,6 @@
 import { assertFontAvailable, createAtlas, createRamp, type Atlas, type FontSpec } from './atlas';
 import { fitSourceRect, sourceLod, type FitMode } from './fit';
-import { computeLayout, type GridLayout } from './layout';
+import { computeLayout, gridAspect, type GridLayout } from './layout';
 import { LUT_SIZE, type Ramp } from './ramp';
 import { CONVERT_SHADER, CONVERT_TAPS, FRAGMENT_SHADER, VERTEX_SHADER } from './shaders';
 import { MAX_PALETTE_STOPS, normalizeStyle, type Style } from './style';
@@ -8,8 +8,11 @@ import { MAX_PALETTE_STOPS, normalizeStyle, type Style } from './style';
 export interface RendererOptions {
   cols: number;
   rows: number;
-  /** Characters to build the ramp from; ordering by ink coverage is automatic. */
-  charset: string;
+  /**
+   * Fallback charset when `style.charset` is not given (ordering by ink coverage is
+   * automatic). `style.charset` wins when both are set. Default: the `symbols` charset.
+   */
+  charset?: string;
   font: FontSpec;
   /** Cell width / height, default 2/3 (a 168x74 grid is about 3:2). Must be finite and > 0. */
   cellAspect?: number;
@@ -21,6 +24,8 @@ export interface RendererOptions {
   onContextLost?: () => void;
   /** The context was restored and all GPU state rebuilt; the next draw() shows the image. */
   onContextRestored?: () => void;
+  /** Rebuilding the GPU state after a context restore failed; the renderer stays `lost`. */
+  onError?: (err: unknown) => void;
 }
 
 /** CPU-side cell grid, row-major, written by the caller and uploaded on every draw(). */
@@ -39,7 +44,10 @@ export interface Renderer {
   /** Current ramp (changes when the style's charset changes). */
   readonly ramp: Ramp;
   readonly layout: GridLayout;
+  /** Current style; a frozen snapshot, replaced (never mutated) by `setStyle`. */
   readonly style: Style;
+  /** Current font (family and weight). */
+  readonly font: FontSpec;
   /** True while the WebGL context is lost. */
   readonly lost: boolean;
   /**
@@ -52,9 +60,21 @@ export interface Renderer {
    * and redraws immediately, so the cleared buffer is never presented.
    */
   resize(width?: number, height?: number): void;
-  /** Merges a (clamped) style patch; takes effect on the next draw without rebuilding GL objects. */
+  /**
+   * Merges a (clamped) style patch; takes effect on the next draw without rebuilding GL objects.
+   * A new charset rebuilds ramp and atlas first and commits only on success: on failure the
+   * previous state is kept and this throws.
+   */
   setStyle(patch: Partial<Style>): void;
-  /** Uses `source` (image, bitmap, video, canvas) as the cell producer; null returns to `cells`. */
+  /**
+   * Switches family/weight (the font must be loaded, see `loadFont`). Atomic like a charset
+   * change: ramp and atlas are rebuilt for the new font, or the old font is kept and this throws.
+   */
+  setFont(font: FontSpec): void;
+  /**
+   * Uses `source` (image, bitmap, video, canvas) as the cell producer; null returns to `cells`.
+   * Throws synchronously for a closed ImageBitmap or a source larger than the GPU texture limit.
+   */
   setSource(source: TexImageSource | null): void;
   /** Marks the source as changed (a new video frame, a redrawn canvas); re-uploaded on the next draw. */
   updateSource(): void;
@@ -107,9 +127,9 @@ const CONVERT_UNIFORMS = [
   'uContrast',
   'uInvGamma',
   'uThreshold',
+  'uDetail',
   'uInvert',
   'uColorMode',
-  'uMinLevel',
   'uPalColor',
   'uPalAt',
   'uPalCount',
@@ -136,6 +156,10 @@ function compile(gl: WebGL2RenderingContext, type: number, source: string): WebG
 const positive = (v: unknown): number => (typeof v === 'number' && v > 0 ? v : 0);
 
 /** Intrinsic size of a TexImageSource, written in place (no allocation). */
+function sizeMessage(w: number, h: number, max: number): string {
+  return `Source ${w}x${h} exceeds the GPU texture limit of ${max}px; downscale it first`;
+}
+
 function readSourceSize(src: TexImageSource, out: { w: number; h: number }): void {
   const s = src as unknown as Record<string, unknown>;
   out.w =
@@ -154,7 +178,8 @@ export function createRenderer(
   canvas: HTMLCanvasElement | OffscreenCanvas,
   options: RendererOptions,
 ): Renderer {
-  const { cols, rows, font } = options;
+  const { cols, rows } = options;
+  let font: FontSpec = Object.freeze({ ...options.font });
   const cellAspect = options.cellAspect ?? 2 / 3;
   if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1) {
     throw new Error('cols and rows must be positive integers');
@@ -175,7 +200,23 @@ export function createRenderer(
   if (!context) throw new Error('WebGL2 is not available');
   const gl: WebGL2RenderingContext = context;
 
-  let style = normalizeStyle({ ...options.style, charset: options.charset });
+  {
+    const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+    const maxView = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array;
+    const limit = Math.min(maxTex, maxView[0] ?? maxTex, maxView[1] ?? maxTex);
+    if (cols > limit || rows > limit) {
+      throw new Error(`Grid ${cols}x${rows} exceeds the GPU limit of ${limit} cells per side`);
+    }
+  }
+
+  // style.charset is explicit and wins; options.charset is only the fallback.
+  const initial = normalizeStyle({
+    ...options.style,
+    ...(options.style?.charset === undefined && options.charset !== undefined
+      ? { charset: options.charset }
+      : {}),
+  });
+  let style = initial;
   assertFontAvailable(font, style.charset);
   let ramp = createRamp(style.charset, font);
   if (ramp.chars.length > 0xffff) throw new Error('Charset is too large (max 65535 glyphs)');
@@ -191,22 +232,26 @@ export function createRenderer(
   const palColor = new Float32Array(MAX_PALETTE_STOPS * 3);
   const palAt = new Float32Array(MAX_PALETTE_STOPS);
   const srcSize = { w: 0, h: 0 };
+  const zeroU32 = new Uint32Array(4);
+  const blackF32 = new Float32Array([0, 0, 0, 1]);
 
   let fit: FitMode = options.fit ?? 'cover';
   let source: TexImageSource | null = null;
   let layout = computeLayout(canvas.width, canvas.height, cols, rows, cellAspect);
-  let atlas: Atlas | null = null;
+  let atlas!: Atlas; // built right after the first build(), never null afterwards
   let gpu: Gpu | null = null;
   let lost = false;
   let disposed = false;
   // Dirty flags: GL work happens lazily inside draw().
-  let atlasStale = true; // atlas must be rebuilt (charset or cell size changed)
+  let maxTexture = 0; // GPU texture size limit, known after the first build()
   let atlasUploaded = false; // current atlas/LUT/glyph count are on the GPU
   let lutDirty = true;
   let layoutDirty = true;
   let uniformsDirty = true; // convert-pass uniforms (style, fit, source size)
   let srcDirty = false; // source pixels must be re-uploaded
   let convertDirty = true; // the convert pass must run
+  let cellsBlank = false; // the cell textures were cleared because the source is not uploadable
+  let lastAspect = Number.NaN; // grid aspect the convert uniforms were computed for
 
   // --- GL object construction -------------------------------------------------
   function build(): Gpu {
@@ -255,11 +300,6 @@ export function createRenderer(
       };
 
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-      // Sources are composited over black; colour conversion is off so results are
-      // identical on every machine and the sRGB texture decode is the only transfer curve.
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
       gl.disable(gl.BLEND);
       gl.disable(gl.DEPTH_TEST);
 
@@ -335,14 +375,14 @@ export function createRenderer(
     uniformsDirty = true;
     convertDirty = true;
     srcDirty = source !== null;
+    cellsBlank = false;
   }
 
   // --- per-frame helpers (no allocations) --------------------------------------
   function syncAtlas(g: Gpu): void {
-    if (atlasStale || !atlas || atlas.cellW !== layout.cellW || atlas.cellH !== layout.cellH) {
+    if (atlas.cellW !== layout.cellW || atlas.cellH !== layout.cellH) {
       // CPU work first: if it throws, no GL state has been touched.
-      atlas = createAtlas(ramp, font, layout.cellW, layout.cellH, g.maxTexture);
-      atlasStale = false;
+      atlas = createAtlas(ramp, font, layout.cellW, layout.cellH, maxTexture);
       atlasUploaded = false;
     }
     if (!atlasUploaded) {
@@ -387,7 +427,8 @@ export function createRenderer(
     readSourceSize(src, srcSize);
     if (srcSize.w <= 0 || srcSize.h <= 0) return; // e.g. a video without data yet: retry next draw
     if (srcSize.w > g.maxTexture || srcSize.h > g.maxTexture) {
-      throw new Error(`Source ${srcSize.w}x${srcSize.h} exceeds the GPU texture limit`);
+      srcDirty = false;
+      throw new Error(sizeMessage(srcSize.w, srcSize.h, g.maxTexture));
     }
     gl.activeTexture(gl.TEXTURE0 + UNIT_SRC);
     if (!g.srcTex || g.srcW !== srcSize.w || g.srcH !== srcSize.h) {
@@ -408,15 +449,39 @@ export function createRenderer(
     } else {
       gl.bindTexture(gl.TEXTURE_2D, g.srcTex);
     }
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, srcSize.w, srcSize.h, gl.RGBA, gl.UNSIGNED_BYTE, src);
-    gl.generateMipmap(gl.TEXTURE_2D);
+    // Source-specific pixel store state, set only around the upload: straight alpha (the
+    // convert shader premultiplies in linear light), no colour conversion, no flip.
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    try {
+      gl.texSubImage2D(
+        gl.TEXTURE_2D,
+        0,
+        0,
+        0,
+        srcSize.w,
+        srcSize.h,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        src,
+      );
+      gl.generateMipmap(gl.TEXTURE_2D);
+    } catch (err) {
+      srcDirty = false; // do not retry (and throw) on every frame; updateSource() re-arms it
+      throw err;
+    } finally {
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
+    }
     srcDirty = false;
     convertDirty = true;
+    cellsBlank = false;
   }
 
   function setConvertUniforms(g: Gpu): void {
     const u = g.convert.u as Record<string, WebGLUniformLocation>;
-    const rect = fitSourceRect(g.srcW, g.srcH, (cols * cellAspect) / rows, fit);
+    lastAspect = gridAspect(layout);
+    const rect = fitSourceRect(g.srcW, g.srcH, lastAspect, fit);
     gl.useProgram(g.convert.program);
     gl.uniform2f(u.uSrcOrigin as WebGLUniformLocation, rect.u0, rect.v0);
     gl.uniform2f(u.uSrcSpan as WebGLUniformLocation, rect.du, rect.dv);
@@ -428,10 +493,10 @@ export function createRenderer(
     gl.uniform1f(u.uContrast as WebGLUniformLocation, style.contrast);
     gl.uniform1f(u.uInvGamma as WebGLUniformLocation, 1 / style.gamma);
     gl.uniform1f(u.uThreshold as WebGLUniformLocation, style.blackThreshold);
+    gl.uniform1f(u.uDetail as WebGLUniformLocation, style.detail);
     gl.uniform1i(u.uInvert as WebGLUniformLocation, style.invert ? 1 : 0);
     const c = style.color;
     gl.uniform1i(u.uColorMode as WebGLUniformLocation, c.mode === 'palette' ? 0 : 1);
-    gl.uniform1f(u.uMinLevel as WebGLUniformLocation, c.mode === 'source' ? c.minLevel : 0);
     const stops = c.mode === 'palette' ? c.stops : [];
     const n = Math.max(1, Math.min(stops.length, MAX_PALETTE_STOPS));
     for (let i = 0; i < MAX_PALETTE_STOPS; i++) {
@@ -450,7 +515,19 @@ export function createRenderer(
 
   function runConvert(g: Gpu): void {
     if (srcDirty && source) uploadSource(g, source);
-    if (!g.srcTex || !convertDirty) return;
+    if (!g.srcTex) {
+      // A source is set but not uploadable yet: show nothing rather than a stale frame.
+      if (!cellsBlank) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, g.fbo);
+        gl.clearBufferuiv(gl.COLOR, 0, zeroU32);
+        gl.clearBufferfv(gl.COLOR, 1, blackF32);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        cellsBlank = true;
+        convertDirty = true;
+      }
+      return;
+    }
+    if (!convertDirty) return;
     if (uniformsDirty) setConvertUniforms(g);
     gl.bindFramebuffer(gl.FRAMEBUFFER, g.fbo);
     gl.viewport(0, 0, cols, rows);
@@ -462,9 +539,11 @@ export function createRenderer(
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     convertDirty = false;
+    cellsBlank = false;
   }
 
   function uploadCpuCells(g: Gpu): void {
+    cellsBlank = false;
     const c = cells.colors;
     for (let i = 0, n = cols * rows; i < n; i++) {
       rgba[i * 4] = c[i * 3] ?? 0;
@@ -523,6 +602,11 @@ export function createRenderer(
     const h = lost ? canvas.height : gl.drawingBufferHeight;
     layout = computeLayout(w, h, cols, rows, cellAspect);
     layoutDirty = true;
+    if (gridAspect(layout) !== lastAspect) {
+      // The image fit depends on the real (integer-cell) aspect: redo the convert pass.
+      uniformsDirty = true;
+      convertDirty = true;
+    }
   }
 
   // --- context loss ------------------------------------------------------------
@@ -535,7 +619,13 @@ export function createRenderer(
   };
   const onRestored = (): void => {
     if (disposed) return;
-    gpu = build();
+    try {
+      gpu = build();
+    } catch (err) {
+      gpu = null; // stay lost: drawing remains a no-op, the host decides what to do
+      options.onError?.(err);
+      return;
+    }
     lost = false;
     applyLayout();
     markAllDirty();
@@ -545,7 +635,35 @@ export function createRenderer(
   events.addEventListener('webglcontextrestored', onRestored);
 
   gpu = build();
+  maxTexture = gpu.maxTexture;
+  try {
+    atlas = createAtlas(ramp, font, layout.cellW, layout.cellH, maxTexture);
+  } catch (err) {
+    gpu.free();
+    gpu = null;
+    throw err;
+  }
   markAllDirty();
+
+  /** Builds ramp + atlas for a charset/font; throws without touching renderer state. */
+  function prepareFace(
+    charset: string,
+    nextFont: FontSpec,
+  ): { ramp: Ramp; atlas: Atlas; font: FontSpec } {
+    assertFontAvailable(nextFont, charset);
+    const nextRamp = createRamp(charset, nextFont);
+    if (nextRamp.chars.length > 0xffff) throw new Error('Charset is too large (max 65535 glyphs)');
+    const nextAtlas = createAtlas(nextRamp, nextFont, layout.cellW, layout.cellH, maxTexture);
+    return { ramp: nextRamp, atlas: nextAtlas, font: nextFont };
+  }
+  function commitFace(face: { ramp: Ramp; atlas: Atlas; font: FontSpec }): void {
+    ramp = face.ramp;
+    atlas = face.atlas;
+    font = face.font;
+    atlasUploaded = false;
+    lutDirty = true;
+    convertDirty = true;
+  }
 
   const renderer: Renderer = {
     cells,
@@ -557,6 +675,9 @@ export function createRenderer(
     },
     get style() {
       return style;
+    },
+    get font() {
+      return font;
     },
     get lost() {
       return lost;
@@ -571,31 +692,41 @@ export function createRenderer(
     },
     setStyle(patch) {
       const next = normalizeStyle(patch, style);
-      if (next.charset !== style.charset) {
-        // Everything that can throw runs before any state is replaced.
-        assertFontAvailable(font, next.charset);
-        const nextRamp = createRamp(next.charset, font);
-        if (nextRamp.chars.length > 0xffff)
-          throw new Error('Charset is too large (max 65535 glyphs)');
-        ramp = nextRamp;
-        atlasStale = true;
-        lutDirty = true;
-      }
+      // Everything that can throw runs before any state is replaced.
+      if (next.charset !== style.charset) commitFace(prepareFace(next.charset, font));
       style = next;
       uniformsDirty = true;
       convertDirty = true;
     },
+    setFont(next) {
+      if (disposed) return;
+      commitFace(prepareFace(style.charset, Object.freeze({ ...next })));
+    },
     setSource(src) {
+      if (src) {
+        // Validate before touching any state, so a bad source leaves the previous one in place.
+        readSourceSize(src, srcSize);
+        const closed =
+          typeof ImageBitmap !== 'undefined' &&
+          src instanceof ImageBitmap &&
+          (srcSize.w <= 0 || srcSize.h <= 0);
+        if (closed) throw new Error('Source ImageBitmap is closed or empty');
+        if (maxTexture > 0 && (srcSize.w > maxTexture || srcSize.h > maxTexture)) {
+          throw new Error(sizeMessage(srcSize.w, srcSize.h, maxTexture));
+        }
+      }
       source = src;
       const g = gpu;
+      // Drop the previous texture: until the new source is uploaded nothing stale is shown.
+      if (g?.srcTex) gl.deleteTexture(g.srcTex);
+      if (g) {
+        g.srcTex = null;
+        g.srcW = 0;
+        g.srcH = 0;
+      }
       if (!src) {
-        if (g?.srcTex) gl.deleteTexture(g.srcTex);
-        if (g) {
-          g.srcTex = null;
-          g.srcW = 0;
-          g.srcH = 0;
-        }
         srcDirty = false;
+        cellsBlank = false;
         return;
       }
       srcDirty = true;

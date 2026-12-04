@@ -40,13 +40,52 @@ export async function loadFont(font: FontSpec, charset: string): Promise<void> {
   assertFontAvailable(font, charset);
 }
 
-/** Throws if the font is not loaded for the charset, instead of measuring a fallback font. */
+const unquote = (family: string): string => family.trim().replace(/^["']|["']$/g, '');
+
+/** First family of a CSS font-family list, unquoted and lower-cased. */
+function primaryFamily(family: string): string {
+  const first = family.split(',')[0] ?? family;
+  return unquote(first).toLowerCase();
+}
+
+/** Numeric weights covered by a FontFace `weight` descriptor ('400', 'bold', '100 900'). */
+function weightRange(descriptor: string): [number, number] {
+  const parts = descriptor
+    .trim()
+    .split(/\s+/)
+    .map((p) => (p === 'normal' ? 400 : p === 'bold' ? 700 : Number(p)))
+    .filter((n) => Number.isFinite(n));
+  const lo = parts[0] ?? 400;
+  return [lo, parts[1] ?? lo];
+}
+
+/** True when a registered FontFace-like object serves `font`: same family, covering weight, loaded. */
+export function faceMatches(
+  face: { family: string; weight: string; status: string },
+  font: FontSpec,
+): boolean {
+  if (face.status !== 'loaded') return false;
+  if (unquote(face.family).toLowerCase() !== primaryFamily(font.family)) return false;
+  const wanted = weightRange(String(font.weight ?? 400));
+  const [lo, hi] = weightRange(face.weight);
+  return wanted[0] >= lo && wanted[0] <= hi;
+}
+
+/**
+ * Throws if the font is not loaded for the charset, instead of measuring a fallback font.
+ * `document.fonts.check()` alone is true for a family that was never registered, so a loaded
+ * FontFace with the same family and weight is required as well.
+ */
 export function assertFontAvailable(font: FontSpec, charset: string): void {
   const fonts = fontSet();
   if (!fonts) return;
-  if (!fonts.check(fontString(font, 16), charset)) {
+  let registered = false;
+  fonts.forEach((face) => {
+    if (faceMatches(face, font)) registered = true;
+  });
+  if (!registered || !fonts.check(fontString(font, 16), charset)) {
     throw new Error(
-      `Font ${font.family} is not loaded for the charset; await loadFont(font, charset) first`,
+      `Font ${font.family} ${font.weight ?? 400} is not loaded for the charset; await loadFont(font, charset) first`,
     );
   }
 }

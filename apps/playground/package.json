@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "predev": "node scripts/gen-test-images.mjs",
+    "predev": "node scripts/gen-test-images.mjs --if-missing",
     "dev": "vite",
     "typecheck": "tsc -p tsconfig.json",
     "prebuild": "node scripts/gen-test-images.mjs",
