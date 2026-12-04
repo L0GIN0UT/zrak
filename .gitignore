@@ -1,0 +1,22 @@
+# dependencies and build output
+node_modules/
+dist/
+out/
+build/
+.venv/
+__pycache__/
+
+# browser automation artefacts (screenshots, logs)
+.playwright-mcp/
+
+# rendered output and caches
+renders/
+*.tmp
+.cache/
+
+# third-party reference media (kept locally, not published)
+refs/
+
+# local settings and secrets
+.env
+.env.*

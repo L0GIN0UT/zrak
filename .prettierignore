@@ -1,0 +1,8 @@
+node_modules
+dist
+docs
+refs
+pnpm-lock.yaml
+# local tooling folders and root-level notes
+.*/
+/*.md
