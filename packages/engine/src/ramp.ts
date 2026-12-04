@@ -21,11 +21,43 @@ export function uniqueGlyphs(charset: string): string[] {
   return [...seen];
 }
 
+/** Number of entries in the brightness -> glyph lookup table (8-bit brightness). */
+export const LUT_SIZE = 256;
+
 export interface Ramp {
   /** Glyphs ordered sparse to dense; `chars[0]` is the empty cell (a space). */
   readonly chars: readonly string[];
   /** Ink coverage per glyph, parallel to `chars`, non-decreasing. */
   readonly coverage: Float32Array;
+  /**
+   * Brightness (0..255) -> ramp index, linear in ink coverage: entry k picks the glyph whose
+   * coverage is nearest to `k / 255 * maxCoverage`. Entry 0 is the empty cell.
+   */
+  readonly lut: Uint16Array;
+}
+
+/**
+ * Builds the brightness -> glyph LUT from per-glyph coverage (`coverage[0]` is the empty
+ * cell, the rest ascending). Entry 0 is always the empty cell; every other entry is the
+ * nearest glyph (ties go to the denser one) by coverage, never slot 0. Monotonic.
+ */
+export function buildGlyphLut(coverage: ArrayLike<number>, size = LUT_SIZE): Uint16Array {
+  const lut = new Uint16Array(size);
+  const n = coverage.length;
+  if (n <= 1 || size < 2) return lut;
+  const max = coverage[n - 1] ?? 0;
+  let j = 1;
+  for (let k = 1; k < size; k++) {
+    const target = (k / (size - 1)) * max;
+    while (
+      j < n - 1 &&
+      Math.abs((coverage[j + 1] ?? 0) - target) <= Math.abs((coverage[j] ?? 0) - target)
+    ) {
+      j++;
+    }
+    lut[k] = j;
+  }
+  return lut;
 }
 
 /**
@@ -48,15 +80,15 @@ export function buildRamp(glyphs: readonly string[], coverage: ArrayLike<number>
     chars.push(glyphs[src] ?? ' ');
     cov[slot + 1] = coverage[src] ?? 0;
   });
-  return { chars, coverage: cov };
+  return { chars, coverage: cov, lut: buildGlyphLut(cov) };
 }
 
 /**
- * Maps brightness in [0, 1] to a ramp index: 0 (and NaN, negatives) is the empty
- * cell, 1 (and above) is the densest glyph, values in between are rounded linearly.
+ * Brightness in [0, 1] -> ramp index through `lut`. 0 (and NaN, negatives) is the empty
+ * cell, 1 (and above) the densest glyph. Allocation-free.
  */
-export function brightnessToGlyphIndex(brightness: number, glyphCount: number): number {
-  if (glyphCount <= 1 || !(brightness > 0)) return 0;
-  if (brightness >= 1) return glyphCount - 1;
-  return Math.round(brightness * (glyphCount - 1));
+export function lookupGlyph(lut: Uint16Array, brightness: number): number {
+  if (!(brightness > 0)) return 0;
+  const k = brightness >= 1 ? lut.length - 1 : Math.round(brightness * (lut.length - 1));
+  return lut[k] ?? 0;
 }

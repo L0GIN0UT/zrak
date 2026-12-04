@@ -1,4 +1,4 @@
-import { brightnessToGlyphIndex } from '@asci/engine';
+import { lookupGlyph } from '@asci/engine';
 
 /** Three-tone palette: black (empty cells), crimson, white. */
 export const CRIMSON: readonly [number, number, number] = [196, 18, 48];
@@ -18,10 +18,10 @@ export function patternBrightness(
   rows: number,
   t: number,
 ): number {
-  // Isotropic coordinates in units of rows: a cell is twice as tall as it is wide.
-  const x = (col + 0.5) * 0.5;
+  // Isotropic coordinates in units of rows: a cell is 1.5x as tall as it is wide.
+  const x = (col + 0.5) * (2 / 3);
   const y = row + 0.5;
-  const w = cols * 0.5;
+  const w = cols * (2 / 3);
 
   // Moving radial gradient: bright centre falling off to nothing.
   const cx = w * (0.5 + 0.28 * Math.sin(t * 0.7));
@@ -45,20 +45,20 @@ export function patternBrightness(
   return b < 0.05 ? 0 : b;
 }
 
-/** Fills the engine cell buffers for time `t`. No allocations. */
+/** Fills the engine cell buffers for time `t`; `lut` is the ramp's brightness LUT. No allocations. */
 export function fillTestPattern(
   glyphs: Uint16Array,
   colors: Uint8Array,
   cols: number,
   rows: number,
   t: number,
-  glyphCount: number,
+  lut: Uint16Array,
 ): void {
   let i = 0;
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++, i++) {
       const b = patternBrightness(c, r, cols, rows, t);
-      glyphs[i] = brightnessToGlyphIndex(b, glyphCount);
+      glyphs[i] = lookupGlyph(lut, b);
       // crimson in the mid tones, easing to white in the brightest cells
       const k = smoothstep(0.6, 0.9, b);
       const o = i * 3;

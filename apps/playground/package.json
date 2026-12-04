@@ -4,9 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "node scripts/gen-test-images.mjs",
     "dev": "vite",
     "typecheck": "tsc -p tsconfig.json",
-    "build": "vite build"
+    "prebuild": "node scripts/gen-test-images.mjs",
+    "build": "vite build",
+    "gen:images": "node scripts/gen-test-images.mjs"
   },
   "dependencies": {
     "@asci/engine": "workspace:*",

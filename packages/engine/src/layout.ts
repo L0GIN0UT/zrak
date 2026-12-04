@@ -21,7 +21,7 @@ export function computeLayout(
   canvasH: number,
   cols: number,
   rows: number,
-  cellAspect = 0.5,
+  cellAspect = 2 / 3,
 ): GridLayout {
   let cellH = Math.max(1, Math.floor(Math.min(canvasH / rows, canvasW / (cols * cellAspect))));
   let cellW = Math.max(1, Math.round(cellH * cellAspect));

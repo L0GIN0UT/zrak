@@ -7,7 +7,7 @@ export interface FontSpec {
 }
 
 type Ctx2D = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
-type Canvas2D = OffscreenCanvas | HTMLCanvasElement;
+export type Canvas2D = OffscreenCanvas | HTMLCanvasElement;
 
 function create2D(width: number, height: number): { canvas: Canvas2D; ctx: Ctx2D } {
   const canvas: Canvas2D =
@@ -19,8 +19,37 @@ function create2D(width: number, height: number): { canvas: Canvas2D; ctx: Ctx2D
   return { canvas, ctx: ctx };
 }
 
-const fontString = (font: FontSpec, sizePx: number): string =>
+export const fontString = (font: FontSpec, sizePx: number): string =>
   `${font.weight ?? 400} ${sizePx}px ${font.family}`;
+
+function fontSet(): FontFaceSet | undefined {
+  const g = globalThis as { document?: { fonts?: FontFaceSet }; fonts?: FontFaceSet };
+  return g.document?.fonts ?? g.fonts;
+}
+
+/**
+ * Loads the font for exactly this charset (`document.fonts.load(font, charset)`) and
+ * throws if it is still not available. Call and await it before `createRenderer` or before
+ * switching to a new charset.
+ */
+export async function loadFont(font: FontSpec, charset: string): Promise<void> {
+  const fonts = fontSet();
+  if (!fonts) return; // no font loading API (e.g. a headless test): nothing to wait for
+  const spec = fontString(font, 16);
+  await fonts.load(spec, charset);
+  assertFontAvailable(font, charset);
+}
+
+/** Throws if the font is not loaded for the charset, instead of measuring a fallback font. */
+export function assertFontAvailable(font: FontSpec, charset: string): void {
+  const fonts = fontSet();
+  if (!fonts) return;
+  if (!fonts.check(fontString(font, 16), charset)) {
+    throw new Error(
+      `Font ${font.family} is not loaded for the charset; await loadFont(font, charset) first`,
+    );
+  }
+}
 
 const REFERENCE_SIZE = 64;
 
@@ -61,11 +90,16 @@ export interface Atlas {
   readonly rows: number;
   readonly width: number;
   readonly height: number;
+  /** Cell size the tiles were built for. */
+  readonly cellW: number;
+  readonly cellH: number;
 }
 
 /**
  * Rasterises every ramp glyph into a tile of exactly cellW x cellH device pixels
  * (coverage in the alpha channel). Sampled 1:1 by the shader, so glyphs stay crisp.
+ * The font is sized so the union of all glyph ink boxes fits the cell, and that box is
+ * centred in the cell, so tall glyphs such as | ( Q are never clipped.
  */
 export function createAtlas(
   ramp: Ramp,
@@ -83,17 +117,32 @@ export function createAtlas(
   if (height > maxTextureSize) throw new Error('Glyph atlas does not fit the GPU texture limit');
 
   const { canvas, ctx } = create2D(width, height);
-  ctx.textBaseline = 'middle';
+  ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'left';
   ctx.fillStyle = '#fff';
 
-  // Fit the font to the cell: the advance of a monospace glyph must fit the cell width.
-  ctx.font = fontString(font, 100);
-  const advanceRatio = ctx.measureText('M').width / 100;
-  const sizePx = Math.max(1, Math.floor(Math.min(cellW / (advanceRatio || 0.6), cellH * 0.9)));
+  // Union of the ink boxes at a reference size (origin = left edge of the advance box).
+  const MEASURE = 100;
+  ctx.font = fontString(font, MEASURE);
+  let left = 0;
+  let right = 0;
+  let ascent = 0;
+  let descent = 0;
+  for (let i = 1; i < count; i++) {
+    const m = ctx.measureText(ramp.chars[i] ?? '');
+    left = Math.max(left, m.actualBoundingBoxLeft);
+    right = Math.max(right, m.actualBoundingBoxRight);
+    ascent = Math.max(ascent, m.actualBoundingBoxAscent);
+    descent = Math.max(descent, m.actualBoundingBoxDescent);
+  }
+  const inkW = Math.max(1e-3, left + right) / MEASURE;
+  const inkH = Math.max(1e-3, ascent + descent) / MEASURE;
+  const sizePx = Math.max(1, Math.min(cellW / inkW, cellH / inkH));
   ctx.font = fontString(font, sizePx);
-  const advance = ctx.measureText('M').width;
-  const dx = Math.max(0, Math.floor((cellW - advance) / 2));
+  const k = sizePx / MEASURE;
+  // Origin of the glyph so the union ink box is centred in the cell (integer pixels).
+  const ox = Math.round((cellW - (left + right) * k) / 2 + left * k);
+  const oy = Math.round((cellH - (ascent + descent) * k) / 2 + ascent * k);
 
   ramp.chars.forEach((ch, i) => {
     if (i === 0) return; // slot 0 is the empty cell: stays transparent
@@ -103,8 +152,8 @@ export function createAtlas(
     ctx.beginPath();
     ctx.rect(tx, ty, cellW, cellH);
     ctx.clip();
-    ctx.fillText(ch, tx + dx, ty + Math.round(cellH / 2));
+    ctx.fillText(ch, tx + ox, ty + oy);
     ctx.restore();
   });
-  return { canvas, cols, rows, width, height };
+  return { canvas, cols, rows, width, height, cellW, cellH };
 }

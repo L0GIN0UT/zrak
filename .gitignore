@@ -9,6 +9,9 @@ __pycache__/
 # browser automation artefacts (screenshots, logs)
 .playwright-mcp/
 
+# generated test images (pnpm --filter @asci/playground gen:images)
+apps/playground/public/test-images/
+
 # rendered output and caches
 renders/
 *.tmp

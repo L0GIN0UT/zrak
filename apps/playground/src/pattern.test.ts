@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import { buildGlyphLut } from '@asci/engine';
 import { fillTestPattern, patternBrightness } from './pattern';
+
+const lut = buildGlyphLut([0, 0.1, 0.2, 0.4, 0.8]);
 
 describe('test pattern', () => {
   it('is a pure function of time and position', () => {
     expect(patternBrightness(40, 20, 168, 74, 3.25)).toBe(patternBrightness(40, 20, 168, 74, 3.25));
     const a = { g: new Uint16Array(168 * 74), c: new Uint8Array(168 * 74 * 3) };
     const b = { g: new Uint16Array(168 * 74), c: new Uint8Array(168 * 74 * 3) };
-    fillTestPattern(a.g, a.c, 168, 74, 1.5, 90);
-    fillTestPattern(b.g, b.c, 168, 74, 1.5, 90);
+    fillTestPattern(a.g, a.c, 168, 74, 1.5, lut);
+    fillTestPattern(b.g, b.c, 168, 74, 1.5, lut);
     expect(a.g).toEqual(b.g);
     expect(a.c).toEqual(b.c);
   });

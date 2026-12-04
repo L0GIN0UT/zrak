@@ -5,8 +5,8 @@ describe('computeLayout', () => {
   it('fits 168x74 into 1920x1080 with integer cells and centred letterbox', () => {
     const l = computeLayout(1920, 1080, 168, 74);
     expect(l.cellH).toBe(14);
-    expect(l.cellW).toBe(7);
-    expect(l.width).toBe(168 * 7);
+    expect(l.cellW).toBe(9);
+    expect(l.width).toBe(168 * 9);
     expect(l.height).toBe(74 * 14);
     expect(l.originX).toBe(Math.floor((1920 - l.width) / 2));
     expect(l.originY).toBe(Math.floor((1080 - l.height) / 2));
@@ -21,7 +21,7 @@ describe('computeLayout', () => {
     expect(tall.originY).toBeGreaterThan(0);
   });
 
-  it('never overflows the canvas and keeps the cell aspect close to 1:2', () => {
+  it('never overflows the canvas and keeps the cell aspect close to 2:3', () => {
     for (const [w, h] of [
       [1920, 1080],
       [2560, 1440],
@@ -32,7 +32,7 @@ describe('computeLayout', () => {
       const l = computeLayout(w, h, 168, 74);
       expect(l.width).toBeLessThanOrEqual(w);
       expect(l.height).toBeLessThanOrEqual(h);
-      expect(Math.abs(l.cellW / l.cellH - 0.5)).toBeLessThan(0.1);
+      expect(Math.abs(l.cellW / l.cellH - 2 / 3)).toBeLessThan(0.1);
     }
   });
 
@@ -41,6 +41,13 @@ describe('computeLayout', () => {
     expect(l.cellW).toBe(1);
     expect(l.cellH).toBe(1);
     expect(l.originX).toBe(0);
+  });
+});
+
+describe('default cell proportions', () => {
+  it('makes a 168x74 grid about 3:2 on screen', () => {
+    const l = computeLayout(1920, 1080, 168, 74);
+    expect(Math.abs(l.width / l.height - 1.5)).toBeLessThan(0.1);
   });
 });
 
