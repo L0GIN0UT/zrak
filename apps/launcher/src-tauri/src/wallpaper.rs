@@ -21,7 +21,11 @@ use windows::Win32::Foundation::{
     GetLastError, SetLastError, HWND, LPARAM, POINT, RECT, WIN32_ERROR, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MapWindowPoints, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    GetMonitorInfoW, MapWindowPoints, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
+};
+use windows::Win32::System::StationsAndDesktops::{
+    CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_SWITCHDESKTOP,
 };
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -31,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::EnumChildWindows;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GetAncestor, GetClassNameW, GetDesktopWindow,
     GetForegroundWindow, GetParent, GetShellWindow, GetWindowLongPtrW, GetWindowRect, IsIconic,
-    IsWindow, IsWindowVisible, SendMessageTimeoutW, SetForegroundWindow, SetParent,
+    IsWindow, IsWindowVisible, IsZoomed, SendMessageTimeoutW, SetForegroundWindow, SetParent,
     SetWindowLongPtrW, SetWindowPos, GA_PARENT, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, SMTO_NORMAL,
     SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SWP_SHOWWINDOW, WINDOW_LONG_PTR_INDEX, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
@@ -105,8 +109,18 @@ pub struct Attached {
     parent: isize,
 }
 
+/// What is true now, and what the user asked for. They differ after a failed re-attach: the window
+/// is an ordinary visible one (`current` empty) while wallpaper mode is still wanted.
 #[derive(Default)]
-pub struct WallpaperState(Mutex<Option<Attached>>);
+struct Inner {
+    /// The window really is a child of the desktop layer.
+    current: Option<Attached>,
+    /// Wallpaper mode is on as far as the user is concerned; the styles to restore when it ends.
+    wanted: Option<Saved>,
+}
+
+#[derive(Default)]
+pub struct WallpaperState(Mutex<Inner>);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,7 +137,8 @@ pub struct WallpaperInfo {
     pub rect: [i32; 4],
     pub monitor_rect: [i32; 4],
     pub sized_to_monitor: bool,
-    /// A full-screen game, presentation or busy state is covering the desktop.
+    /// Nobody can see the desktop: a full-screen game or presentation, a maximised foreground
+    /// window on the wallpaper's monitor, a locked session or a switched-off display.
     pub desktop_covered: bool,
 }
 
@@ -141,9 +156,13 @@ fn class_of(hwnd: HWND) -> String {
         .map_or_else(String::new, String::from_utf16_lossy)
 }
 
-fn primary_monitor_rect() -> CmdResult<RECT> {
+fn primary_monitor() -> HMONITOR {
     // SAFETY: plain value arguments; MONITOR_DEFAULTTOPRIMARY always yields a monitor.
-    let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
+}
+
+fn primary_monitor_rect() -> CmdResult<RECT> {
+    let monitor = primary_monitor();
     let mut info = MONITORINFO {
         cbSize: u32::try_from(size_of::<MONITORINFO>()).unwrap_or(0),
         ..Default::default()
@@ -214,14 +233,110 @@ fn layout_target(progman: HWND) -> (HWND, Layout) {
     pick_target(progman, None, sibling)
 }
 
-/// True when a full-screen game, presentation or other busy state hides the desktop.
-pub fn query_covered() -> bool {
+/// What the foreground window looks like, reduced to the facts the pause rule needs. Nothing about
+/// which application it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Foreground {
+    /// The desktop, the shell or the taskbar itself: clicking the desktop makes one of them the
+    /// foreground window, and none of them hides it.
+    pub is_shell: bool,
+    pub is_own: bool,
+    pub visible: bool,
+    pub maximized: bool,
+    /// Sits on the monitor the wallpaper is shown on.
+    pub on_wallpaper_monitor: bool,
+}
+
+/// Everything that can hide the desktop, as read from the system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopFacts {
+    /// Full-screen game, presentation mode or another "busy" shell state.
+    pub shell_busy: bool,
+    pub foreground: Option<Foreground>,
+    pub session_locked: bool,
+    pub display_off: bool,
+}
+
+/// A maximised, visible foreground window of some other application on the wallpaper's monitor.
+fn foreground_covers_desktop(fg: Option<Foreground>) -> bool {
+    fg.is_some_and(|f| {
+        !f.is_shell && !f.is_own && f.visible && f.maximized && f.on_wallpaper_monitor
+    })
+}
+
+/// Whether the wallpaper should stop rendering. Pure: the decision is tested without a desktop.
+pub fn desktop_hidden(facts: &DesktopFacts) -> bool {
+    facts.shell_busy
+        || facts.session_locked
+        || facts.display_off
+        || foreground_covers_desktop(facts.foreground)
+}
+
+/// Classes of the desktop and the taskbar. Only these are compared against; the class of any other
+/// window is read to rule these out and dropped.
+fn is_shell_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Progman" | "WorkerW" | "SHELLDLL_DefView" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}
+
+fn shell_is_busy() -> bool {
     // SAFETY: no arguments; returns the shell's notification state.
     let state = unsafe { SHQueryUserNotificationState() };
     matches!(
         state,
         Ok(s) if s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
     )
+}
+
+/// The foreground window's state (never its title or its process).
+fn foreground_facts(own: HWND) -> Option<Foreground> {
+    // SAFETY: plain call; a null result means "no foreground window".
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return None;
+    }
+    // SAFETY: plain calls with a handle that may have vanished meanwhile (they then report false /
+    // a null monitor).
+    let (visible, maximized, monitor) = unsafe {
+        (
+            IsWindowVisible(fg).as_bool(),
+            IsZoomed(fg).as_bool(),
+            MonitorFromWindow(fg, MONITOR_DEFAULTTONULL),
+        )
+    };
+    Some(Foreground {
+        is_shell: is_shell_class(&class_of(fg)),
+        is_own: fg == own,
+        visible,
+        maximized,
+        on_wallpaper_monitor: !monitor.is_invalid() && monitor == primary_monitor(),
+    })
+}
+
+/// True while the session is locked or another secure desktop (UAC prompt, sign-in screen) has the
+/// input: the interactive desktop cannot be opened then.
+fn session_locked() -> bool {
+    // SAFETY: plain call; access to switch desktops is only probed, the handle is closed at once.
+    match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_SWITCHDESKTOP) } {
+        Ok(desktop) => {
+            // SAFETY: `desktop` was just opened by this call and is closed exactly once.
+            let _ = unsafe { CloseDesktop(desktop) };
+            false
+        }
+        Err(_) => true,
+    }
+}
+
+/// True when nobody can see the desktop wallpaper of `own` right now.
+pub fn query_covered(own: HWND) -> bool {
+    desktop_hidden(&DesktopFacts {
+        shell_busy: shell_is_busy(),
+        foreground: foreground_facts(own),
+        session_locked: session_locked(),
+        display_off: crate::shellwatch::display_off(),
+    })
 }
 
 /// True while the window is minimised (iconic).
@@ -263,13 +378,22 @@ pub fn inspect(hwnd: HWND, attached: bool, layout: Option<Layout>) -> CmdResult<
         rect: rect_arr(&rect),
         monitor_rect: rect_arr(&monitor),
         sized_to_monitor: rect_arr(&rect) == rect_arr(&monitor),
-        desktop_covered: query_covered(),
+        desktop_covered: query_covered(hwnd),
     })
 }
 
 /// The operations the attach/detach state machine needs from the OS.
 pub trait Shell {
     fn is_window(&self, hwnd: HWND) -> bool;
+    /// The window `hwnd` is a child (or owned window) of; `None` for an ordinary top-level window.
+    fn parent_of(&self, hwnd: HWND) -> Option<HWND>;
+    /// Finds the desktop layer to attach to (spawning it if the shell needs asking first).
+    fn target(&self) -> CmdResult<(HWND, Layout)>;
+    /// The monitor the wallpaper is shown on, in screen coordinates.
+    fn primary_monitor(&self) -> CmdResult<RECT>;
+    /// The window's present styles and rectangle.
+    fn snapshot(&self, hwnd: HWND) -> CmdResult<Saved>;
+    /// Sets style and ex-style together: either both change or neither does.
     fn set_styles(&self, hwnd: HWND, styles: Styles) -> CmdResult<()>;
     /// `None` makes the window top-level again.
     fn reparent(&self, hwnd: HWND, parent: Option<HWND>) -> CmdResult<()>;
@@ -304,14 +428,90 @@ fn set_long(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: isize, what: &str) 
     }
 }
 
+/// Applies the style, then the ex-style; if the second fails the first is put back. `set` receives
+/// which of the two to write and the value.
+fn set_both(
+    old: (isize, isize),
+    new: (isize, isize),
+    mut set: impl FnMut(bool, isize) -> CmdResult<()>,
+) -> CmdResult<()> {
+    set(false, new.0)?;
+    if let Err(e) = set(true, new.1) {
+        return Err(match set(false, old.0) {
+            Ok(()) => e,
+            Err(rollback) => format!("{e}; putting the style back failed too: {rollback}"),
+        });
+    }
+    Ok(())
+}
+
 impl Shell for Win32 {
     fn is_window(&self, hwnd: HWND) -> bool {
         is_window(hwnd)
     }
 
+    fn parent_of(&self, hwnd: HWND) -> Option<HWND> {
+        // SAFETY: plain call; failure (no parent) means an ordinary top-level window.
+        unsafe { GetParent(hwnd) }.ok()
+    }
+
+    fn target(&self) -> CmdResult<(HWND, Layout)> {
+        // SAFETY: plain call with valid arguments.
+        let progman = unsafe { FindWindowW(w!("Progman"), PCWSTR::null()) }
+            .map_err(|_| "Progman window not found (is Explorer running?)".to_owned())?;
+        let mut result = 0usize;
+        // SAFETY: `result` outlives the call; the message is the documented-by-practice WorkerW
+        // spawn. The return value only tells whether the message timed out, which `layout_target`
+        // re-checks.
+        let _ = unsafe {
+            SendMessageTimeoutW(
+                progman,
+                SPAWN_WORKERW,
+                WPARAM(0xD),
+                LPARAM(1),
+                SMTO_NORMAL,
+                1000,
+                Some(&raw mut result),
+            )
+        };
+        Ok(layout_target(progman))
+    }
+
+    fn primary_monitor(&self) -> CmdResult<RECT> {
+        primary_monitor_rect()
+    }
+
+    fn snapshot(&self, hwnd: HWND) -> CmdResult<Saved> {
+        Ok(Saved {
+            styles: Styles {
+                // SAFETY: plain call with a valid handle; the cast keeps the 32 style bits.
+                style: unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32,
+                // SAFETY: as above.
+                ex_style: unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32,
+            },
+            rect: window_rect(hwnd)?,
+        })
+    }
+
     fn set_styles(&self, hwnd: HWND, styles: Styles) -> CmdResult<()> {
-        set_long(hwnd, GWL_STYLE, styles.style as isize, "style")?;
-        set_long(hwnd, GWL_EXSTYLE, styles.ex_style as isize, "ex-style")
+        // SAFETY: plain calls with a valid handle; they only read the current values.
+        let old = unsafe {
+            (
+                GetWindowLongPtrW(hwnd, GWL_STYLE),
+                GetWindowLongPtrW(hwnd, GWL_EXSTYLE),
+            )
+        };
+        set_both(
+            old,
+            (styles.style as isize, styles.ex_style as isize),
+            |ex, value| {
+                if ex {
+                    set_long(hwnd, GWL_EXSTYLE, value, "ex-style")
+                } else {
+                    set_long(hwnd, GWL_STYLE, value, "style")
+                }
+            },
+        )
     }
 
     fn reparent(&self, hwnd: HWND, parent: Option<HWND>) -> CmdResult<()> {
@@ -381,19 +581,19 @@ fn handle(raw: isize) -> HWND {
     HWND(raw as *mut std::ffi::c_void)
 }
 
-/// Attach steps on `slot`. On any failure the window is put back as it was and `slot` stays empty;
-/// if even that fails the window is really a wallpaper child, so the state is kept (and the error
-/// still reported) so that a later detach can finish the job.
+/// Attach steps. On any failure the window is put back as it was and `current` stays empty; if even
+/// that fails the window is really a wallpaper child, so the state is kept (and the error still
+/// reported) so that a later detach can finish the job.
 fn attach_with(
     shell: &impl Shell,
-    slot: &mut Option<Attached>,
+    inner: &mut Inner,
     hwnd: HWND,
     target: (HWND, Layout),
     saved: Saved,
     monitor: RECT,
     show: bool,
 ) -> CmdResult<()> {
-    if slot.is_some() {
+    if inner.current.is_some() {
         return Err("already attached".into());
     }
     let (parent, layout) = target;
@@ -410,12 +610,39 @@ fn attach_with(
     };
     if let Err(e) = shell.place_wallpaper(hwnd, parent, monitor, show) {
         if undo(shell, hwnd, &attached).is_err() {
-            *slot = Some(attached);
+            inner.current = Some(attached);
+            inner.wanted = Some(saved);
         }
         return Err(e);
     }
-    *slot = Some(attached);
+    inner.current = Some(attached);
+    inner.wanted = Some(saved);
     Ok(())
+}
+
+/// The whole attach: finds the target, reads the window and attaches. `saved` is the original look
+/// to restore later (kept from a previous attach when re-attaching).
+fn attach_core(
+    shell: &impl Shell,
+    inner: &mut Inner,
+    hwnd: HWND,
+    show: bool,
+    saved: Option<Saved>,
+) -> CmdResult<Layout> {
+    if inner.current.is_some() {
+        return Err("already attached".into());
+    }
+    if !shell.is_window(hwnd) {
+        return Err(WINDOW_GONE.into());
+    }
+    let target = shell.target()?;
+    let monitor = shell.primary_monitor()?;
+    let saved = match saved {
+        Some(s) => s,
+        None => shell.snapshot(hwnd)?,
+    };
+    attach_with(shell, inner, hwnd, target, saved, monitor, show)?;
+    Ok(target.1)
 }
 
 /// Reparents to the desktop and restores styles and rectangle. The `SetParent(null)` result decides:
@@ -428,17 +655,15 @@ fn undo(shell: &impl Shell, hwnd: HWND, att: &Attached) -> CmdResult<()> {
     styles.and(placed)
 }
 
-fn detach_with(
-    shell: &impl Shell,
-    slot: &mut Option<Attached>,
-    hwnd: HWND,
-    show: bool,
-) -> CmdResult<()> {
-    let Some(att) = *slot else {
+fn detach_with(shell: &impl Shell, inner: &mut Inner, hwnd: HWND, show: bool) -> CmdResult<()> {
+    let Some(att) = inner.current else {
+        // Asked to leave wallpaper mode while the window is already an ordinary one (a failed
+        // re-attach): the wish ends here too.
+        inner.wanted = None;
         return Err("not attached".into());
     };
     if !shell.is_window(hwnd) {
-        *slot = None;
+        *inner = Inner::default();
         return Err(WINDOW_GONE.into());
     }
     if !show {
@@ -446,69 +671,71 @@ fn detach_with(
         let _ = shell.place_window(hwnd, att.saved.rect, false);
     }
     shell.reparent(hwnd, None)?; // failure: state and window are untouched
-    *slot = None;
+    *inner = Inner::default();
     let styles = shell.set_styles(hwnd, att.saved.styles);
     let placed = shell.place_window(hwnd, att.saved.rect, show);
     styles.and(placed)
+}
+
+/// Gives wallpaper mode up for good and leaves an ordinary visible window behind (the start in
+/// `--wallpaper` mode failed). If the window is not a child of the desktop there is nothing to undo;
+/// the caller shows it. A window that is stuck as a child is detached and shown.
+fn abandon_with(shell: &impl Shell, inner: &mut Inner, hwnd: HWND) -> CmdResult<()> {
+    inner.wanted = None;
+    if inner.current.is_none() {
+        return Ok(());
+    }
+    detach_with(shell, inner, hwnd, true)
+}
+
+/// After an Explorer restart: if the recorded parent no longer exists (or `force`), attaches again
+/// with the original styles. `Ok(false)`: nothing had to be done. On failure the wish for wallpaper
+/// mode is kept (the next shell notification retries) while `current` tells what the window is now.
+fn reattach_with(
+    shell: &impl Shell,
+    inner: &mut Inner,
+    hwnd: HWND,
+    force: bool,
+) -> CmdResult<bool> {
+    let previous = inner.current;
+    let (saved, known_parent) = match (previous, inner.wanted) {
+        (Some(att), _) => (att.saved, Some(handle(att.parent))),
+        (None, Some(saved)) => (saved, None),
+        (None, None) => return Ok(false),
+    };
+    if !shell.is_window(hwnd) {
+        return Err(WINDOW_GONE.into());
+    }
+    if !force {
+        if let Some(parent) = known_parent {
+            if shell.is_window(parent) && shell.parent_of(hwnd) == Some(parent) {
+                return Ok(false);
+            }
+        }
+    }
+    inner.current = None;
+    match attach_core(shell, inner, hwnd, true, Some(saved)) {
+        Ok(_) => Ok(true),
+        Err(e) => {
+            inner.wanted = Some(saved);
+            // Still a child of the old parent (the new SetParent failed): say so.
+            if inner.current.is_none() && shell.parent_of(hwnd).is_some() {
+                inner.current = previous;
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Attaches `hwnd` behind the desktop icons, sized to the primary monitor. Must run on the thread
 /// that owns the window (the Tauri main thread). With `show == false` the window stays hidden until
 /// [`show`] is called, so nothing flashes before the first frame.
 pub fn attach(state: &WallpaperState, hwnd: HWND, show: bool) -> CmdResult<WallpaperInfo> {
-    attach_impl(state, hwnd, show, None)
-}
-
-fn attach_impl(
-    state: &WallpaperState,
-    hwnd: HWND,
-    show: bool,
-    saved: Option<Saved>,
-) -> CmdResult<WallpaperInfo> {
-    let mut slot = lock(&state.0);
-    if slot.is_some() {
-        return Err("already attached".into());
-    }
-    if !is_window(hwnd) {
-        return Err(WINDOW_GONE.into());
-    }
-    // SAFETY: plain call with valid arguments.
-    let progman = unsafe { FindWindowW(w!("Progman"), PCWSTR::null()) }
-        .map_err(|_| "Progman window not found (is Explorer running?)".to_owned())?;
-    let mut result = 0usize;
-    // SAFETY: `result` outlives the call; the message is the documented-by-practice WorkerW spawn.
-    // The return value only tells whether the message timed out, which `layout_target` re-checks.
-    let _ = unsafe {
-        SendMessageTimeoutW(
-            progman,
-            SPAWN_WORKERW,
-            WPARAM(0xD),
-            LPARAM(1),
-            SMTO_NORMAL,
-            1000,
-            Some(&raw mut result),
-        )
-    };
-    let target = layout_target(progman);
-    let monitor = primary_monitor_rect()?;
-    let saved = match saved {
-        Some(s) => s,
-        None => Saved {
-            styles: Styles {
-                // SAFETY: plain call with a valid handle; the cast keeps the 32 style bits.
-                style: unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32,
-                // SAFETY: as above.
-                ex_style: unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32,
-            },
-            rect: window_rect(hwnd)?,
-        },
-    };
-    attach_with(&Win32, &mut slot, hwnd, target, saved, monitor, show)?;
-    drop(slot);
+    let layout = attach_core(&Win32, &mut lock(&state.0), hwnd, show, None)?;
     if show {
         release_focus(hwnd);
     }
-    inspect(hwnd, true, Some(target.1))
+    inspect(hwnd, true, Some(layout))
 }
 
 /// Shows a window that was attached hidden (does not activate it).
@@ -546,48 +773,42 @@ fn release_focus(hwnd: HWND) {
 /// `SetParent(null)` leaves the window and the state exactly as they were. With `show == false`
 /// (the app is leaving) the window is hidden first and stays hidden.
 pub fn detach(state: &WallpaperState, hwnd: HWND, show: bool) -> CmdResult<()> {
-    let mut slot = lock(&state.0);
-    detach_with(&Win32, &mut slot, hwnd, show)
+    detach_with(&Win32, &mut lock(&state.0), hwnd, show)
 }
 
+/// Ends wallpaper mode after a failed start: the window becomes an ordinary one again (not yet
+/// shown unless it had to be detached).
+pub fn abandon(state: &WallpaperState, hwnd: HWND) -> CmdResult<()> {
+    abandon_with(&Win32, &mut lock(&state.0), hwnd)
+}
+
+/// The window really is a wallpaper child right now.
 pub fn is_attached(state: &WallpaperState) -> bool {
-    lock(&state.0).is_some()
+    lock(&state.0).current.is_some()
+}
+
+/// Wallpaper mode is on as far as the user is concerned (it may be waiting for a re-attach).
+pub fn is_wanted(state: &WallpaperState) -> bool {
+    lock(&state.0).wanted.is_some()
 }
 
 /// Which desktop layout the window is attached to, while attached.
 pub fn current_layout(state: &WallpaperState) -> Option<Layout> {
-    lock(&state.0).map(|a| a.layout)
+    lock(&state.0).current.map(|a| a.layout)
 }
 
-/// Forgets the attachment without touching any window (the window is gone).
+/// Forgets the attachment and the wish without touching any window (the window is gone).
 pub fn clear(state: &WallpaperState) {
-    *lock(&state.0) = None;
+    *lock(&state.0) = Inner::default();
 }
 
-/// After an Explorer restart: if the recorded parent no longer exists (or `force`), attaches again
-/// with the original styles. Returns `Ok(false)` when nothing had to be done.
+/// See [`reattach_with`].
 pub fn reattach(state: &WallpaperState, hwnd: HWND, force: bool) -> CmdResult<bool> {
-    let Some(att) = *lock(&state.0) else {
-        return Ok(false);
-    };
-    if !is_window(hwnd) {
-        return Err(WINDOW_GONE.into());
+    let done = reattach_with(&Win32, &mut lock(&state.0), hwnd, force)?;
+    if done {
+        release_focus(hwnd);
     }
-    let parent = handle(att.parent);
-    // SAFETY: plain call; failure (no parent) is treated as "not our parent".
-    let current_parent = unsafe { GetParent(hwnd) }.ok();
-    if !force && is_window(parent) && current_parent == Some(parent) {
-        return Ok(false);
-    }
-    clear(state);
-    match attach_impl(state, hwnd, true, Some(att.saved)) {
-        Ok(_) => Ok(true),
-        Err(e) => {
-            // Keep the intent so that the next shell notification retries.
-            *lock(&state.0) = Some(att);
-            Err(e)
-        }
-    }
+    Ok(done)
 }
 
 /// Lists the direct children of `parent` by class (diagnostics for the selftest report).
@@ -618,7 +839,7 @@ pub fn desktop_layout_snapshot() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     const VISIBLE: u32 = 0x1000_0000; // WS_VISIBLE
     const CLIP_CHILDREN: u32 = 0x0200_0000; // WS_CLIPCHILDREN
@@ -662,6 +883,133 @@ mod tests {
         assert_eq!(pick_target(1, None, None), (1, Layout::ProgmanDirect));
     }
 
+    fn fg(f: impl FnOnce(&mut Foreground)) -> Foreground {
+        let mut v = Foreground {
+            is_shell: false,
+            is_own: false,
+            visible: true,
+            maximized: true,
+            on_wallpaper_monitor: true,
+        };
+        f(&mut v);
+        v
+    }
+
+    fn quiet() -> DesktopFacts {
+        DesktopFacts {
+            shell_busy: false,
+            foreground: Some(fg(|f| f.maximized = false)),
+            session_locked: false,
+            display_off: false,
+        }
+    }
+
+    #[test]
+    fn the_desktop_is_visible_when_nothing_hides_it() {
+        assert!(!desktop_hidden(&quiet()));
+        let none = DesktopFacts {
+            foreground: None,
+            ..quiet()
+        };
+        assert!(!desktop_hidden(&none), "no foreground window: visible");
+    }
+
+    #[test]
+    fn a_maximised_foreground_window_on_the_wallpaper_monitor_hides_the_desktop() {
+        let covered = DesktopFacts {
+            foreground: Some(fg(|_| {})),
+            ..quiet()
+        };
+        assert!(desktop_hidden(&covered));
+        // ... and stops hiding it as soon as that is no longer true.
+        for not_covering in [
+            fg(|f| f.maximized = false),
+            fg(|f| f.on_wallpaper_monitor = false),
+            fg(|f| f.visible = false),
+            fg(|f| f.is_shell = true),
+            fg(|f| f.is_own = true),
+        ] {
+            let facts = DesktopFacts {
+                foreground: Some(not_covering),
+                ..quiet()
+            };
+            assert!(!desktop_hidden(&facts), "{not_covering:?}");
+        }
+    }
+
+    #[test]
+    fn a_locked_session_a_dark_display_or_a_busy_shell_hide_the_desktop() {
+        for facts in [
+            DesktopFacts {
+                session_locked: true,
+                ..quiet()
+            },
+            DesktopFacts {
+                display_off: true,
+                ..quiet()
+            },
+            DesktopFacts {
+                shell_busy: true,
+                ..quiet()
+            },
+        ] {
+            assert!(desktop_hidden(&facts), "{facts:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_desktop_and_the_taskbar_count_as_shell_windows() {
+        for class in [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+        ] {
+            assert!(is_shell_class(class), "{class}");
+        }
+        for class in ["", "Chrome_WidgetWin_1", "Notepad", "progman"] {
+            assert!(!is_shell_class(class), "{class}");
+        }
+    }
+
+    #[test]
+    fn a_failing_ex_style_puts_the_style_back() {
+        let mut calls = Vec::new();
+        let result = set_both((1, 2), (10, 20), |ex, v| {
+            calls.push((ex, v));
+            if ex {
+                Err("no".into())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(result, Err("no".to_owned()));
+        assert_eq!(calls, vec![(false, 10), (true, 20), (false, 1)]);
+
+        let mut calls = Vec::new();
+        let result = set_both((1, 2), (10, 20), |ex, v| {
+            calls.push((ex, v));
+            Err("first".into())
+        });
+        assert_eq!(result, Err("first".to_owned()));
+        assert_eq!(calls, vec![(false, 10)], "nothing changed, nothing to undo");
+
+        let mut calls = Vec::new();
+        assert!(set_both((1, 2), (10, 20), |ex, v| {
+            calls.push((ex, v));
+            Ok(())
+        })
+        .is_ok());
+        assert_eq!(calls, vec![(false, 10), (true, 20)]);
+    }
+
+    fn some_handle(n: usize) -> HWND {
+        HWND(n as *mut std::ffi::c_void)
+    }
+
+    const WINDOW: usize = 100;
+    const PARENT: usize = 200;
+
     /// Records calls; selected operations can be made to fail.
     #[derive(Default)]
     struct Fake {
@@ -669,15 +1017,19 @@ mod tests {
         fail_reparent_to_desktop: bool,
         fail_reparent_to_parent: bool,
         fail_place_wallpaper: bool,
-        window_alive: bool,
+        fail_target: bool,
+        window_alive: Cell<bool>,
+        parent_alive: Cell<bool>,
+        /// The window is a child of PARENT.
+        child: Cell<bool>,
     }
 
     impl Fake {
         fn alive() -> Self {
-            Self {
-                window_alive: true,
-                ..Self::default()
-            }
+            let f = Self::default();
+            f.window_alive.set(true);
+            f.parent_alive.set(true);
+            f
         }
         fn note(&self, s: &str) {
             self.log.borrow_mut().push(s.to_owned());
@@ -688,8 +1040,27 @@ mod tests {
     }
 
     impl Shell for Fake {
-        fn is_window(&self, _: HWND) -> bool {
-            self.window_alive
+        fn is_window(&self, h: HWND) -> bool {
+            if h == some_handle(PARENT) {
+                self.parent_alive.get()
+            } else {
+                self.window_alive.get()
+            }
+        }
+        fn parent_of(&self, _: HWND) -> Option<HWND> {
+            self.child.get().then(|| some_handle(PARENT))
+        }
+        fn target(&self) -> CmdResult<(HWND, Layout)> {
+            if self.fail_target {
+                return Err("no desktop".into());
+            }
+            Ok((some_handle(PARENT), Layout::ProgmanChild))
+        }
+        fn primary_monitor(&self) -> CmdResult<RECT> {
+            Ok(RECT::default())
+        }
+        fn snapshot(&self, _: HWND) -> CmdResult<Saved> {
+            Ok(sample_saved())
         }
         fn set_styles(&self, _: HWND, s: Styles) -> CmdResult<()> {
             self.note(&format!("styles:{:#x}", s.style));
@@ -700,10 +1071,12 @@ mod tests {
                 None if self.fail_reparent_to_desktop => Err("no".into()),
                 Some(_) if self.fail_reparent_to_parent => Err("no".into()),
                 None => {
+                    self.child.set(false);
                     self.note("parent:none");
                     Ok(())
                 }
                 Some(_) => {
+                    self.child.set(true);
                     self.note("parent:some");
                     Ok(())
                 }
@@ -737,16 +1110,12 @@ mod tests {
         }
     }
 
-    fn attach_fake(fake: &Fake, slot: &mut Option<Attached>) -> CmdResult<()> {
-        attach_with(
-            fake,
-            slot,
-            HWND::default(),
-            (HWND::default(), Layout::ProgmanChild),
-            sample_saved(),
-            RECT::default(),
-            true,
-        )
+    fn win() -> HWND {
+        some_handle(WINDOW)
+    }
+
+    fn attach_fake(fake: &Fake, inner: &mut Inner) -> CmdResult<()> {
+        attach_core(fake, inner, win(), true, None).map(|_| ())
     }
 
     fn original_styles_call() -> String {
@@ -756,80 +1125,191 @@ mod tests {
     #[test]
     fn attach_then_detach_restores_and_clears_the_state() {
         let fake = Fake::alive();
-        let mut slot = None;
-        assert!(attach_fake(&fake, &mut slot).is_ok());
-        assert!(slot.is_some());
-        assert!(attach_fake(&fake, &mut slot).is_err(), "no double attach");
-        assert!(detach_with(&fake, &mut slot, HWND::default(), true).is_ok());
-        assert!(slot.is_none());
+        let mut inner = Inner::default();
+        assert!(attach_fake(&fake, &mut inner).is_ok());
+        assert!(inner.current.is_some() && inner.wanted.is_some());
+        assert!(attach_fake(&fake, &mut inner).is_err(), "no double attach");
+        assert!(detach_with(&fake, &mut inner, win(), true).is_ok());
+        assert!(inner.current.is_none() && inner.wanted.is_none());
         let calls = fake.calls();
         assert_eq!(calls.last().map(String::as_str), Some("window:show=true"));
         assert!(
             calls.contains(&original_styles_call()),
             "original styles were put back"
         );
-        assert!(detach_with(&fake, &mut slot, HWND::default(), true).is_err());
+        assert!(detach_with(&fake, &mut inner, win(), true).is_err());
     }
 
     #[test]
     fn a_failed_detach_keeps_the_state_and_touches_nothing() {
         let mut fake = Fake::alive();
-        let mut slot = None;
-        assert!(attach_fake(&fake, &mut slot).is_ok());
+        let mut inner = Inner::default();
+        assert!(attach_fake(&fake, &mut inner).is_ok());
         fake.fail_reparent_to_desktop = true;
         let before = fake.calls().len();
-        assert!(detach_with(&fake, &mut slot, HWND::default(), true).is_err());
-        assert!(slot.is_some(), "still attached: the state must say so");
+        assert!(detach_with(&fake, &mut inner, win(), true).is_err());
+        assert!(
+            inner.current.is_some(),
+            "still attached: the state must say so"
+        );
         assert_eq!(fake.calls().len(), before, "styles were not restored");
         fake.fail_reparent_to_desktop = false;
-        assert!(detach_with(&fake, &mut slot, HWND::default(), true).is_ok());
-        assert!(slot.is_none());
+        assert!(detach_with(&fake, &mut inner, win(), true).is_ok());
+        assert!(inner.current.is_none());
     }
 
     #[test]
     fn a_failed_attach_leaves_no_state_and_original_styles() {
         let mut fake = Fake::alive();
         fake.fail_reparent_to_parent = true;
-        let mut slot = None;
-        assert!(attach_fake(&fake, &mut slot).is_err());
-        assert!(slot.is_none());
+        let mut inner = Inner::default();
+        assert!(attach_fake(&fake, &mut inner).is_err());
+        assert!(inner.current.is_none() && inner.wanted.is_none());
         assert_eq!(fake.calls().last(), Some(&original_styles_call()));
 
         let mut fake = Fake::alive();
         fake.fail_place_wallpaper = true;
-        assert!(attach_fake(&fake, &mut slot).is_err());
-        assert!(slot.is_none(), "rolled back to a normal window");
+        assert!(attach_fake(&fake, &mut inner).is_err());
+        assert!(inner.current.is_none(), "rolled back to a normal window");
         assert!(fake.calls().contains(&"parent:none".to_owned()));
 
         // Rollback impossible: the window really is a wallpaper child, so the state says so.
         fake.fail_reparent_to_desktop = true;
-        assert!(attach_fake(&fake, &mut slot).is_err());
-        assert!(slot.is_some());
+        assert!(attach_fake(&fake, &mut inner).is_err());
+        assert!(inner.current.is_some());
     }
 
     #[test]
     fn detaching_a_destroyed_window_clears_the_state() {
-        let mut fake = Fake::alive();
-        let mut slot = None;
-        assert!(attach_fake(&fake, &mut slot).is_ok());
-        fake.window_alive = false;
+        let fake = Fake::alive();
+        let mut inner = Inner::default();
+        assert!(attach_fake(&fake, &mut inner).is_ok());
+        fake.window_alive.set(false);
         assert_eq!(
-            detach_with(&fake, &mut slot, HWND::default(), true),
+            detach_with(&fake, &mut inner, win(), true),
             Err(WINDOW_GONE.to_owned())
         );
-        assert!(slot.is_none());
+        assert!(inner.current.is_none() && inner.wanted.is_none());
     }
 
     #[test]
     fn leaving_the_app_hides_the_window_before_it_is_reparented() {
         let fake = Fake::alive();
-        let mut slot = None;
-        assert!(attach_fake(&fake, &mut slot).is_ok());
-        assert!(detach_with(&fake, &mut slot, HWND::default(), false).is_ok());
+        let mut inner = Inner::default();
+        assert!(attach_fake(&fake, &mut inner).is_ok());
+        assert!(detach_with(&fake, &mut inner, win(), false).is_ok());
         let calls = fake.calls();
         let hide = calls.iter().position(|c| c == "window:show=false");
         let parent = calls.iter().position(|c| c == "parent:none");
         assert!(hide.is_some() && hide < parent);
         assert_eq!(calls.last().map(String::as_str), Some("window:show=false"));
+    }
+
+    #[test]
+    fn a_wallpaper_start_that_fails_ends_with_an_ordinary_window_and_no_wish() {
+        // Clean failure: the window never left its original state.
+        let mut fake = Fake::alive();
+        fake.fail_target = true;
+        let mut inner = Inner::default();
+        assert!(attach_core(&fake, &mut inner, win(), false, None).is_err());
+        assert!(abandon_with(&fake, &mut inner, win()).is_ok());
+        assert!(inner.current.is_none() && inner.wanted.is_none());
+        assert!(!fake.child.get());
+
+        // Messy failure: placing failed and the rollback failed too, so the (hidden) window is a
+        // wallpaper child; abandoning detaches it and shows it as an ordinary window.
+        let mut fake = Fake::alive();
+        fake.fail_place_wallpaper = true;
+        fake.fail_reparent_to_desktop = true;
+        let mut inner = Inner::default();
+        assert!(attach_core(&fake, &mut inner, win(), false, None).is_err());
+        assert!(inner.current.is_some(), "stuck as a child");
+        assert!(fake.child.get());
+        fake.fail_reparent_to_desktop = false;
+        assert!(abandon_with(&fake, &mut inner, win()).is_ok());
+        assert!(inner.current.is_none() && inner.wanted.is_none());
+        assert!(!fake.child.get(), "a top-level window again");
+        assert_eq!(
+            fake.calls().last().map(String::as_str),
+            Some("window:show=true")
+        );
+    }
+
+    #[test]
+    fn reattach_does_nothing_while_the_parent_is_alive_and_wanted_is_empty_otherwise() {
+        let fake = Fake::alive();
+        let mut inner = Inner::default();
+        assert_eq!(reattach_with(&fake, &mut inner, win(), false), Ok(false));
+        assert!(attach_fake(&fake, &mut inner).is_ok());
+        let before = fake.calls().len();
+        assert_eq!(reattach_with(&fake, &mut inner, win(), false), Ok(false));
+        assert_eq!(fake.calls().len(), before, "parent alive: untouched");
+    }
+
+    #[test]
+    fn reattach_after_the_parent_is_gone_attaches_again_with_the_original_styles() {
+        let fake = Fake::alive();
+        let mut inner = Inner::default();
+        assert!(attach_fake(&fake, &mut inner).is_ok());
+        fake.parent_alive.set(false);
+        fake.child.set(false);
+        assert_eq!(reattach_with(&fake, &mut inner, win(), false), Ok(true));
+        assert!(inner.current.is_some() && inner.wanted.is_some());
+        assert!(fake.calls().iter().filter(|c| *c == "parent:some").count() == 2);
+        // Forced: re-attaches even though the parent exists.
+        fake.parent_alive.set(true);
+        assert_eq!(reattach_with(&fake, &mut inner, win(), true), Ok(true));
+    }
+
+    #[test]
+    fn reattach_reports_a_vanished_window_and_keeps_the_intent() {
+        let fake = Fake::alive();
+        let mut inner = Inner::default();
+        assert!(attach_fake(&fake, &mut inner).is_ok());
+        fake.window_alive.set(false);
+        assert_eq!(
+            reattach_with(&fake, &mut inner, win(), false),
+            Err(WINDOW_GONE.to_owned())
+        );
+        assert!(inner.wanted.is_some(), "recover() recreates the window");
+    }
+
+    #[test]
+    fn a_failed_reattach_keeps_the_wish_and_the_state_tells_the_truth() {
+        let mut fake = Fake::alive();
+        let mut inner = Inner::default();
+        assert!(attach_fake(&fake, &mut inner).is_ok());
+        fake.parent_alive.set(false);
+        fake.child.set(false);
+        fake.fail_target = true; // Explorer is not ready yet
+        assert!(reattach_with(&fake, &mut inner, win(), false).is_err());
+        assert!(inner.wanted.is_some(), "the next notification retries");
+        assert!(
+            inner.current.is_none(),
+            "the window is an ordinary one: the state must not say it is attached"
+        );
+        // The retry works from the wish alone.
+        fake.fail_target = false;
+        assert_eq!(reattach_with(&fake, &mut inner, win(), false), Ok(true));
+        assert!(inner.current.is_some());
+        // Giving up (tray: exit wallpaper mode) while waiting ends the wish.
+        let mut inner = Inner {
+            current: None,
+            wanted: Some(sample_saved()),
+        };
+        assert!(detach_with(&fake, &mut inner, win(), true).is_err());
+        assert!(inner.wanted.is_none());
+    }
+
+    #[test]
+    fn a_reattach_that_cannot_move_the_window_leaves_it_marked_as_a_child() {
+        let mut fake = Fake::alive();
+        let mut inner = Inner::default();
+        assert!(attach_fake(&fake, &mut inner).is_ok());
+        // Forced re-attach fails; the window never stopped being a child of the old parent.
+        fake.fail_target = true;
+        assert!(reattach_with(&fake, &mut inner, win(), true).is_err());
+        assert!(inner.current.is_some());
+        assert!(inner.wanted.is_some());
     }
 }

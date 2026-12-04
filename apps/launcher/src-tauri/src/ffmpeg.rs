@@ -79,11 +79,11 @@ pub fn drain_lines(reader: impl Read, mut on_line: impl FnMut(&str)) {
     }
 }
 
-/// Refuses a new job while `running` jobs already use every slot.
-fn ensure_capacity(running: usize) -> CmdResult<()> {
-    if running >= MAX_RUNNING_JOBS {
+/// Refuses a new job while `busy` jobs (running, or being started) already use every slot.
+fn ensure_capacity(busy: usize) -> CmdResult<()> {
+    if busy >= MAX_RUNNING_JOBS {
         Err(format!(
-            "ffmpeg is already running {running} jobs; wait for one to finish or cancel it"
+            "ffmpeg is already running {busy} jobs; wait for one to finish or cancel it"
         ))
     } else {
         Ok(())
@@ -134,10 +134,46 @@ pub struct JobStatus {
     pub stderr_tail: Vec<String>,
 }
 
+/// The job table and the slots reserved by starts that have not finished spawning yet. Both live
+/// under one lock so that the capacity check and the reservation are a single step.
+#[derive(Default)]
+struct Registry {
+    jobs: HashMap<u32, Arc<Shared>>,
+    starting: usize,
+}
+
 pub struct FfmpegManager {
     job: KillOnCloseJob,
-    jobs: Mutex<HashMap<u32, Arc<Shared>>>,
+    registry: Mutex<Registry>,
     next_id: AtomicU32,
+}
+
+/// A reserved job slot. Dropping it without [`Slot::commit`] (spawn failed, or the start panicked)
+/// gives the slot back.
+struct Slot<'a> {
+    manager: &'a FfmpegManager,
+    committed: bool,
+}
+
+impl Slot<'_> {
+    /// Turns the reservation into a registered job, under one lock.
+    fn commit(mut self, shared: Arc<Shared>) -> u32 {
+        let id = self.manager.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut reg = lock(&self.manager.registry);
+        reg.starting = reg.starting.saturating_sub(1);
+        reg.jobs.insert(id, shared);
+        self.committed = true;
+        id
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let mut reg = lock(&self.manager.registry);
+            reg.starting = reg.starting.saturating_sub(1);
+        }
+    }
 }
 
 fn millis(since: Instant) -> u64 {
@@ -148,17 +184,19 @@ impl FfmpegManager {
     pub fn new() -> CmdResult<Self> {
         Ok(Self {
             job: KillOnCloseJob::new()?,
-            jobs: Mutex::new(HashMap::new()),
+            registry: Mutex::new(Registry::default()),
             next_id: AtomicU32::new(1),
         })
     }
 
-    /// Counts running jobs and forgets the oldest finished ones.
-    fn running_after_reap(&self) -> usize {
-        let mut jobs = lock(&self.jobs);
+    /// Forgets the oldest finished jobs, then takes a slot if fewer than [`MAX_RUNNING_JOBS`] jobs
+    /// are running or starting. Check and reservation happen under one lock, so concurrent starts
+    /// cannot exceed the cap.
+    fn reserve(&self) -> CmdResult<Slot<'_>> {
+        let mut reg = lock(&self.registry);
         let mut running = 0;
         let mut finished = Vec::new();
-        for (id, job) in jobs.iter() {
+        for (id, job) in &reg.jobs {
             if lock(&job.exit).is_some() {
                 finished.push(*id);
             } else {
@@ -166,15 +204,24 @@ impl FfmpegManager {
             }
         }
         for id in finished_to_forget(finished, KEEP_FINISHED_JOBS) {
-            jobs.remove(&id);
+            reg.jobs.remove(&id);
         }
-        running
+        ensure_capacity(running + reg.starting)?;
+        reg.starting += 1;
+        Ok(Slot {
+            manager: self,
+            committed: false,
+        })
     }
 
     /// Starts `ffmpeg` (found on PATH) with `args`. Returns the job id.
     pub fn start(&self, args: &[String]) -> CmdResult<u32> {
-        ensure_capacity(self.running_after_reap())?;
-        let mut child = Command::new("ffmpeg")
+        self.start_program("ffmpeg", args)
+    }
+
+    fn start_program(&self, program: &str, args: &[String]) -> CmdResult<u32> {
+        let slot = self.reserve()?;
+        let mut child = Command::new(program)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -183,9 +230,9 @@ impl FfmpegManager {
             .spawn()
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
-                    "ffmpeg was not found on PATH".to_owned()
+                    format!("{program} was not found on PATH")
                 } else {
-                    format!("could not start ffmpeg: {e}")
+                    format!("could not start {program}: {e}")
                 }
             })?;
         // The guarantee "the child dies with the app" must not silently fail.
@@ -247,13 +294,12 @@ impl FfmpegManager {
             break;
         });
 
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        lock(&self.jobs).insert(id, shared);
-        Ok(id)
+        Ok(slot.commit(shared))
     }
 
     fn get(&self, id: u32) -> CmdResult<Arc<Shared>> {
-        lock(&self.jobs)
+        lock(&self.registry)
+            .jobs
             .get(&id)
             .cloned()
             .ok_or_else(|| format!("no ffmpeg job {id}"))
@@ -344,6 +390,51 @@ mod tests {
         assert!(ensure_capacity(0).is_ok());
         assert!(ensure_capacity(MAX_RUNNING_JOBS - 1).is_ok());
         assert!(ensure_capacity(MAX_RUNNING_JOBS).is_err());
+    }
+
+    /// A process that just waits (about 5 s), so that started jobs stay running during the test.
+    fn waiter_args() -> Vec<String> {
+        ["-n", "6", "127.0.0.1"].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn concurrent_starts_never_exceed_the_cap() -> CmdResult<()> {
+        let manager = Arc::new(FfmpegManager::new()?);
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (m, b) = (Arc::clone(&manager), Arc::clone(&barrier));
+                thread::spawn(move || {
+                    b.wait();
+                    m.start_program("ping", &waiter_args())
+                })
+            })
+            .collect();
+        let mut started = Vec::new();
+        for handle in handles {
+            let result = handle.join().map_err(|_| "a start panicked".to_owned())?;
+            if let Ok(id) = result {
+                started.push(id);
+            }
+        }
+        assert_eq!(started.len(), MAX_RUNNING_JOBS);
+        assert_eq!(lock(&manager.registry).starting, 0, "no slot left reserved");
+        for id in started {
+            manager.cancel(id)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_spawn_gives_the_slot_back() -> CmdResult<()> {
+        let manager = FfmpegManager::new()?;
+        for _ in 0..(MAX_RUNNING_JOBS * 3) {
+            assert!(manager.start_program("asci-no-such-program", &[]).is_err());
+        }
+        assert_eq!(lock(&manager.registry).starting, 0);
+        let id = manager.start_program("ping", &waiter_args())?;
+        assert!(manager.reserve().is_ok(), "one slot is still free");
+        manager.cancel(id)
     }
 
     #[test]

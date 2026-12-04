@@ -56,7 +56,7 @@ function Get-GpuByPid {
 function Measure-Mode {
   param([string]$Name, [string[]]$AppArgs, [int]$Seconds, [scriptblock]$AfterSettle)
   $stats = New-TempFile 'asci-stats'
-  $p = Start-Process -FilePath $Exe -ArgumentList (@($AppArgs) + @('--stats-file', $stats)) -PassThru
+  $p = Start-Process -FilePath $Exe -ArgumentList (@($AppArgs) + @('--stats-file', "`"$stats`"")) -PassThru
   try {
     Start-Sleep -Seconds $SettleSeconds
     if ($AfterSettle) { & $AfterSettle $p; Start-Sleep -Seconds 3 }

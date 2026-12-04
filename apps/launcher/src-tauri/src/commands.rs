@@ -7,10 +7,12 @@ use windows::Win32::Foundation::HWND;
 
 use crate::audio;
 use crate::ffmpeg::{FfmpegManager, JobStatus};
+use crate::lifecycle::Notice;
 use crate::pointer::{self, PointerSample};
 use crate::stats::{PageReport, ProbeReport, StatsStore};
 #[cfg(feature = "spike")]
 use crate::test_encode::TestEncodeSpec;
+use crate::tray;
 use crate::util::CmdResult;
 use crate::wallpaper::{self, WallpaperInfo, WallpaperState};
 
@@ -27,14 +29,17 @@ pub struct LaunchInfo {
     wallpaper: bool,
     selftest: bool,
     debug_marker: bool,
+    /// Something the user should be told (wallpaper mode failed to start, say).
+    notice: Option<String>,
 }
 
 #[tauri::command]
-pub fn launch_info(flags: State<'_, LaunchFlags>) -> LaunchInfo {
+pub fn launch_info(flags: State<'_, LaunchFlags>, notice: State<'_, Notice>) -> LaunchInfo {
     LaunchInfo {
         wallpaper: flags.wallpaper,
         selftest: flags.selftest,
         debug_marker: flags.debug_marker,
+        notice: notice.get(),
     }
 }
 
@@ -52,12 +57,21 @@ fn hwnd_of(window: &WebviewWindow) -> CmdResult<HWND> {
     window.hwnd().map_err(|e| format!("no native window: {e}"))
 }
 
-/// Runs on the main thread (a synchronous command), which owns the window.
+/// Runs on the main thread (a synchronous command), which owns the window. A wallpaper has no title
+/// bar and cannot be focused, so the tray icon is the only way out of it; without one the page may
+/// not start wallpaper mode. (A missing tray is not fatal in a normal start: the window has its own
+/// title bar there, and refusing to start at all would be worse than refusing this one command.)
 #[tauri::command]
 pub fn wallpaper_attach(
+    app: AppHandle,
     window: WebviewWindow,
     state: State<'_, WallpaperState>,
 ) -> CmdResult<WallpaperInfo> {
+    if !tray::exists(&app) {
+        return Err(
+            "wallpaper mode needs the tray icon (the only way out), and it is missing".into(),
+        );
+    }
     wallpaper::attach(&state, hwnd_of(&window)?, true)
 }
 

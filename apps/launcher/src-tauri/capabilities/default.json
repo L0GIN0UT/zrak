@@ -12,7 +12,6 @@
     "allow-wallpaper-state",
     "allow-pointer-sample",
     "allow-audio-peak",
-    "allow-ffmpeg-start-test",
     "allow-ffmpeg-cancel",
     "allow-ffmpeg-status"
   ]

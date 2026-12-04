@@ -1,16 +1,21 @@
 //! Notices an Explorer restart: Explorer broadcasts the registered `TaskbarCreated` message to every
 //! top-level window when its taskbar is (re)created. The app window cannot receive it while it is a
-//! child of the desktop, so a hidden top-level window on its own thread listens instead.
+//! child of the desktop, so a hidden top-level window on its own thread listens instead. The same
+//! window hears when the display is switched off or on (a power-setting notification), which is one
+//! of the reasons to stop rendering.
 
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::OnceLock;
 use tauri::AppHandle;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
-    RegisterWindowMessageW, TranslateMessage, MSG, WINDOW_EX_STYLE, WNDCLASSW, WS_EX_TOOLWINDOW,
+    RegisterWindowMessageW, TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, MSG,
+    PBT_POWERSETTINGCHANGE, WINDOW_EX_STYLE, WM_POWERBROADCAST, WNDCLASSW, WS_EX_TOOLWINDOW,
     WS_POPUP,
 };
 
@@ -25,6 +30,39 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static WATCHER: AtomicIsize = AtomicIsize::new(0);
 /// How many `TaskbarCreated` messages were handled (diagnostics for the selftest).
 static HANDLED: AtomicU32 = AtomicU32::new(0);
+/// The display is switched off (not merely dimmed).
+static DISPLAY_OFF: AtomicBool = AtomicBool::new(false);
+
+/// Whether the display is off right now, as last reported by the system.
+pub fn display_off() -> bool {
+    DISPLAY_OFF.load(Ordering::Relaxed)
+}
+
+/// Reads a `GUID_CONSOLE_DISPLAY_STATE` change out of the `lparam` of `WM_POWERBROADCAST`.
+///
+/// # Safety
+/// `lparam` must be the one delivered with `PBT_POWERSETTINGCHANGE`: null, or a pointer to a
+/// `POWERBROADCAST_SETTING` followed by `DataLength` bytes, valid for the duration of the call.
+unsafe fn read_display_state(lparam: LPARAM) -> Option<bool> {
+    let setting = lparam.0 as *const POWERBROADCAST_SETTING;
+    if setting.is_null() {
+        return None;
+    }
+    // SAFETY: per the contract above; the struct is read field by field with unaligned reads (it is
+    // a packed wire layout), never through a reference.
+    unsafe {
+        let guid = std::ptr::addr_of!((*setting).PowerSetting).read_unaligned();
+        let len = std::ptr::addr_of!((*setting).DataLength).read_unaligned();
+        if guid != GUID_CONSOLE_DISPLAY_STATE || usize::try_from(len).ok()? < size_of::<u32>() {
+            return None;
+        }
+        // The payload is a DWORD: 0 = off, 1 = on, 2 = dimmed.
+        let state = std::ptr::addr_of!((*setting).Data)
+            .cast::<u32>()
+            .read_unaligned();
+        Some(state == 0)
+    }
+}
 
 unsafe extern "system" fn watcher_proc(
     hwnd: HWND,
@@ -38,9 +76,25 @@ unsafe extern "system" fn watcher_proc(
         if let Some(app) = APP.get() {
             let app = app.clone();
             // Never work inside a window procedure: recovery waits for Explorer and the main thread.
-            std::thread::spawn(move || lifecycle::recover(&app, false));
+            // `Builder::spawn` reports a failure; `thread::spawn` would panic here, and a panic
+            // must not unwind across this FFI boundary.
+            let spawned = std::thread::Builder::new()
+                .name("shell-recover".into())
+                .spawn(move || lifecycle::recover(&app, false));
+            if let Err(e) = spawned {
+                eprintln!("asci-launcher: could not start the wallpaper recovery: {e}");
+            }
         }
         return LRESULT(0);
+    }
+    if msg == WM_POWERBROADCAST
+        && u32::try_from(wparam.0).is_ok_and(|w| w == PBT_POWERSETTINGCHANGE)
+    {
+        // SAFETY: this is the `lparam` of a `PBT_POWERSETTINGCHANGE` message.
+        if let Some(off) = unsafe { read_display_state(lparam) } {
+            DISPLAY_OFF.store(off, Ordering::Relaxed);
+        }
+        return LRESULT(1);
     }
     // SAFETY: forwards the unchanged arguments of this window procedure.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -104,9 +158,22 @@ fn run() -> Result<(), String> {
     }
     .map_err(|e| format!("CreateWindowExW: {e}"))?;
     WATCHER.store(hwnd.0 as isize, Ordering::Relaxed);
+    // SAFETY: `hwnd` is the window created above; the GUID is a constant. The registration lives as
+    // long as the window (the process), so the returned handle is not kept. Failing only means the
+    // app cannot tell that the display went off.
+    if let Err(e) = unsafe {
+        RegisterPowerSettingNotification(
+            HANDLE(hwnd.0),
+            &GUID_CONSOLE_DISPLAY_STATE,
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        )
+    } {
+        eprintln!("asci-launcher: no display-state notifications: {e}");
+    }
     let mut msg = MSG::default();
-    // SAFETY: standard message loop on the thread that owns the window.
-    while unsafe { GetMessageW(&raw mut msg, None, 0, 0) }.as_bool() {
+    // SAFETY: standard message loop on the thread that owns the window. GetMessageW returns -1 on
+    // error, which must end the loop (`as_bool` would treat it as "a message arrived").
+    while unsafe { GetMessageW(&raw mut msg, None, 0, 0) }.0 > 0 {
         // SAFETY: `msg` was filled in by GetMessageW.
         unsafe {
             let _ = TranslateMessage(&raw const msg);

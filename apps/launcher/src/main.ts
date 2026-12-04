@@ -14,11 +14,25 @@ declare global {
   interface Window {
     /** Called by the Rust side only: stop or resume the frame loop. */
     __asciPause?: (paused: boolean) => void;
+    /** Called by the Rust side only: show a message (text from the launcher process). */
+    __asciNotice?: (text: string) => void;
   }
 }
 
 const canvas = document.querySelector<HTMLCanvasElement>('#view');
 if (!canvas) throw new Error('Launcher markup is missing');
+
+/** Shows a message from the shell in the notice bar (plain text, never markup). */
+function showNotice(text: string): void {
+  const bar = document.querySelector<HTMLElement>('#notice');
+  if (!bar) return;
+  bar.textContent = text;
+  bar.hidden = text === '';
+}
+
+// Defined before the first IPC call: a notice that arrives later is delivered here, one that arrived
+// earlier is part of `launch_info`.
+window.__asciNotice = showNotice;
 
 /** Which GPU the webview got (hybrid graphics): read once from a throwaway context. */
 function gpuName(): string {
@@ -34,6 +48,7 @@ function gpuName(): string {
 
 async function start(view: HTMLCanvasElement): Promise<void> {
   const info = await launchInfo(); // fails fast when IPC is not available (plain browser)
+  if (info.notice) showNotice(info.notice);
   await loadFont({ ...FONT }, CHARSETS.ascii);
   const renderer: Renderer = createRenderer(view, {
     cols: COLS,

@@ -6,6 +6,8 @@ export interface LaunchInfo {
   selftest: boolean;
   /** Draw a solid marker instead of the test scene (placement checks by eye). */
   debugMarker: boolean;
+  /** Something the user should be told, e.g. why wallpaper mode did not start. */
+  notice: string | null;
 }
 
 /** Aggregate frame statistics the page pushes to Rust (no input data, only render numbers). */

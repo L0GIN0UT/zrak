@@ -15,7 +15,7 @@ param([string]$Exe, [int]$Seconds = 25, [switch]$ShowDesktop)
 $Exe = Resolve-LauncherExe -Exe $Exe
 
 $stats = New-TempFile 'asci-wp-stats'
-$p = Start-Process -FilePath $Exe -ArgumentList '--wallpaper', '--duration', $Seconds, '--stats-file', $stats -PassThru
+$p = Start-Process -FilePath $Exe -ArgumentList '--wallpaper', '--duration', $Seconds, '--stats-file', "`"$stats`"" -PassThru
 try {
   $deadline = [DateTime]::UtcNow.AddSeconds(20)
   do { Start-Sleep -Milliseconds 200; $st = Read-JsonFile $stats } until (($st -and $st.window -and $st.window.attached -and $st.page.frames -gt 30) -or [DateTime]::UtcNow -gt $deadline)

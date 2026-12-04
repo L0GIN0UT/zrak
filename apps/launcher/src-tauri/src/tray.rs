@@ -28,10 +28,18 @@ pub fn build(app: &App) -> tauri::Result<()> {
         .tooltip("asci_render")
         .menu(&menu)
         .show_menu_on_left_click(true)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "exit_wallpaper" => lifecycle::exit_wallpaper_mode(app),
-            "quit" => lifecycle::quit(app),
-            _ => {}
+        .on_menu_event(|app, event| {
+            // The docs do not say on which thread menu events arrive (the sources deliver them
+            // from the event loop), and the handlers touch windows: hop to the main thread.
+            let action: fn(&AppHandle) = match event.id().as_ref() {
+                "exit_wallpaper" => lifecycle::exit_wallpaper_mode,
+                "quit" => lifecycle::quit,
+                _ => return,
+            };
+            let handle = app.clone();
+            if let Err(e) = app.run_on_main_thread(move || action(&handle)) {
+                eprintln!("asci-launcher: tray action dropped: {e}");
+            }
         });
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
@@ -55,7 +63,6 @@ pub fn remove(app: &AppHandle) {
     }
 }
 
-#[cfg(feature = "spike")]
 pub fn exists(app: &AppHandle) -> bool {
     app.tray_by_id(TRAY_ID).is_some()
 }

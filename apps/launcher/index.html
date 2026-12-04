@@ -17,10 +17,28 @@
         width: 100vw;
         height: 100vh;
       }
+      /* Spike-level status line (not designed UI): the shell's message, e.g. wallpaper mode failed. */
+      #notice {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        padding: 8px 12px;
+        font:
+          14px/1.4 'JetBrains Mono',
+          monospace;
+        color: #f2f2f2;
+        background: rgb(20 20 22 / 92%);
+        border-top: 1px solid #b0b0b6;
+      }
+      #notice[hidden] {
+        display: none;
+      }
     </style>
   </head>
   <body>
     <canvas id="view"></canvas>
+    <div id="notice" role="alert" hidden></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

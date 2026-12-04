@@ -23,10 +23,9 @@ mod wallpaper;
 mod winproc;
 
 use std::time::Duration;
-use tauri::Manager;
 
 use crate::commands::LaunchFlags;
-use crate::lifecycle::RenderPause;
+use crate::lifecycle::{Notice, RenderPause};
 use crate::stats::StatsStore;
 use crate::wallpaper::WallpaperState;
 
@@ -52,6 +51,7 @@ pub fn run() {
         .manage(StatsStore::new())
         .manage(WallpaperState::default())
         .manage(RenderPause::default())
+        .manage(Notice::default())
         .manage(ffmpeg)
         .manage(flags);
     #[cfg(feature = "spike")]
@@ -86,11 +86,10 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             // The window is created hidden (see tauri.conf.json): a wallpaper start must never
-            // show a normal window first.
+            // show a normal window first, and a normal start shows it after the first frame so
+            // that no blank frame flashes.
             if !wallpaper_start {
-                if let Some(window) = app.get_webview_window("main") {
-                    window.show()?;
-                }
+                lifecycle::show_when_ready(handle.clone());
             }
             // A wallpaper has no title bar: without the tray there would be no way out.
             if let Err(e) = tray::build(app) {
@@ -103,18 +102,32 @@ pub fn run() {
             lifecycle::spawn_monitor(handle.clone());
             diag::start(&handle, diag);
             if wallpaper_start {
+                // A failed attach must not leave a hidden window behind: fall back to an ordinary
+                // visible window that says why.
                 let h = handle.clone();
-                std::thread::spawn(move || {
-                    if let Err(e) = lifecycle::attach_when_ready(&h) {
-                        eprintln!("asci-launcher: wallpaper attach failed: {e}");
-                    }
-                });
+                let spawned = std::thread::Builder::new()
+                    .name("wallpaper-start".into())
+                    .spawn(move || {
+                        if let Err(e) = lifecycle::attach_when_ready(&h) {
+                            lifecycle::fall_back_to_window(&h, &e);
+                        }
+                    });
+                if let Err(e) = spawned {
+                    lifecycle::fall_back_to_window(&handle, &format!("no thread: {e}"));
+                }
             }
             if let Some(secs) = duration {
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(secs));
-                    handle.exit(0);
-                });
+                let h = handle.clone();
+                let spawned =
+                    std::thread::Builder::new()
+                        .name("duration".into())
+                        .spawn(move || {
+                            std::thread::sleep(Duration::from_secs(secs));
+                            h.exit(0);
+                        });
+                if let Err(e) = spawned {
+                    eprintln!("asci-launcher: --duration ignored, no thread: {e}");
+                }
             }
             Ok(())
         })

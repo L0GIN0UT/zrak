@@ -8,7 +8,7 @@ param([string]$Exe, [double]$LimitSeconds = 2.0)
 . "$PSScriptRoot\common.ps1"
 $Exe = Resolve-LauncherExe -Exe $Exe
 $out = New-TempFile 'asci-hang'
-$app = Start-Process -FilePath $Exe -ArgumentList '--spawn-and-hang', $out -PassThru
+$app = Start-Process -FilePath $Exe -ArgumentList '--spawn-and-hang', "`"$out`"" -PassThru
 $report = $null
 try {
   $deadline = [DateTime]::UtcNow.AddSeconds(30)
