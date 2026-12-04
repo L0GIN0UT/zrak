@@ -1,13 +1,14 @@
+import { flipRowsInPlace, resampleCells } from './cellops';
 import {
+  ROW_TABLE_STRIDE,
   effectsActive,
-  normalizeEffects,
+  fillRowTable,
+  mergeEffectsInto,
   splitBluePixels,
   splitPixels,
   splitRedPixels,
-  tearMaxShift,
-  tearStep,
-  tearThreshold,
   type Effects,
+  type MutableEffects,
 } from './effects';
 import { assertFontAvailable, createAtlas, createRamp, type Atlas, type FontSpec } from './atlas';
 import { fitSourceRect, sourceLod, type FitMode } from './fit';
@@ -77,7 +78,10 @@ export interface Renderer {
   readonly style: Style;
   /** Current font (family and weight). */
   readonly font: FontSpec;
-  /** Current effects; a frozen snapshot, replaced (never mutated) by `setEffects`. */
+  /**
+   * Current effects: a live read-only view, updated in place by `setEffects` (so the per-frame
+   * path allocates nothing). Copy the fields if you need to keep a value.
+   */
   readonly effects: Effects;
   /** True while the WebGL context is lost. */
   readonly lost: boolean;
@@ -89,9 +93,11 @@ export interface Renderer {
    */
   draw(time?: number): void;
   /**
-   * Merges a (clamped) effects patch; takes effect on the next draw. Effects act on the final
-   * raster only: the cell grid (`readCells`) is never affected. With every level at 0 the
-   * plain raster shader runs.
+   * Merges a (clamped) effects patch in place; takes effect on the next draw. Effects act on the
+   * final raster only: the cell grid (`readCells`) is never affected. With every level at 0 the
+   * plain raster shader runs. The effects program is built on the first draw that needs it; if
+   * that fails it is reported once through `onError` (thrown from `draw()` without a handler)
+   * and drawing continues on the plain path.
    */
   setEffects(patch: Partial<Effects>): void;
   /**
@@ -103,8 +109,10 @@ export interface Renderer {
   setGrid(cols: number, rows: number): void;
   /**
    * RGBA8 of the drawing buffer, rows top to bottom (`width * height * 4` bytes, alpha 255).
-   * Call right after `draw()` in the same task (the buffer is not preserved across tasks).
-   * Reuses `target` when its length matches, otherwise allocates. Throws while the context is lost.
+   * Must be called right after `draw()` in the same task: the drawing buffer is not preserved
+   * across tasks, so a later call reads cleared pixels. Reuses `target`, which must be exactly
+   * `width * height * 4` bytes (otherwise this throws); without a target it allocates. Throws
+   * while the context is lost.
    */
   readPixels(target?: Uint8Array): Uint8Array;
   /**
@@ -153,10 +161,16 @@ interface Program {
   readonly u: Readonly<Record<string, WebGLUniformLocation>>;
 }
 
+/** Effects program and its per-row table texture; built lazily on the first effect draw. */
+interface FxGpu {
+  readonly program: Program;
+  rowsTex: WebGLTexture;
+}
+
 interface Gpu {
   readonly vao: WebGLVertexArrayObject;
   readonly raster: Program;
-  readonly rasterFx: Program;
+  fx: FxGpu | null;
   readonly convert: Program;
   readonly fbo: WebGLFramebuffer;
   glyphTex: WebGLTexture;
@@ -187,17 +201,7 @@ const RASTER_UNIFORMS = [
   'uGlyphCount',
 ] as const;
 
-const RASTER_FX_UNIFORMS = [
-  ...RASTER_UNIFORMS,
-  'uStep',
-  'uSeed',
-  'uTearThreshold',
-  'uTearMaxShift',
-  'uSplitRed',
-  'uSplitBlue',
-  'uScan',
-  'uTime',
-] as const;
+const RASTER_FX_UNIFORMS = [...RASTER_UNIFORMS, 'uRows', 'uSplitRed', 'uSplitBlue'] as const;
 
 const CONVERT_UNIFORMS = [
   'uSrc',
@@ -223,10 +227,23 @@ const CONVERT_UNIFORMS = [
   'uPalBlend',
 ] as const;
 
-// Texture units: 0 glyphs, 1 colours, 2 atlas (raster); 3 source, 4 LUT (convert); 5 raw upload.
+// Texture units: 0 glyphs, 1 colours, 2 atlas (raster); 3 source, 4 LUT (convert); 5 raw upload;
+// 6 per-row effect table (effects raster).
 const UNIT_SRC = 3;
 const UNIT_LUT = 4;
 const UNIT_RAW = 5;
+const UNIT_ROWS = 6;
+
+/** Reads and clears every pending GL error; returns the first one (NO_ERROR when none). */
+function drainErrors(gl: WebGL2RenderingContext): number {
+  let first: number = gl.NO_ERROR;
+  for (let i = 0; i < 32; i++) {
+    const e = gl.getError();
+    if (e === gl.NO_ERROR) break;
+    if (first === gl.NO_ERROR) first = e;
+  }
+  return first;
+}
 
 function compile(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
   const shader = gl.createShader(type);
@@ -323,7 +340,10 @@ export function createRenderer(
   };
   // RGBA staging for the CPU colours (RGB8 is not a safe texture format for render targets).
   let rgba = new Uint8Array(cols * rows * 4).fill(255);
-  let effects: Effects = normalizeEffects({});
+  const effects: MutableEffects = { tear: 0, split: 0, scan: 0, seed: 0 };
+  // Per cell row: tear shift (cells) and scan gain, uploaded to the effects program's table.
+  let rowTable = new Float32Array(rows * ROW_TABLE_STRIDE);
+  let rowsNeutral = false; // the GPU table already holds the neutral values (shift 0, gain 1)
   let lastTime = 0; // time of the last draw(), reused by redraws the renderer triggers itself
   let cellScratch: { u32: Uint32Array; u8: Uint8Array } | null = null;
   const palColor = new Float32Array(MAX_PALETTE_STOPS * 3);
@@ -352,10 +372,12 @@ export function createRenderer(
   // Failure latches (see RendererOptions.onError): set when reported, cleared by clearFaults().
   let atlasFault = false;
   let srcFault = false;
+  let fxFault = false; // the effects program failed to build: reported once, plain path from then on
 
   // --- GL object construction -------------------------------------------------
   function build(): Gpu {
     const made: Array<() => void> = [];
+    const cellTex: WebGLTexture[] = [];
     try {
       const track = <T extends object>(obj: T | null, del: (o: T) => void, what: string): T => {
         if (!obj) throw new Error(`Could not create ${what}`);
@@ -364,38 +386,19 @@ export function createRenderer(
       };
 
       const link = (fsSource: string, names: readonly string[]): Program => {
-        const vs = compile(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
-        let fs: WebGLShader | null = null;
-        try {
-          fs = compile(gl, gl.FRAGMENT_SHADER, fsSource);
-          const program = track(gl.createProgram(), (p) => gl.deleteProgram(p), 'program');
-          gl.attachShader(program, vs);
-          gl.attachShader(program, fs);
-          gl.linkProgram(program);
-          if (!(gl.getProgramParameter(program, gl.LINK_STATUS) as boolean)) {
-            throw new Error(`Program link failed: ${gl.getProgramInfoLog(program) ?? ''}`);
-          }
-          const u: Record<string, WebGLUniformLocation> = {};
-          for (const n of names) {
-            const l = gl.getUniformLocation(program, n);
-            if (!l) throw new Error(`Missing uniform ${n}`);
-            u[n] = l;
-          }
-          return { program, u };
-        } finally {
-          gl.deleteShader(vs); // shaders are no longer needed once linked
-          if (fs) gl.deleteShader(fs);
-        }
+        const p = linkProgram(fsSource, names);
+        made.push(() => gl.deleteProgram(p.program));
+        return p;
       };
 
-      const texture = (): WebGLTexture => {
-        const tex = track(gl.createTexture(), (t) => gl.deleteTexture(t), 'texture');
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        // Integer texelFetch only: filtering is irrelevant, NEAREST is required for R16UI.
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      // Cell textures are replaced by setGrid, so they are NOT in `made`: free() deletes the
+      // current ones, and a failed build deletes whatever was created so far.
+      const texture = (own: boolean): WebGLTexture => {
+        const tex = gl.createTexture();
+        if (!tex) throw new Error('Could not create texture');
+        if (own) made.push(() => gl.deleteTexture(tex));
+        else cellTex.push(tex);
+        bindTexParams(tex);
         return tex;
       };
 
@@ -404,7 +407,6 @@ export function createRenderer(
       gl.disable(gl.DEPTH_TEST);
 
       const raster = link(FRAGMENT_SHADER, RASTER_UNIFORMS);
-      const rasterFx = link(FRAGMENT_SHADER_FX, RASTER_FX_UNIFORMS);
       const convert = link(CONVERT_SHADER, CONVERT_UNIFORMS);
       const premul = link(PREMULTIPLY_SHADER, ['uRaw']);
       const srcFbo = track(gl.createFramebuffer(), (f) => gl.deleteFramebuffer(f), 'framebuffer');
@@ -412,15 +414,15 @@ export function createRenderer(
 
       // The cell texture pair: both producers write it, the raster pass reads it.
       gl.activeTexture(gl.TEXTURE0);
-      const glyphTex = texture();
+      const glyphTex = texture(false);
       gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R16UI, cols, rows);
       gl.activeTexture(gl.TEXTURE1);
-      const colorTex = texture();
+      const colorTex = texture(false);
       gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, cols, rows);
       gl.activeTexture(gl.TEXTURE2);
-      const atlasTex = texture();
+      const atlasTex = texture(true);
       gl.activeTexture(gl.TEXTURE0 + UNIT_LUT);
-      const lutTex = texture();
+      const lutTex = texture(true);
       gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R16UI, LUT_SIZE, 1);
 
       const fbo = track(gl.createFramebuffer(), (f) => gl.deleteFramebuffer(f), 'framebuffer');
@@ -434,13 +436,7 @@ export function createRenderer(
         throw new Error(`Cell render target is incomplete (0x${status.toString(16)})`);
       }
 
-      for (const rp of [raster, rasterFx]) {
-        gl.useProgram(rp.program);
-        gl.uniform1i(rp.u.uGlyphs as WebGLUniformLocation, 0);
-        gl.uniform1i(rp.u.uColors as WebGLUniformLocation, 1);
-        gl.uniform1i(rp.u.uAtlas as WebGLUniformLocation, 2);
-        gl.uniform2i(rp.u.uGrid as WebGLUniformLocation, cols, rows);
-      }
+      initRasterUniforms(raster);
       gl.useProgram(premul.program);
       gl.uniform1i(premul.u.uRaw as WebGLUniformLocation, UNIT_RAW);
       gl.useProgram(convert.program);
@@ -451,7 +447,7 @@ export function createRenderer(
       const result: Gpu = {
         vao,
         raster,
-        rasterFx,
+        fx: null,
         convert,
         fbo,
         glyphTex,
@@ -467,6 +463,11 @@ export function createRenderer(
         srcH: 0,
         free() {
           dropSource(result);
+          if (result.fx) gl.deleteTexture(result.fx.rowsTex);
+          if (result.fx) gl.deleteProgram(result.fx.program.program);
+          result.fx = null;
+          gl.deleteTexture(result.glyphTex); // the current pair, not the originals
+          gl.deleteTexture(result.colorTex);
           for (let i = made.length - 1; i >= 0; i--) made[i]?.();
           made.length = 0;
         },
@@ -474,8 +475,105 @@ export function createRenderer(
       return result;
     } catch (err) {
       for (let i = made.length - 1; i >= 0; i--) made[i]?.();
+      for (const t of cellTex) gl.deleteTexture(t);
       throw err;
     }
+  }
+
+  function bindTexParams(tex: WebGLTexture): void {
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    // Integer texelFetch only: filtering is irrelevant, NEAREST is required for R16UI and RG32F.
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+
+  /** Compiles and links a program with the shared vertex shader; the caller owns the program. */
+  function linkProgram(fsSource: string, names: readonly string[]): Program {
+    const vs = compile(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
+    let fs: WebGLShader | null = null;
+    let program: WebGLProgram | null = null;
+    try {
+      fs = compile(gl, gl.FRAGMENT_SHADER, fsSource);
+      program = gl.createProgram();
+      if (!program) throw new Error('Could not create program');
+      gl.attachShader(program, vs);
+      gl.attachShader(program, fs);
+      gl.linkProgram(program);
+      if (!(gl.getProgramParameter(program, gl.LINK_STATUS) as boolean)) {
+        throw new Error(`Program link failed: ${gl.getProgramInfoLog(program) ?? ''}`);
+      }
+      const u: Record<string, WebGLUniformLocation> = {};
+      for (const n of names) {
+        const l = gl.getUniformLocation(program, n);
+        if (!l) throw new Error(`Missing uniform ${n}`);
+        u[n] = l;
+      }
+      return { program, u };
+    } catch (err) {
+      if (program) gl.deleteProgram(program);
+      throw err;
+    } finally {
+      gl.deleteShader(vs); // shaders are no longer needed once linked
+      if (fs) gl.deleteShader(fs);
+    }
+  }
+
+  /** Sampler bindings and grid size shared by both raster programs. */
+  function initRasterUniforms(rp: Program): void {
+    gl.useProgram(rp.program);
+    gl.uniform1i(rp.u.uGlyphs as WebGLUniformLocation, 0);
+    gl.uniform1i(rp.u.uColors as WebGLUniformLocation, 1);
+    gl.uniform1i(rp.u.uAtlas as WebGLUniformLocation, 2);
+    gl.uniform2i(rp.u.uGrid as WebGLUniformLocation, cols, rows);
+  }
+
+  /** Allocates the 1 x rows RG32F row table (the caller deletes it on failure). */
+  function createRowsTexture(n: number): WebGLTexture {
+    const tex = gl.createTexture();
+    if (!tex) throw new Error('Could not create texture');
+    gl.activeTexture(gl.TEXTURE0 + UNIT_ROWS);
+    bindTexParams(tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, 1, n);
+    return tex;
+  }
+
+  /**
+   * Builds the effects program and row table on first use. On failure it latches (fxFault),
+   * reports once and returns null so the caller draws the plain path.
+   */
+  function ensureFx(g: Gpu): FxGpu | null {
+    if (g.fx) return g.fx;
+    if (fxFault) return null;
+    let program: Program | null = null;
+    let rowsTex: WebGLTexture | null = null;
+    try {
+      drainErrors(gl);
+      program = linkProgram(FRAGMENT_SHADER_FX, RASTER_FX_UNIFORMS);
+      rowsTex = createRowsTexture(rows);
+      const err = drainErrors(gl);
+      if (err !== gl.NO_ERROR)
+        throw new Error(`Could not allocate the effects table (0x${err.toString(16)})`);
+      initRasterUniforms(program);
+      gl.uniform1i(program.u.uRows as WebGLUniformLocation, UNIT_ROWS);
+      gl.uniform1i(program.u.uAtlasCols as WebGLUniformLocation, atlas.cols);
+      gl.uniform1i(program.u.uGlyphCount as WebGLUniformLocation, ramp.chars.length);
+      const w = gl.drawingBufferWidth;
+      const h = gl.drawingBufferHeight;
+      gl.uniform2i(program.u.uViewport as WebGLUniformLocation, w, h);
+      gl.uniform2i(program.u.uOrigin as WebGLUniformLocation, layout.originX, layout.originY);
+      gl.uniform2i(program.u.uCell as WebGLUniformLocation, layout.cellW, layout.cellH);
+    } catch (err) {
+      if (program) gl.deleteProgram(program.program);
+      if (rowsTex) gl.deleteTexture(rowsTex);
+      fxFault = true;
+      report(err);
+      return null;
+    }
+    rowsNeutral = false;
+    g.fx = { program, rowsTex };
+    return g.fx;
   }
 
   /** Reports a latched failure once; without a handler it is thrown to the caller of draw(). */
@@ -516,6 +614,11 @@ export function createRenderer(
     cellsBlank = false;
   }
 
+  /** The raster programs that exist right now (the effects one only after its first use). */
+  function rasterPrograms(g: Gpu): readonly Program[] {
+    return g.fx ? [g.raster, g.fx.program] : [g.raster];
+  }
+
   // --- per-frame helpers (no allocations) --------------------------------------
   /** False while the atlas cannot be built for the current layout (reported once, latched). */
   function syncAtlas(g: Gpu): boolean {
@@ -545,7 +648,7 @@ export function createRenderer(
         gl.UNSIGNED_BYTE,
         atlas.canvas,
       );
-      for (const rp of [g.raster, g.rasterFx]) {
+      for (const rp of rasterPrograms(g)) {
         gl.useProgram(rp.program);
         gl.uniform1i(rp.u.uAtlasCols as WebGLUniformLocation, atlas.cols);
         gl.uniform1i(rp.u.uGlyphCount as WebGLUniformLocation, ramp.chars.length);
@@ -776,13 +879,13 @@ export function createRenderer(
 
     const w = gl.drawingBufferWidth;
     const h = gl.drawingBufferHeight;
-    const fx = effectsActive(effects);
-    const rp = fx ? g.rasterFx : g.raster;
+    const fx = effectsActive(effects) ? ensureFx(g) : null; // null: plain path (also after a fault)
+    const rp = fx ? fx.program : g.raster;
     gl.useProgram(rp.program);
     gl.bindVertexArray(g.vao);
     gl.viewport(0, 0, w, h);
     if (layoutDirty) {
-      for (const lp of [g.raster, g.rasterFx]) {
+      for (const lp of rasterPrograms(g)) {
         const u = lp.u as Record<string, WebGLUniformLocation>;
         gl.useProgram(lp.program);
         gl.uniform2i(u.uViewport as WebGLUniformLocation, w, h);
@@ -795,14 +898,18 @@ export function createRenderer(
     if (fx) {
       const u = rp.u as Record<string, WebGLUniformLocation>;
       const split = splitPixels(effects.split, layout.cellW);
-      gl.uniform1ui(u.uStep as WebGLUniformLocation, tearStep(lastTime));
-      gl.uniform1ui(u.uSeed as WebGLUniformLocation, effects.seed);
-      gl.uniform1ui(u.uTearThreshold as WebGLUniformLocation, tearThreshold(effects.tear));
-      gl.uniform1i(u.uTearMaxShift as WebGLUniformLocation, tearMaxShift(effects.tear, cols));
       gl.uniform1i(u.uSplitRed as WebGLUniformLocation, splitRedPixels(split));
       gl.uniform1i(u.uSplitBlue as WebGLUniformLocation, splitBluePixels(split));
-      gl.uniform1f(u.uScan as WebGLUniformLocation, effects.scan);
-      gl.uniform1f(u.uTime as WebGLUniformLocation, lastTime);
+      // Bound on every fx draw (like the cell textures): a failed setGrid deletes the table it
+      // had just bound, which would otherwise leave this unit empty for split-only frames.
+      gl.activeTexture(gl.TEXTURE0 + UNIT_ROWS);
+      gl.bindTexture(gl.TEXTURE_2D, fx.rowsTex);
+      // Tear and scan are per row: evaluated on the CPU, uploaded only when they can be non-neutral.
+      if (effects.tear > 0 || effects.scan > 0 || !rowsNeutral) {
+        fillRowTable(rowTable, rows, cols, lastTime, effects);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, rows, gl.RG, gl.FLOAT, rowTable);
+        rowsNeutral = effects.tear <= 0 && effects.scan <= 0;
+      }
     }
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, g.glyphTex);
@@ -845,6 +952,8 @@ export function createRenderer(
       return;
     }
     lost = false;
+    fxFault = false; // the effects program is rebuilt lazily on the new context
+    rowsNeutral = false;
     applyLayout();
     markAllDirty();
     options.onContextRestored?.();
@@ -852,13 +961,20 @@ export function createRenderer(
   events.addEventListener('webglcontextlost', onLost);
   events.addEventListener('webglcontextrestored', onRestored);
 
-  gpu = build();
-  maxTexture = gpu.maxTexture;
   try {
-    atlas = createAtlas(ramp, font, layout.cellW, layout.cellH, maxTexture);
+    gpu = build();
+    maxTexture = gpu.maxTexture;
+    try {
+      atlas = createAtlas(ramp, font, layout.cellW, layout.cellH, maxTexture);
+    } catch (err) {
+      gpu.free();
+      gpu = null;
+      throw err;
+    }
   } catch (err) {
-    gpu.free();
-    gpu = null;
+    // A renderer that failed to construct must not leave listeners behind on the canvas.
+    events.removeEventListener('webglcontextlost', onLost);
+    events.removeEventListener('webglcontextrestored', onRestored);
     throw err;
   }
   markAllDirty();
@@ -885,28 +1001,29 @@ export function createRenderer(
     clearFaults();
   }
 
-  /** Creates the cell texture pair for a new grid size and swaps it in; rolls back on failure. */
+  /**
+   * Creates the cell texture pair (and the effects row table when it exists) for a new grid size,
+   * and swaps them in only when everything succeeded; on failure the old objects stay attached.
+   */
   function swapCellTextures(g: Gpu, c: number, r: number): void {
-    gl.getError(); // clear stale errors so the check below is about this allocation only
+    drainErrors(gl); // stale errors must not be blamed on this allocation
     const make = (unit: number, format: number): WebGLTexture => {
       const tex = gl.createTexture();
       if (!tex) throw new Error('Could not create texture');
       gl.activeTexture(gl.TEXTURE0 + unit);
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      bindTexParams(tex);
       gl.texStorage2D(gl.TEXTURE_2D, 1, format, c, r);
       return tex;
     };
     let glyphTex: WebGLTexture | null = null;
     let colorTex: WebGLTexture | null = null;
+    let rowsTex: WebGLTexture | null = null;
     let attached = false;
     try {
       glyphTex = make(0, gl.R16UI);
       colorTex = make(1, gl.RGBA8);
-      if (gl.getError() !== gl.NO_ERROR) throw new Error(`Could not allocate a ${c}x${r} grid`);
+      if (g.fx) rowsTex = createRowsTexture(r);
+      if (drainErrors(gl) !== gl.NO_ERROR) throw new Error(`Could not allocate a ${c}x${r} grid`);
       gl.bindFramebuffer(gl.FRAMEBUFFER, g.fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, glyphTex, 0);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, colorTex, 0);
@@ -924,19 +1041,26 @@ export function createRenderer(
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       if (glyphTex) gl.deleteTexture(glyphTex);
       if (colorTex) gl.deleteTexture(colorTex);
+      if (rowsTex) gl.deleteTexture(rowsTex);
       throw err;
     }
     gl.deleteTexture(g.glyphTex);
     gl.deleteTexture(g.colorTex);
     g.glyphTex = glyphTex;
     g.colorTex = colorTex;
+    if (g.fx && rowsTex) {
+      gl.deleteTexture(g.fx.rowsTex);
+      g.fx.rowsTex = rowsTex;
+      rowsNeutral = false;
+    }
   }
 
   function setGrid(nextCols: number, nextRows: number): void {
     if (disposed) return;
     checkGrid(nextCols, nextRows);
     if (nextCols === cols && nextRows === rows) return;
-    // CPU work that can throw runs first, before any state is replaced.
+    // Everything that can throw (CPU allocations, atlas, GL textures) runs before any state is
+    // replaced, so a failure leaves the old grid fully intact.
     const w = lost ? canvas.width : gl.drawingBufferWidth;
     const h = lost ? canvas.height : gl.drawingBufferHeight;
     const nextLayout = computeLayout(w, h, nextCols, nextRows, cellAspect);
@@ -944,31 +1068,17 @@ export function createRenderer(
       nextLayout.cellW !== atlas.cellW || nextLayout.cellH !== atlas.cellH
         ? createAtlas(ramp, font, nextLayout.cellW, nextLayout.cellH, maxTexture)
         : null;
+    // Procedural content is resampled so the image survives the change.
+    const next: CellGrid = resampleCells(cells, nextCols, nextRows);
+    const nextRgba = new Uint8Array(nextCols * nextRows * 4).fill(255);
+    const nextRowTable = new Float32Array(nextRows * ROW_TABLE_STRIDE);
     const g = gpu;
     if (g && !lost) swapCellTextures(g, nextCols, nextRows); // throws with the old textures intact
 
-    // Commit: nothing below throws. Procedural content is resampled so the image survives.
-    const old = cells;
-    const next: CellGrid = {
-      cols: nextCols,
-      rows: nextRows,
-      glyphs: new Uint16Array(nextCols * nextRows),
-      colors: new Uint8Array(nextCols * nextRows * 3),
-    };
-    for (let y = 0; y < nextRows; y++) {
-      const sy = Math.min(old.rows - 1, Math.floor((y * old.rows) / nextRows));
-      for (let x = 0; x < nextCols; x++) {
-        const sx = Math.min(old.cols - 1, Math.floor((x * old.cols) / nextCols));
-        const si = sy * old.cols + sx;
-        const di = y * nextCols + x;
-        next.glyphs[di] = old.glyphs[si] ?? 0;
-        next.colors[di * 3] = old.colors[si * 3] ?? 0;
-        next.colors[di * 3 + 1] = old.colors[si * 3 + 1] ?? 0;
-        next.colors[di * 3 + 2] = old.colors[si * 3 + 2] ?? 0;
-      }
-    }
+    // Commit: nothing below throws.
     cells = next;
-    rgba = new Uint8Array(nextCols * nextRows * 4).fill(255);
+    rgba = nextRgba;
+    rowTable = nextRowTable;
     cellScratch = null;
     cols = nextCols;
     rows = nextRows;
@@ -981,9 +1091,10 @@ export function createRenderer(
     uniformsDirty = true;
     convertDirty = true;
     lastAspect = Number.NaN;
+    rowsNeutral = false;
     clearFaults();
     if (g && !lost) {
-      for (const rp of [g.raster, g.rasterFx, g.convert]) {
+      for (const rp of [g.raster, g.convert, ...(g.fx ? [g.fx.program] : [])]) {
         gl.useProgram(rp.program);
         gl.uniform2i(rp.u.uGrid as WebGLUniformLocation, cols, rows);
       }
@@ -997,34 +1108,16 @@ export function createRenderer(
     const w = gl.drawingBufferWidth;
     const h = gl.drawingBufferHeight;
     const size = w * h * 4;
-    const out = target && target.length === size ? target : new Uint8Array(size);
+    if (target && target.length !== size) {
+      throw new Error(
+        `readPixels target must be ${size} bytes (${w}x${h} RGBA), got ${target.length}`,
+      );
+    }
+    const out = target ?? new Uint8Array(size);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, out);
-    // GL rows run bottom to top: flip in place.
-    const rowBytes = w * 4;
-    if (out.byteOffset % 4 === 0) {
-      const px = new Uint32Array(out.buffer, out.byteOffset, w * h);
-      for (let top = 0, bottom = h - 1; top < bottom; top++, bottom--) {
-        const a = top * w;
-        const b = bottom * w;
-        for (let x = 0; x < w; x++) {
-          const t = px[a + x] as number;
-          px[a + x] = px[b + x] as number;
-          px[b + x] = t;
-        }
-      }
-    } else {
-      for (let top = 0, bottom = h - 1; top < bottom; top++, bottom--) {
-        const a = top * rowBytes;
-        const b = bottom * rowBytes;
-        for (let x = 0; x < rowBytes; x++) {
-          const t = out[a + x] as number;
-          out[a + x] = out[b + x] as number;
-          out[b + x] = t;
-        }
-      }
-    }
+    flipRowsInPlace(out, w, h); // GL rows run bottom to top
     return out;
   }
 
@@ -1077,7 +1170,7 @@ export function createRenderer(
     },
     draw: drawFrame,
     setEffects(patch) {
-      effects = normalizeEffects(patch, effects);
+      mergeEffectsInto(effects, patch);
     },
     setGrid,
     readPixels,

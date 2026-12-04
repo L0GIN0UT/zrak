@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   BURST_WEIGHTS,
+  SPLIT_MAX_CELLS,
   DEFAULT_EFFECTS,
   TEAR_BLOCK_ROWS,
+  ROW_TABLE_STRIDE,
+  SCAN_AMPLITUDE,
   burstLevel,
   effectsActive,
+  fillRowTable,
   glitchBurst,
+  glitchBurstInto,
+  mergeEffectsInto,
   hash3,
   normalizeEffects,
   pcg,
@@ -125,16 +131,131 @@ describe('tear', () => {
     expect(tearStep(-3)).toBe(0);
     expect(tearStep(Number.NaN)).toBe(0);
   });
+  it('steps and shifts stay valid for very large times and odd seeds', () => {
+    for (const time of [1e6, 1e9, 1e12, 1e15, 1e300]) {
+      const step = tearStep(time);
+      expect(Number.isInteger(step)).toBe(true);
+      expect(step).toBeGreaterThanOrEqual(0);
+      expect(step).toBeLessThan(2 ** 32);
+      expect(tearStep(time)).toBe(step);
+    }
+    for (const seed of [-1, 2 ** 40, 2 ** 32 + 5, 0.5, 4294967295]) {
+      for (let r = 0; r < 40; r++) {
+        const v = tearShift(r, tearStep(1e12), seed, 1, 168);
+        expect(Number.isInteger(v)).toBe(true);
+        expect(Math.abs(v)).toBeLessThanOrEqual(tearMaxShift(1, 168));
+        expect(tearShift(r, tearStep(1e12), seed, 1, 168)).toBe(v);
+      }
+    }
+    // seed -1 and 2^32 - 1 are the same 32-bit seed
+    expect(tearShift(3, 7, -1, 1, 168)).toBe(tearShift(3, 7, 4294967295, 1, 168));
+  });
+});
+
+describe('tear distribution at level 1', () => {
+  const COLS = 168;
+  const ROWS = 72; // a multiple of the block height, so every block is complete
+  const blocks = ROWS / TEAR_BLOCK_ROWS;
+  let affected = 0;
+  let total = 0;
+  const heights = [0, 0, 0, 0, 0];
+  const mags: number[] = [];
+  for (let seed = 0; seed < 10; seed++) {
+    for (let step = 0; step < 400; step++) {
+      for (let b = 0; b < blocks; b++) {
+        let n = 0;
+        for (let k = 0; k < TEAR_BLOCK_ROWS; k++) {
+          const v = tearShift(b * TEAR_BLOCK_ROWS + k, step, seed, 1, COLS);
+          total++;
+          if (v !== 0) {
+            n++;
+            if (k === 0 || tearShift(b * TEAR_BLOCK_ROWS + k - 1, step, seed, 1, COLS) === 0) {
+              mags.push(Math.abs(v)); // one magnitude per band
+            }
+          }
+        }
+        affected += n;
+        if (n > 0) heights[n] = (heights[n] ?? 0) + 1;
+      }
+    }
+  }
+  it('tears about 28 % of the rows', () => {
+    const share = affected / total;
+    expect(share).toBeGreaterThan(0.22);
+    expect(share).toBeLessThan(0.33);
+  });
+  it('band heights follow roughly 50/35/10/5 %', () => {
+    const bands = heights.reduce((a, b) => a + b, 0);
+    const p = (h: number): number => (heights[h] ?? 0) / bands;
+    expect(p(1)).toBeGreaterThan(0.45);
+    expect(p(1)).toBeLessThan(0.55);
+    expect(p(2)).toBeGreaterThan(0.3);
+    expect(p(2)).toBeLessThan(0.4);
+    expect(p(3)).toBeGreaterThan(0.06);
+    expect(p(3)).toBeLessThan(0.14);
+    expect(p(4)).toBeGreaterThan(0.02);
+    expect(p(4)).toBeLessThan(0.08);
+  });
+  it('most shifts are short and the longest respects the limit', () => {
+    const short = mags.filter((m) => m <= 4).length / mags.length;
+    expect(short).toBeGreaterThanOrEqual(0.6);
+    expect(Math.max(...mags)).toBeLessThanOrEqual(Math.round(0.1 * COLS));
+    expect(Math.max(...mags)).toBeGreaterThan(8); // long shifts do occur
+  });
+  it('supports very wide grids beyond an 8-bit field', () => {
+    const cols = 4000;
+    let max = 0;
+    for (let step = 0; step < 300; step++) {
+      for (let r = 0; r < 40; r++) max = Math.max(max, Math.abs(tearShift(r, step, 1, 1, cols)));
+    }
+    expect(max).toBeLessThanOrEqual(400);
+    expect(max).toBeGreaterThan(255);
+  });
 });
 
 describe('split and scan', () => {
+  it('the split maximum stays clear of a whole cell, where the fringe would cancel', () => {
+    const frac = SPLIT_MAX_CELLS - Math.floor(SPLIT_MAX_CELLS);
+    expect(frac).toBeGreaterThanOrEqual(0.25);
+    expect(frac).toBeLessThanOrEqual(0.75);
+  });
   it('split is whole pixels, 0 only at level 0, and splits unevenly without losing a pixel', () => {
     expect(splitPixels(0, 10)).toBe(0);
-    expect(splitPixels(0.01, 10)).toBe(1);
-    expect(splitPixels(1, 12)).toBe(9); // 0.75 of 12 px
+    expect(splitPixels(0.01, 10)).toBe(0); // ramps from 0, no 1 px floor
+    expect(splitPixels(1, 12)).toBe(Math.round(SPLIT_MAX_CELLS * 12));
+    expect(splitPixels(1, 13)).toBe(Math.round(SPLIT_MAX_CELLS * 13));
     for (const t of [0, 1, 2, 3, 9]) {
       expect(splitRedPixels(t) + splitBluePixels(t)).toBe(t);
     }
+  });
+  it('split pixels grow monotonically with the level and reach the maximum', () => {
+    for (const cellW of [7, 10, 12, 19]) {
+      let prev = 0;
+      for (let i = 0; i <= 100; i++) {
+        const v = splitPixels(i / 100, cellW);
+        expect(v).toBeGreaterThanOrEqual(prev);
+        prev = v;
+      }
+      expect(splitPixels(0, cellW)).toBe(0);
+      expect(splitPixels(1, cellW)).toBe(Math.round(SPLIT_MAX_CELLS * cellW));
+    }
+  });
+  it('scan gain stays within its bounds over time, rows and seeds', () => {
+    const upper = 1 + SCAN_AMPLITUDE * 4;
+    for (let seed = 0; seed < 5; seed++) {
+      for (let t = 0; t < 20; t += 0.37) {
+        for (let r = 0; r < 74; r++) {
+          const g = scanGain(r, 74, t, 1, seed);
+          expect(g).toBeGreaterThanOrEqual(0);
+          expect(g).toBeLessThanOrEqual(upper);
+        }
+      }
+    }
+  });
+  it('scan bands have hard edges (a plateau, not a vignette)', () => {
+    const values = Array.from({ length: 200 }, (_, r) => scanGain(r, 200, 0.3, 1, 4));
+    const full = values.filter((v) => v >= 1 + SCAN_AMPLITUDE - 1e-9).length;
+    expect(full).toBeGreaterThanOrEqual(8);
   });
   it('scan gain is 1 at level 0, non-negative, deterministic and moves with time', () => {
     const rows = 74;
@@ -191,6 +312,68 @@ describe('burstLevel', () => {
     expect(burstLevel(1, { start: 0, duration: 0 })).toBe(0);
     expect(burstLevel(1, { start: 0, duration: -1 })).toBe(0);
     expect(burstLevel(0.5, { start: 0, duration: 1, attack: 0, release: 0 })).toBe(1);
+  });
+});
+
+describe('burst tail and normalisation', () => {
+  const burst = { start: 3, duration: 0.6 };
+  it('is gone by 92 % of the duration but keeps the middle intact', () => {
+    expect(burstLevel(3 + 0.6 * 0.92, burst)).toBeLessThanOrEqual(0.02);
+    expect(burstLevel(3 + 0.58, burst)).toBeLessThanOrEqual(0.001);
+    expect(burstLevel(3 + 0.1, burst)).toBe(1);
+    expect(burstLevel(3 + 0.2, burst)).toBe(1);
+    expect(burstLevel(3 + 0.3, burst)).toBeGreaterThan(0.6);
+  });
+  it('non-finite attack and release use the defaults instead of holding', () => {
+    const base = burstLevel(3.5, burst);
+    expect(base).toBeGreaterThan(0);
+    expect(base).toBeLessThan(1);
+    expect(burstLevel(3.5, { ...burst, release: Number.NaN })).toBe(base);
+    expect(burstLevel(3.5, { ...burst, release: Infinity })).toBe(base);
+    expect(burstLevel(3.5, { ...burst, attack: Number.NaN })).toBe(base);
+    expect(burstLevel(3.5, { start: Number.NaN, duration: 0.6 })).toBe(0);
+    expect(burstLevel(3.5, { start: 3, duration: Number.NaN })).toBe(0);
+    expect(burstLevel(3.5, { start: 3, duration: Infinity })).toBe(0);
+  });
+  it('glitchBurstInto writes in place and agrees with glitchBurst', () => {
+    const out = { tear: 9, split: 9, scan: 9, seed: 9 };
+    const b = { start: 1, duration: 0.6, strength: 0.7, seed: 5 };
+    const r = glitchBurstInto(out, 1.2, b);
+    expect(r).toBe(out);
+    expect(out).toEqual(glitchBurst(1.2, b));
+    glitchBurstInto(out, 5, b);
+    expect(out).toEqual({ tear: 0, split: 0, scan: 0, seed: 5 });
+  });
+  it('mergeEffectsInto clamps and keeps current values for bad input', () => {
+    const out = { tear: 0.5, split: 0.5, scan: 0.5, seed: 4 };
+    mergeEffectsInto(out, { tear: 7, split: Number.NaN, seed: -1 });
+    expect(out).toEqual({ tear: 1, split: 0.5, scan: 0.5, seed: 4294967295 });
+  });
+});
+
+describe('row table', () => {
+  it('holds one (shift, gain) pair per row equal to the pure functions', () => {
+    const rows = 74;
+    const cols = 168;
+    const fx = normalizeEffects({ tear: 0.9, scan: 0.7, split: 0.2, seed: 11 });
+    const table = new Float32Array(rows * ROW_TABLE_STRIDE);
+    for (const time of [0, 0.37, 2.5, 1234.567]) {
+      fillRowTable(table, rows, cols, time, fx);
+      for (let r = 0; r < rows; r++) {
+        expect(table[r * 2]).toBe(tearShift(r, tearStep(time), 11, 0.9, cols));
+        expect(table[r * 2 + 1]).toBe(Math.fround(scanGain(r, rows, time, 0.7, 11)));
+      }
+    }
+  });
+  it('is neutral (shift 0, gain 1) with every level at 0 and rejects a short buffer', () => {
+    const rows = 30;
+    const table = new Float32Array(rows * 2).fill(7);
+    fillRowTable(table, rows, 100, 3, DEFAULT_EFFECTS);
+    for (let r = 0; r < rows; r++) {
+      expect(table[r * 2]).toBe(0);
+      expect(table[r * 2 + 1]).toBe(1);
+    }
+    expect(() => fillRowTable(new Float32Array(10), rows, 100, 0, DEFAULT_EFFECTS)).toThrow();
   });
 });
 

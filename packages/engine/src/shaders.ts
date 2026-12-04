@@ -1,13 +1,3 @@
-import {
-  PCG_ADD,
-  PCG_MUL,
-  PCG_WORD,
-  SCAN_AMPLITUDE,
-  SCAN_BANDS,
-  SCAN_HALF_HEIGHT,
-  SCAN_SPEED,
-  TEAR_BLOCK_ROWS,
-} from './effects';
 import { LUT_SIZE } from './ramp';
 import {
   BAYER_4X4,
@@ -76,15 +66,13 @@ void main() {
 }
 `;
 
-/** GLSL float literal helper for unsigned integer constants. */
-const glslUint = (n: number): string => `${n}u`;
-
 /**
  * Raster pass with effects: same pixel -> cell -> glyph path as FRAGMENT_SHADER, but a row can be
  * shifted by whole cells (tear), the red and green+blue channels are shaded at opposite pixel
- * offsets (split) and cell rows are brightened or dimmed by travelling bands (scan). Used only
- * while an effect level is above 0; the plain shader stays the zero-effect path. `pcg`,
- * `tearShift` and `scanGain` mirror effects.ts.
+ * offsets (split) and cell rows are brightened or dimmed (scan). The tear shift and scan gain of
+ * every cell row come from a 1 x rows RG32F table filled on the CPU (`fillRowTable` in
+ * effects.ts), so this shader contains no hash or band maths. Used only while an effect level is
+ * above 0; the plain shader stays the zero-effect path.
  */
 export const FRAGMENT_SHADER_FX = `#version 300 es
 precision highp float;
@@ -95,86 +83,33 @@ precision highp usampler2D;
 uniform usampler2D uGlyphs;
 uniform sampler2D uColors;
 uniform sampler2D uAtlas;
+uniform sampler2D uRows;     // RG32F, 1 x rows: r = tear shift in cells (signed integer), g = scan gain
 uniform ivec2 uViewport;
 uniform ivec2 uOrigin;
 uniform ivec2 uCell;
 uniform ivec2 uGrid;
 uniform int uAtlasCols;
 uniform int uGlyphCount;
-uniform uint uStep;          // tear step (floor(time * steps per second))
-uniform uint uSeed;
-uniform uint uTearThreshold; // 0 disables tearing
-uniform int uTearMaxShift;   // cells, >= 1
 uniform int uSplitRed;       // pixels the red image moves right
 uniform int uSplitBlue;      // pixels green+blue move left
-uniform float uScan;         // scan level, 0 disables
-uniform float uTime;
 
 out vec4 outColor;
 
-const uint PCG_MUL = ${glslUint(PCG_MUL)};
-const uint PCG_ADD = ${glslUint(PCG_ADD)};
-const uint PCG_WORD = ${glslUint(PCG_WORD)};
-const int TEAR_BLOCK = ${TEAR_BLOCK_ROWS};
-const int SCAN_BANDS = ${SCAN_BANDS};
-const float SCAN_SPEED = ${glslFloat(SCAN_SPEED)};
-const float SCAN_HALF = ${glslFloat(SCAN_HALF_HEIGHT)};
-const float SCAN_AMP = ${glslFloat(SCAN_AMPLITUDE)};
-
-uint pcg(uint v) {
-  uint state = v * PCG_MUL + PCG_ADD;
-  uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * PCG_WORD;
-  return (word >> 22u) ^ word;
-}
-
-uint hash3(uint a, uint b, uint c) {
-  return pcg(a + pcg(b + pcg(c)));
-}
-
-// Sideways shift in cells of a row (positive = content moves right), 0 outside torn bands.
-int tearShift(int row) {
-  if (uTearThreshold == 0u) return 0;
-  int block = row / TEAR_BLOCK;
-  uint h = hash3(uint(block), uStep, uSeed);
-  if ((h & 0xffffu) >= uTearThreshold) return 0;
-  int height = 1 + int((h >> 25u) & 3u);
-  int offset = int((h >> 27u) & 3u) % (TEAR_BLOCK + 1 - height);
-  int inBlock = row - block * TEAR_BLOCK;
-  if (inBlock < offset || inBlock >= offset + height) return 0;
-  int magnitude = 1 + int((h >> 16u) & 0xffu) % uTearMaxShift;
-  return ((h >> 24u) & 1u) == 1u ? -magnitude : magnitude;
-}
-
-float scanGain(int row) {
-  if (uScan <= 0.0) return 1.0;
-  float y = (float(row) + 0.5) / float(uGrid.y);
-  float sum = 0.0;
-  for (int i = 0; i < SCAN_BANDS; i++) {
-    float phase = float(hash3(uint(i), 0u, uSeed) & 0xffffu) / 65536.0;
-    float raw = uTime * SCAN_SPEED + (float(i) + phase) / float(SCAN_BANDS);
-    float centre = raw - floor(raw);
-    float d = abs(y - centre);
-    d = min(d, 1.0 - d);
-    float profile = max(0.0, 1.0 - d / SCAN_HALF);
-    sum += (i & 1) == 0 ? profile : -profile;
-  }
-  return max(0.0, 1.0 + uScan * SCAN_AMP * sum);
-}
-
-// Colour of one device pixel with the tear and scan applied (black outside the grid).
+// Colour of one device pixel with the row's tear and scan applied (black outside the grid).
 vec3 shade(ivec2 p) {
   ivec2 l = p - uOrigin;
   if (l.x < 0 || l.y < 0) return vec3(0.0);
   ivec2 c = l / uCell;
   if (c.x >= uGrid.x || c.y >= uGrid.y) return vec3(0.0);
-  ivec2 s = ivec2(c.x - tearShift(c.y), c.y);
+  vec2 row = texelFetch(uRows, ivec2(0, c.y), 0).rg;
+  ivec2 s = ivec2(c.x - int(row.x), c.y);
   if (s.x < 0 || s.x >= uGrid.x) return vec3(0.0); // vacated by the shift: empty
   int g = min(int(texelFetch(uGlyphs, s, 0).r), uGlyphCount - 1);
   if (g <= 0) return vec3(0.0);
   ivec2 inCell = l - c * uCell;
   ivec2 t = ivec2(g % uAtlasCols, g / uAtlasCols) * uCell + inCell;
   float coverage = texelFetch(uAtlas, t, 0).a;
-  return texelFetch(uColors, s, 0).rgb * coverage * scanGain(c.y);
+  return texelFetch(uColors, s, 0).rgb * coverage * row.y;
 }
 
 void main() {

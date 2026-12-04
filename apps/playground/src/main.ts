@@ -6,11 +6,13 @@ import {
   CHARSETS,
   PRESETS,
   createRenderer,
-  glitchBurst,
+  glitchBurstInto,
   loadFont,
   type CharsetName,
   type Effects,
   type FitMode,
+  type GlitchBurst,
+  type MutableEffects,
   type PresetName,
   type Renderer,
 } from '@asci/engine';
@@ -124,13 +126,32 @@ async function start(
   const urlBurstStart = num('burst');
   const urlBurstDur = num('burstDur') ?? BURST_SECONDS;
   const urlBurstStrength = num('burstStrength') ?? 1;
-  let liveBurst: { start: number; seed: number } | null = null;
+  // Fixed pool of live bursts (clicks and the g key) and one reusable URL burst: the frame loop
+  // never allocates. Levels combine by maximum, so a new click can never lower a running burst.
+  const NEVER = -1e9;
+  const urlBurst: GlitchBurst | null =
+    urlBurstStart !== null
+      ? {
+          start: urlBurstStart,
+          duration: urlBurstDur,
+          strength: urlBurstStrength,
+          seed: staticEffects.seed,
+        }
+      : null;
+  const liveBursts: GlitchBurst[] = Array.from({ length: 4 }, () => ({
+    start: NEVER,
+    duration: BURST_SECONDS,
+    strength: 1,
+    seed: 0,
+  }));
+  const merged: MutableEffects = { ...staticEffects };
+  const scratch: MutableEffects = { tear: 0, split: 0, scan: 0, seed: 0 };
   let burstCount = 0;
   let errorText = '';
   let errorAt = -Infinity;
-  const fail = (err: unknown): void => {
+  const fail = (err: unknown, sticky = false): void => {
     errorText = err instanceof Error ? err.message : String(err);
-    errorAt = performance.now();
+    errorAt = sticky ? Infinity : performance.now(); // Infinity keeps it in the HUD
     console.error(err); // the HUD may be hidden (?hud=0)
   };
   if (requestedCharset !== null && !isCharset(requestedCharset)) {
@@ -147,14 +168,23 @@ async function start(
     : 'crimson';
   const fit: FitMode = params.get('fit') === 'contain' ? 'contain' : 'cover';
 
-  const renderer: Renderer = createRenderer(canvas, {
-    cols: startCols,
-    rows: startRows,
-    font: { family: FONT_FAMILY, weight },
-    style: { ...PRESETS[preset], ...overrides, charset: CHARSETS[charsetName] },
-    fit,
-    onError: fail,
-  });
+  const makeRenderer = (cols: number, rows: number): Renderer =>
+    createRenderer(canvas, {
+      cols,
+      rows,
+      font: { family: FONT_FAMILY, weight },
+      style: { ...PRESETS[preset], ...overrides, charset: CHARSETS[charsetName] },
+      fit,
+      onError: fail,
+    });
+  let renderer: Renderer;
+  try {
+    renderer = makeRenderer(startCols, startRows);
+  } catch (err) {
+    // e.g. a huge ?cols=/?rows=: show why and keep the page alive on the default grid.
+    fail(new Error(`grid ${startCols}x${startRows} rejected: ${errMessage(err)}`), true);
+    renderer = makeRenderer(COLS, ROWS);
+  }
 
   let sourceName = 'test pattern';
   let bitmap: ImageBitmap | null = null;
@@ -199,7 +229,25 @@ async function start(
   };
   let now = 0; // seconds on the page clock, updated by the frame loop
   const fireBurst = (): void => {
-    liveBurst = { start: now, seed: ++burstCount };
+    // Reuse an expired slot, else replace the oldest one (the others are then newer and stronger).
+    let slot = liveBursts[0] as GlitchBurst;
+    for (const b of liveBursts) {
+      if (now - b.start >= b.duration) {
+        slot = b;
+        break;
+      }
+      if (b.start < slot.start) slot = b;
+    }
+    slot.start = now;
+    slot.seed = ++burstCount;
+  };
+  const mergeBurst = (b: GlitchBurst): void => {
+    glitchBurstInto(scratch, now, b);
+    if (scratch.tear <= 0 && scratch.split <= 0 && scratch.scan <= 0) return;
+    merged.tear = Math.max(merged.tear, scratch.tear);
+    merged.split = Math.max(merged.split, scratch.split);
+    merged.scan = Math.max(merged.scan, scratch.scan);
+    merged.seed = scratch.seed;
   };
   const toggleWeight = (): void => {
     const next: Weight = WEIGHTS[(WEIGHTS.indexOf(weight) + 1) % WEIGHTS.length] ?? DEFAULT_WEIGHT;
@@ -280,34 +328,12 @@ async function start(
     }
     try {
       // Static levels and the bursts combine by maximum; the host owns the clock.
-      const bursts: Effects[] = [];
-      if (urlBurstStart !== null) {
-        bursts.push(
-          glitchBurst(now, {
-            start: urlBurstStart,
-            duration: urlBurstDur,
-            strength: urlBurstStrength,
-            seed: staticEffects.seed,
-          }),
-        );
-      }
-      if (liveBurst) {
-        bursts.push(
-          glitchBurst(now, {
-            start: liveBurst.start,
-            duration: BURST_SECONDS,
-            strength: 1,
-            seed: liveBurst.seed,
-          }),
-        );
-      }
-      const merged = { ...staticEffects };
-      for (const b of bursts) {
-        merged.tear = Math.max(merged.tear, b.tear);
-        merged.split = Math.max(merged.split, b.split);
-        merged.scan = Math.max(merged.scan, b.scan);
-        if (b.tear > 0 || b.split > 0 || b.scan > 0) merged.seed = b.seed;
-      }
+      merged.tear = staticEffects.tear;
+      merged.split = staticEffects.split;
+      merged.scan = staticEffects.scan;
+      merged.seed = staticEffects.seed;
+      if (urlBurst) mergeBurst(urlBurst);
+      for (const b of liveBursts) mergeBurst(b);
       renderer.setEffects(merged);
       renderer.draw(now);
     } catch (err) {
@@ -331,9 +357,13 @@ async function start(
   requestAnimationFrame(frame);
 }
 
+function errMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 function reportError(err: unknown): void {
   console.error(err);
-  if (hud) hud.textContent = `error: ${err instanceof Error ? err.message : String(err)}`;
+  if (hud) hud.textContent = `error: ${errMessage(err)}`;
 }
 
 start(canvas, hud, openButton, fileInput).catch(reportError);
