@@ -1,0 +1,139 @@
+//! Tauri commands: thin, typed wrappers over the capability modules. Which of them a webview may
+//! call is decided by `capabilities/*.json`.
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+use windows::Win32::Foundation::HWND;
+
+use crate::audio;
+use crate::ffmpeg::{FfmpegManager, JobStatus};
+use crate::pointer::{self, PointerSample};
+use crate::stats::{PageReport, ProbeReport, StatsStore};
+#[cfg(feature = "spike")]
+use crate::test_encode::TestEncodeSpec;
+use crate::util::CmdResult;
+use crate::wallpaper::{self, WallpaperInfo, WallpaperState};
+
+/// How the process was started (only what the page may know).
+pub struct LaunchFlags {
+    pub wallpaper: bool,
+    pub selftest: bool,
+    pub debug_marker: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchInfo {
+    wallpaper: bool,
+    selftest: bool,
+    debug_marker: bool,
+}
+
+#[tauri::command]
+pub fn launch_info(flags: State<'_, LaunchFlags>) -> LaunchInfo {
+    LaunchInfo {
+        wallpaper: flags.wallpaper,
+        selftest: flags.selftest,
+        debug_marker: flags.debug_marker,
+    }
+}
+
+#[tauri::command]
+pub fn report_stats(store: State<'_, StatsStore>, report: PageReport) {
+    store.set(report);
+}
+
+#[tauri::command]
+pub fn report_probe(store: State<'_, StatsStore>, probe: ProbeReport) {
+    store.set_probe(probe);
+}
+
+fn hwnd_of(window: &WebviewWindow) -> CmdResult<HWND> {
+    window.hwnd().map_err(|e| format!("no native window: {e}"))
+}
+
+/// Runs on the main thread (a synchronous command), which owns the window.
+#[tauri::command]
+pub fn wallpaper_attach(
+    window: WebviewWindow,
+    state: State<'_, WallpaperState>,
+) -> CmdResult<WallpaperInfo> {
+    wallpaper::attach(&state, hwnd_of(&window)?, true)
+}
+
+#[tauri::command]
+pub fn wallpaper_detach(
+    window: WebviewWindow,
+    state: State<'_, WallpaperState>,
+) -> CmdResult<WallpaperInfo> {
+    let hwnd = hwnd_of(&window)?;
+    wallpaper::detach(&state, hwnd, true)?;
+    wallpaper::inspect(hwnd, false, None)
+}
+
+#[tauri::command]
+pub fn wallpaper_state(
+    window: WebviewWindow,
+    state: State<'_, WallpaperState>,
+) -> CmdResult<WallpaperInfo> {
+    let layout = wallpaper::current_layout(&state);
+    wallpaper::inspect(hwnd_of(&window)?, layout.is_some(), layout)
+}
+
+#[tauri::command]
+pub async fn pointer_sample() -> CmdResult<PointerSample> {
+    pointer::sample()
+}
+
+#[tauri::command]
+pub async fn audio_peak() -> CmdResult<f32> {
+    audio::peak()
+}
+
+#[cfg(feature = "spike")]
+#[tauri::command]
+pub async fn ffmpeg_start_test(
+    ffmpeg: State<'_, FfmpegManager>,
+    spec: TestEncodeSpec,
+) -> CmdResult<u32> {
+    spec.validate()?;
+    ffmpeg.start(&spec.args())
+}
+
+#[tauri::command]
+pub async fn ffmpeg_cancel(ffmpeg: State<'_, FfmpegManager>, id: u32) -> CmdResult<()> {
+    ffmpeg.cancel(id)
+}
+
+#[tauri::command]
+pub async fn ffmpeg_status(ffmpeg: State<'_, FfmpegManager>, id: u32) -> CmdResult<JobStatus> {
+    ffmpeg.status(id)
+}
+
+/// Runs `f` on the main thread and waits for its result (for background threads).
+pub fn on_main<T: Send + 'static>(
+    app: &AppHandle,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> CmdResult<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(f());
+    })
+    .map_err(|e| format!("main thread unavailable: {e}"))?;
+    rx.recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|e| format!("main thread did not answer: {e}"))
+}
+
+/// Raw main-window handle as an integer, so it can cross threads (HWND itself is not `Send`).
+pub fn main_hwnd(app: &AppHandle) -> CmdResult<isize> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or("main window missing")?;
+    Ok(hwnd_of(&window)?.0 as isize)
+}
+
+/// Rebuilds a handle from [`main_hwnd`]. Only the numeric value is carried; the window outlives
+/// every caller because they all run while the app is up.
+pub fn hwnd_from(raw: isize) -> HWND {
+    HWND(raw as *mut std::ffi::c_void)
+}

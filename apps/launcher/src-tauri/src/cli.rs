@@ -1,0 +1,128 @@
+//! Command line of the launcher: a handful of flags, parsed strictly (unknown flag = error).
+
+#[cfg(any(feature = "spike", test))]
+use std::path::Path;
+use std::path::PathBuf;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Cli {
+    /// `--selftest <json>`: run the unattended checks, write the report there, exit 0/1.
+    pub selftest: Option<PathBuf>,
+    /// `--spawn-and-hang <json>`: start a long ffmpeg, write both PIDs there, keep running.
+    pub spawn_and_hang: Option<PathBuf>,
+    /// `--wallpaper`: attach to the desktop as soon as the first frame is drawn.
+    pub wallpaper: bool,
+    /// `--debug-marker`: draw a solid marker instead of the test scene (placement checks by eye).
+    pub debug_marker: bool,
+    /// `--duration <seconds>`: quit by itself after this long (wallpaper demos and measurements).
+    pub duration_secs: Option<u64>,
+    /// `--stats-file <json>`: rewrite this file twice a second with aggregate render numbers.
+    pub stats_file: Option<PathBuf>,
+}
+
+fn path_arg(flag: &str, it: &mut impl Iterator<Item = String>) -> Result<PathBuf, String> {
+    it.next()
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("{flag} needs a path"))
+}
+
+/// Parses the arguments after the program name.
+pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
+    let mut cli = Cli::default();
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--selftest" => cli.selftest = Some(path_arg("--selftest", &mut it)?),
+            "--spawn-and-hang" => {
+                cli.spawn_and_hang = Some(path_arg("--spawn-and-hang", &mut it)?);
+            }
+            "--stats-file" => cli.stats_file = Some(path_arg("--stats-file", &mut it)?),
+            "--wallpaper" => cli.wallpaper = true,
+            "--debug-marker" => cli.debug_marker = true,
+            "--duration" => {
+                let raw = it.next().ok_or("--duration needs seconds")?;
+                let secs: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("--duration: '{raw}' is not a whole number"))?;
+                if !(1..=86_400).contains(&secs) {
+                    return Err("--duration must be 1..=86400 seconds".into());
+                }
+                cli.duration_secs = Some(secs);
+            }
+            other => return Err(format!("unknown argument '{other}'")),
+        }
+    }
+    Ok(cli)
+}
+
+/// Output files written by diagnostics must live in the system temp directory (never inside the
+/// project or the user's folders) and must be `.json`. Returns the canonical target path.
+#[cfg(any(feature = "spike", test))]
+pub fn validate_output_path(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!("'{}' is not an absolute path", path.display()));
+    }
+    if path.extension().and_then(|e| e.to_str()) != Some("json") {
+        return Err("output path must end in .json".into());
+    }
+    let file_name = path.file_name().ok_or("output path has no file name")?;
+    let parent = path.parent().ok_or("output path has no parent")?;
+    let parent = parent
+        .canonicalize()
+        .map_err(|e| format!("output folder '{}': {e}", parent.display()))?;
+    let temp = std::env::temp_dir()
+        .canonicalize()
+        .map_err(|e| format!("temp folder: {e}"))?;
+    if !parent.starts_with(&temp) {
+        return Err(format!(
+            "output path must be inside the temp folder '{}'",
+            temp.display()
+        ));
+    }
+    Ok(parent.join(file_name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_flags() {
+        let cli = parse(args(&[
+            "--wallpaper",
+            "--duration",
+            "20",
+            "--stats-file",
+            "a.json",
+        ]));
+        let cli = cli.unwrap_or_default();
+        assert!(cli.wallpaper);
+        assert_eq!(cli.duration_secs, Some(20));
+        assert_eq!(cli.stats_file, Some(PathBuf::from("a.json")));
+    }
+
+    #[test]
+    fn rejects_unknown_and_incomplete() {
+        assert!(parse(args(&["--bogus"])).is_err());
+        assert!(parse(args(&["--selftest"])).is_err());
+        assert!(parse(args(&["--duration", "0"])).is_err());
+        assert!(parse(args(&["--duration", "x"])).is_err());
+    }
+
+    #[test]
+    fn output_path_must_be_json_in_temp() {
+        let temp = std::env::temp_dir();
+        assert!(validate_output_path(&temp.join("ok.json")).is_ok());
+        assert!(validate_output_path(&temp.join("bad.txt")).is_err());
+        assert!(validate_output_path(Path::new("relative.json")).is_err());
+        let outside = std::env::current_dir().unwrap_or_default().join("x.json");
+        if !outside.starts_with(&temp) {
+            assert!(validate_output_path(&outside).is_err());
+        }
+        assert!(validate_output_path(&temp.join("..").join("x.json")).is_err());
+    }
+}

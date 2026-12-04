@@ -1,0 +1,408 @@
+//! Unattended verification: `asci-launcher --selftest <json>` drives every capability, writes a
+//! report of aggregate numbers and exits 0 (all ok) or 1. No input is synthesised, no sound is
+//! played, and no positions over time are recorded.
+
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager};
+
+use crate::commands::{hwnd_from, main_hwnd, on_main};
+use crate::ffmpeg::FfmpegManager;
+use crate::stats::{write_json_atomic, StatsStore, Stored};
+use crate::test_encode::TestEncodeSpec;
+use crate::util::CmdResult;
+use crate::wallpaper::{self, WallpaperState};
+use crate::{audio, lifecycle, pointer, shellwatch, tray, winproc};
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+fn stats(app: &AppHandle) -> Option<Stored> {
+    app.state::<StatsStore>().latest()
+}
+
+/// Waits for a report satisfying `pred`, up to `timeout`.
+fn wait_for(app: &AppHandle, timeout: Duration, pred: impl Fn(&Stored) -> bool) -> Option<Stored> {
+    let end = Instant::now() + timeout;
+    while Instant::now() < end {
+        if let Some(s) = stats(app) {
+            if pred(&s) {
+                return Some(s);
+            }
+        }
+        sleep(ms(25));
+    }
+    None
+}
+
+fn stats_json(s: &Stored) -> Value {
+    let r = &s.report;
+    json!({
+        "fps": round1(r.fps), "low1Fps": round1(r.low1), "avgFrameMs": round2(r.avg_ms),
+        "worstFrameMs": round2(r.worst_ms), "windowMs": r.window_ms, "visibility": r.visibility,
+        "paused": r.paused,
+    })
+}
+
+fn round1(x: f64) -> f64 {
+    (x * 10.0).round() / 10.0
+}
+
+fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
+
+fn window_mode(app: &AppHandle) -> Value {
+    let store = app.state::<StatsStore>();
+    let Some(first) = wait_for(app, Duration::from_secs(20), |s| s.report.frames > 0) else {
+        return json!({ "ok": false, "error": "the page never reported a frame within 20 s" });
+    };
+    let f0 = first.report.frames;
+    sleep(Duration::from_secs(3));
+    let Some(last) = stats(app) else {
+        return json!({ "ok": false, "error": "stats disappeared" });
+    };
+    let frames = last.report.frames.saturating_sub(f0);
+    let mut v = stats_json(&last);
+    v["ok"] = json!(last.report.fps >= 55.0 && frames > 0);
+    v["framesIn3s"] = json!(frames);
+    v["grid"] = json!([last.report.cols, last.report.rows]);
+    v["canvasPx"] = json!([last.report.canvas_width, last.report.canvas_height]);
+    v["devicePixelRatio"] = json!(last.report.device_pixel_ratio);
+    v["gpu"] = json!(last.report.gpu);
+    v["coldStartToFirstFrameMs"] = json!(store.cold_start_ms().map(f64::round));
+    v["webview2"] = json!(tauri::webview_version().ok());
+    v
+}
+
+/// Minimises the app's own window: the page must stop drawing, and draw again after restore.
+fn pause_resume(app: &AppHandle) -> Value {
+    let Some(window) = app.get_webview_window("main") else {
+        return json!({ "ok": false, "error": "no main window" });
+    };
+    let frames = || stats(app).map_or(0, |s| s.report.frames);
+    let a0 = frames();
+    sleep(ms(600));
+    let running_frames = frames().saturating_sub(a0);
+    if let Err(e) = window.minimize() {
+        return json!({ "ok": false, "error": format!("minimize: {e}") });
+    }
+    let paused = wait_for(app, Duration::from_secs(4), |s| s.report.paused).is_some();
+    let p0 = frames();
+    sleep(ms(1500));
+    let frames_while_paused = frames().saturating_sub(p0);
+    let restored = window.unminimize().is_ok();
+    let resumed = wait_for(app, Duration::from_secs(5), |s| {
+        !s.report.paused && s.report.frames > p0 + 10
+    })
+    .is_some();
+    json!({
+        "ok": running_frames > 10 && paused && frames_while_paused <= 1 && restored && resumed,
+        "framesWhileRunning600ms": running_frames, "pausedReported": paused,
+        "framesWhileMinimised1500ms": frames_while_paused, "resumedAfterRestore": resumed,
+    })
+}
+
+fn pointer_samples() -> Value {
+    let mut ok_count = 0u32;
+    let mut inside = 0u32;
+    let mut positions = std::collections::HashSet::new();
+    let (mut l, mut r, mut m) = (false, false, false);
+    let mut last_error = None;
+    for _ in 0..20 {
+        match pointer::sample() {
+            Ok(s) => {
+                ok_count += 1;
+                inside += u32::from(s.in_virtual_screen);
+                positions.insert((s.x, s.y));
+                l |= s.left;
+                r |= s.right;
+                m |= s.middle;
+            }
+            Err(e) => last_error = Some(e),
+        }
+        sleep(ms(50));
+    }
+    let [vx, vy, vw, vh] = pointer::virtual_screen();
+    json!({
+        "ok": ok_count == 20 && inside == 20,
+        "samples": 20, "succeeded": ok_count, "insideVirtualScreen": inside,
+        "virtualScreen": { "left": vx, "top": vy, "width": vw, "height": vh },
+        "distinctPositions": positions.len(),
+        "buttonSeenDown": { "left": l, "right": r, "middle": m },
+        "error": last_error,
+    })
+}
+
+fn wallpaper_mode(app: &AppHandle) -> (Value, Value) {
+    let Ok(raw) = main_hwnd(app) else {
+        let err = json!({ "ok": false, "error": "no main window" });
+        return (err.clone(), err);
+    };
+    let before = wallpaper::desktop_layout_snapshot();
+    let a = app.clone();
+    let attached = on_main(app, move || {
+        wallpaper::attach(&a.state::<WallpaperState>(), hwnd_from(raw), true)
+    })
+    .and_then(|r| r);
+    let info = match attached {
+        Ok(i) => i,
+        Err(e) => {
+            let err = json!({ "ok": false, "error": e });
+            return (err.clone(), json!({ "ok": false, "error": "not attached" }));
+        }
+    };
+    sleep(ms(800));
+    let f0 = stats(app).map_or(0, |s| s.report.frames);
+    // Pointer sampling while the app window is attached to the desktop (never focused).
+    let mut pointer_report = pointer_samples();
+    sleep(ms(2200));
+    let mid = wallpaper::inspect(hwnd_from(raw), true, info.layout).ok();
+    let last = stats(app);
+    let frames = last
+        .as_ref()
+        .map_or(0, |s| s.report.frames)
+        .saturating_sub(f0);
+    let tray_enabled_while_attached = tray::exit_item_enabled(app) == Some(true);
+
+    // Explorer restart: the message reaches the watcher (a no-op while the parent is alive), and
+    // the forced path re-attaches with the original styles and keeps drawing.
+    let hits = shellwatch::handled_count();
+    let delivered = shellwatch::simulate_taskbar_created();
+    sleep(ms(300));
+    let message_handled = delivered && shellwatch::handled_count() == hits + 1;
+    lifecycle::recover(app, true);
+    sleep(ms(500));
+    let re = wallpaper::inspect(hwnd_from(raw), true, info.layout).ok();
+    let g0 = stats(app).map_or(0, |s| s.report.frames);
+    sleep(ms(500));
+    let g1 = stats(app).map_or(0, |s| s.report.frames);
+    let reattach_ok = message_handled
+        && g1 > g0
+        && re.as_ref().is_some_and(|m| {
+            m.attached || (!m.top_level && m.visible && m.sized_to_monitor && !m.focused)
+        });
+
+    let a = app.clone();
+    let detached = on_main(app, move || {
+        wallpaper::detach(&a.state::<WallpaperState>(), hwnd_from(raw), true)
+    })
+    .and_then(|r| r);
+    let tray_disabled_after = tray::exit_item_enabled(app) == Some(true);
+    sleep(ms(700));
+    let f1 = stats(app).map_or(0, |s| s.report.frames);
+    sleep(ms(500));
+    let f2 = stats(app).map_or(0, |s| s.report.frames);
+    let after = wallpaper::inspect(hwnd_from(raw), false, None).ok();
+
+    let in_desktop_chain = info
+        .parent_chain
+        .iter()
+        .any(|c| c == "WorkerW" || c == "Progman");
+    let attach_ok = info.attached
+        && !info.top_level
+        && in_desktop_chain
+        && info.visible
+        && info.sized_to_monitor
+        && frames > 0
+        && mid
+            .as_ref()
+            .is_some_and(|m| m.visible && m.sized_to_monitor && !m.focused);
+    let detach_ok = detached.is_ok()
+        && after
+            .as_ref()
+            .is_some_and(|a| a.top_level && a.visible && !a.attached)
+        && f2 > f1;
+    let tray_ok = tray::exists(app) && tray_enabled_while_attached;
+    pointer_report["whileAttachedAndUnfocused"] = json!(mid.as_ref().is_some_and(|m| !m.focused));
+    let wallpaper_report = json!({
+        "ok": attach_ok && detach_ok && reattach_ok && tray_ok,
+        "tray": { "ok": tray_ok, "exists": tray::exists(app),
+                  "exitItemEnabledWhileAttached": tray_enabled_while_attached,
+                  "exitItemStillEnabledRightAfterDetach": tray_disabled_after },
+        "shellRestart": { "ok": reattach_ok, "messageHandled": message_handled,
+                          "afterForcedReattach": re, "framesAfter500ms": g1.saturating_sub(g0) },
+        "attach": { "ok": attach_ok, "info": info, "afterTwoSeconds": mid,
+                    "framesWhileAttached": frames, "stats": last.as_ref().map(stats_json) },
+        "detach": { "ok": detach_ok, "error": detached.err(), "info": after,
+                    "framesAfterDetach": f2.saturating_sub(f1) },
+        "progmanChildrenBefore": before,
+    });
+    (wallpaper_report, pointer_report)
+}
+
+fn audio_samples() -> Value {
+    let mut ok_count = 0u32;
+    let (mut min, mut max) = (f32::MAX, 0f32);
+    let mut last_error = None;
+    for _ in 0..20 {
+        match audio::peak() {
+            Ok(p) => {
+                ok_count += 1;
+                min = min.min(p);
+                max = max.max(p);
+            }
+            Err(e) => last_error = Some(e),
+        }
+        sleep(ms(50));
+    }
+    json!({
+        "ok": ok_count == 20, "reads": 20, "succeeded": ok_count,
+        "minPeak": if ok_count > 0 { json!(min) } else { Value::Null }, "maxPeak": max,
+        "error": last_error,
+    })
+}
+
+fn wait_exit(app: &AppHandle, id: u32, timeout: Duration) -> Option<crate::ffmpeg::JobStatus> {
+    let ff = app.state::<FfmpegManager>();
+    let end = Instant::now() + timeout;
+    while Instant::now() < end {
+        if let Ok(s) = ff.status(id) {
+            if !s.running {
+                return Some(s);
+            }
+        }
+        sleep(ms(5));
+    }
+    ff.status(id).ok()
+}
+
+fn ffmpeg_cancel_test(app: &AppHandle) -> Value {
+    let ff = app.state::<FfmpegManager>();
+    // 20 s of 1080p30 paced at real time, so it is certainly still running when cancelled.
+    let spec = TestEncodeSpec {
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        seconds: 20,
+        realtime: true,
+    };
+    let id = match ff.start(&spec.args()) {
+        Ok(id) => id,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    sleep(Duration::from_secs(1));
+    let running = ff.status(id).ok();
+    if let Err(e) = ff.cancel(id) {
+        return json!({ "ok": false, "error": e });
+    }
+    let end = wait_exit(app, id, Duration::from_secs(3));
+    let (Some(running), Some(end)) = (running, end) else {
+        return json!({ "ok": false, "error": "no status" });
+    };
+    sleep(ms(100));
+    let gone = !winproc::pid_alive(end.pid);
+    let ok = running.running
+        && running.progress.blocks > 0
+        && !end.running
+        && end.cancelled
+        && gone
+        && end.cancel_to_exit_ms.is_some_and(|t| t < 2000);
+    json!({
+        "ok": ok, "pid": end.pid,
+        "progressBlocksBeforeCancel": running.progress.blocks,
+        "framesBeforeCancel": running.progress.frame,
+        "wasRunningAtCancel": running.running,
+        "cancelToExitMs": end.cancel_to_exit_ms, "exitCode": end.exit.and_then(|e| e.code),
+        "pidGone": gone,
+    })
+}
+
+fn ffmpeg_full_test(app: &AppHandle) -> Value {
+    let ff = app.state::<FfmpegManager>();
+    let spec = TestEncodeSpec {
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        seconds: 5,
+        realtime: false,
+    };
+    let id = match ff.start(&spec.args()) {
+        Ok(id) => id,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    let Some(end) = wait_exit(app, id, Duration::from_secs(60)) else {
+        return json!({ "ok": false, "error": "no status" });
+    };
+    let elapsed_s = end.exit.map_or(0.0, |e| e.at_ms as f64 / 1000.0);
+    let ok = !end.running
+        && end.progress.finished
+        && end.exit.and_then(|e| e.code) == Some(0)
+        && end.progress.frame == 150;
+    json!({
+        "ok": ok, "frames": end.progress.frame, "progressBlocks": end.progress.blocks,
+        "reportedSpeed": end.progress.speed, "wallClockMs": end.exit.map(|e| e.at_ms),
+        "wallClockSpeed": if elapsed_s > 0.0 { json!(round1(5.0 / elapsed_s)) } else { Value::Null },
+        "exitCode": end.exit.and_then(|e| e.code), "stderrTail": end.stderr_tail,
+    })
+}
+
+fn ipc_probe(app: &AppHandle) -> Value {
+    let store = app.state::<StatsStore>();
+    let end = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < end {
+        if let Some(p) = store.probe() {
+            let ok = p.pointer && p.audio && p.wallpaper && p.ffmpeg_unknown_job_rejected;
+            return json!({ "ok": ok, "probe": p });
+        }
+        sleep(ms(50));
+    }
+    json!({ "ok": false, "error": "the page never reported its IPC probe" })
+}
+
+fn run_all(app: &AppHandle) -> Value {
+    let started = Instant::now();
+    let window = window_mode(app);
+    let pause = pause_resume(app);
+    let (wallpaper, pointer) = wallpaper_mode(app);
+    let audio = audio_samples();
+    let cancel = ffmpeg_cancel_test(app);
+    let full = ffmpeg_full_test(app);
+    let ipc = ipc_probe(app);
+    let ff_ok = cancel["ok"] == json!(true) && full["ok"] == json!(true);
+    let ok = [&window, &pause, &wallpaper, &pointer, &audio, &ipc]
+        .iter()
+        .all(|v| v["ok"] == json!(true))
+        && ff_ok;
+    json!({
+        "ok": ok,
+        "totalSeconds": round1(started.elapsed().as_secs_f64()),
+        "windowMode": window, "renderPause": pause, "wallpaperMode": wallpaper, "pointer": pointer,
+        "audioMeter": audio, "ffmpeg": { "ok": ff_ok, "cancel": cancel, "fullEncode": full },
+        "ipcProbe": ipc,
+    })
+}
+
+/// Starts the selftest on its own thread and exits the app with 0/1 when done.
+pub fn spawn(app: AppHandle, out: PathBuf) {
+    std::thread::spawn(move || {
+        let report = run_all(&app);
+        let ok = report["ok"] == json!(true);
+        let written: CmdResult<()> = write_json_atomic(&out, &report);
+        let code = i32::from(!(ok && written.is_ok()));
+        app.exit(code);
+    });
+}
+
+/// `--spawn-and-hang`: starts a long ffmpeg inside the app, records both PIDs, then keeps running.
+pub fn spawn_and_hang(app: AppHandle, out: PathBuf) {
+    std::thread::spawn(move || {
+        let ff = app.state::<FfmpegManager>();
+        let spec = TestEncodeSpec {
+            width: 1280,
+            height: 720,
+            fps: 30,
+            seconds: 3600,
+            realtime: true,
+        };
+        let result = ff.start(&spec.args()).and_then(|id| ff.status(id));
+        let report = match result {
+            Ok(s) => json!({ "ok": true, "appPid": std::process::id(), "ffmpegPid": s.pid }),
+            Err(e) => json!({ "ok": false, "error": e }),
+        };
+        let _ = write_json_atomic(&out, &report);
+    });
+}

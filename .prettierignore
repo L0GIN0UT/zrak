@@ -6,3 +6,4 @@ pnpm-lock.yaml
 # local tooling folders and root-level notes
 .*/
 /*.md
+apps/launcher/src-tauri/gen

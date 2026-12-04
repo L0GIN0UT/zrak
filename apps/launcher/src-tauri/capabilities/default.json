@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window may call the app's own commands and nothing from the core plugins.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-launch-info",
+    "allow-report-stats",
+    "allow-report-probe",
+    "allow-wallpaper-attach",
+    "allow-wallpaper-detach",
+    "allow-wallpaper-state",
+    "allow-pointer-sample",
+    "allow-audio-peak",
+    "allow-ffmpeg-start-test",
+    "allow-ffmpeg-cancel",
+    "allow-ffmpeg-status"
+  ]
+}

@@ -14,7 +14,12 @@
     "typecheck": "tsc -p tsconfig.json && pnpm -r --if-present typecheck",
     "test": "vitest run",
     "dev": "pnpm --filter @asci/playground dev",
-    "build": "pnpm -r --if-present build"
+    "build": "pnpm -r --if-present build",
+    "dev:app": "pnpm --filter @asci/launcher tauri dev",
+    "build:app": "pnpm --filter @asci/launcher tauri build --no-bundle",
+    "build:app:spike": "pnpm --filter @asci/launcher tauri build --no-bundle --features spike",
+    "test:app": "cargo test --manifest-path apps/launcher/src-tauri/Cargo.toml && cargo test --manifest-path apps/launcher/src-tauri/Cargo.toml --features spike",
+    "lint:app": "cargo clippy --manifest-path apps/launcher/src-tauri/Cargo.toml --all-targets -- -D warnings && cargo clippy --manifest-path apps/launcher/src-tauri/Cargo.toml --all-targets --features spike -- -D warnings && cargo fmt --manifest-path apps/launcher/src-tauri/Cargo.toml --check"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

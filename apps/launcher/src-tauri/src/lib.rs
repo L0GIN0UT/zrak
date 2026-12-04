@@ -1,0 +1,126 @@
+//! asci_render launcher, Phase 0 shell spike: a Tauri 2 window that renders the engine and exposes
+//! the four OS capabilities the product needs (wallpaper mode, global pointer, system audio level,
+//! ffmpeg child process) behind small typed commands.
+//!
+//! Diagnostics (`--selftest`, measurements, test encodes) are behind the `spike` cargo feature.
+
+mod audio;
+mod cli;
+mod commands;
+mod diag;
+mod ffmpeg;
+mod lifecycle;
+mod pointer;
+#[cfg(feature = "spike")]
+mod selftest;
+mod shellwatch;
+mod stats;
+#[cfg(feature = "spike")]
+mod test_encode;
+mod tray;
+mod util;
+mod wallpaper;
+mod winproc;
+
+use std::time::Duration;
+use tauri::Manager;
+
+use crate::commands::LaunchFlags;
+use crate::lifecycle::RenderPause;
+use crate::stats::StatsStore;
+use crate::wallpaper::WallpaperState;
+
+fn fail(code: i32, message: &str) -> ! {
+    eprintln!("asci-launcher: {message}");
+    std::process::exit(code)
+}
+
+pub fn run() {
+    let cli = cli::parse(std::env::args().skip(1)).unwrap_or_else(|e| fail(2, &e));
+    let diag = diag::from_cli(&cli);
+    let ffmpeg = ffmpeg::FfmpegManager::new().unwrap_or_else(|e| fail(1, &e));
+
+    let flags = LaunchFlags {
+        wallpaper: cli.wallpaper,
+        selftest: diag.selftest(),
+        debug_marker: diag.debug_marker,
+    };
+    let wallpaper_start = cli.wallpaper;
+    let duration = cli.duration_secs;
+
+    let builder = tauri::Builder::default()
+        .manage(StatsStore::new())
+        .manage(WallpaperState::default())
+        .manage(RenderPause::default())
+        .manage(ffmpeg)
+        .manage(flags);
+    #[cfg(feature = "spike")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        commands::launch_info,
+        commands::report_stats,
+        commands::report_probe,
+        commands::wallpaper_attach,
+        commands::wallpaper_detach,
+        commands::wallpaper_state,
+        commands::pointer_sample,
+        commands::audio_peak,
+        commands::ffmpeg_start_test,
+        commands::ffmpeg_cancel,
+        commands::ffmpeg_status,
+    ]);
+    #[cfg(not(feature = "spike"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        commands::launch_info,
+        commands::report_stats,
+        commands::report_probe,
+        commands::wallpaper_attach,
+        commands::wallpaper_detach,
+        commands::wallpaper_state,
+        commands::pointer_sample,
+        commands::audio_peak,
+        commands::ffmpeg_cancel,
+        commands::ffmpeg_status,
+    ]);
+
+    let built = builder
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            // The window is created hidden (see tauri.conf.json): a wallpaper start must never
+            // show a normal window first.
+            if !wallpaper_start {
+                if let Some(window) = app.get_webview_window("main") {
+                    window.show()?;
+                }
+            }
+            // A wallpaper has no title bar: without the tray there would be no way out.
+            if let Err(e) = tray::build(app) {
+                if wallpaper_start {
+                    return Err(e.into());
+                }
+                eprintln!("asci-launcher: no tray icon: {e}");
+            }
+            shellwatch::spawn(handle.clone());
+            lifecycle::spawn_monitor(handle.clone());
+            diag::start(&handle, diag);
+            if wallpaper_start {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = lifecycle::attach_when_ready(&h) {
+                        eprintln!("asci-launcher: wallpaper attach failed: {e}");
+                    }
+                });
+            }
+            if let Some(secs) = duration {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(secs));
+                    handle.exit(0);
+                });
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!());
+    match built {
+        Ok(app) => app.run(|app, event| lifecycle::on_run_event(app, &event)),
+        Err(e) => fail(1, &format!("could not start: {e}")),
+    }
+}
