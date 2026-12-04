@@ -6,8 +6,10 @@ import {
   CHARSETS,
   PRESETS,
   createRenderer,
+  glitchBurst,
   loadFont,
   type CharsetName,
+  type Effects,
   type FitMode,
   type PresetName,
   type Renderer,
@@ -17,6 +19,14 @@ import { FrameStats } from './stats';
 
 const COLS = 168;
 const ROWS = 74;
+/** Grid densities at the reference 168:74 ratio, stepped with the [ and ] keys. */
+const GRIDS: ReadonlyArray<readonly [number, number]> = [
+  [84, 37],
+  [126, 56],
+  [168, 74],
+  [210, 93],
+];
+const BURST_SECONDS = 0.6;
 const FONT_FAMILY = '"JetBrains Mono"';
 const WEIGHTS = [400, 500, 600, 700] as const;
 type Weight = (typeof WEIGHTS)[number];
@@ -95,6 +105,27 @@ async function start(
     const value = raw !== null && raw !== '' ? Number(raw) : Number.NaN;
     if (Number.isFinite(value)) overrides[key] = value;
   }
+  const num = (key: string): number | null => {
+    const raw = params.get(key);
+    const value = raw !== null && raw !== '' ? Number(raw) : Number.NaN;
+    return Number.isFinite(value) ? value : null;
+  };
+  const gridCols = num('cols');
+  const gridRows = num('rows');
+  const startCols = gridCols !== null && gridCols >= 1 ? Math.round(gridCols) : COLS;
+  const startRows = gridRows !== null && gridRows >= 1 ? Math.round(gridRows) : ROWS;
+  const frozenTime = num('t');
+  const staticEffects: Effects = {
+    tear: num('tear') ?? 0,
+    split: num('split') ?? 0,
+    scan: num('scan') ?? 0,
+    seed: num('seed') ?? 0,
+  };
+  const urlBurstStart = num('burst');
+  const urlBurstDur = num('burstDur') ?? BURST_SECONDS;
+  const urlBurstStrength = num('burstStrength') ?? 1;
+  let liveBurst: { start: number; seed: number } | null = null;
+  let burstCount = 0;
   let errorText = '';
   let errorAt = -Infinity;
   const fail = (err: unknown): void => {
@@ -117,8 +148,8 @@ async function start(
   const fit: FitMode = params.get('fit') === 'contain' ? 'contain' : 'cover';
 
   const renderer: Renderer = createRenderer(canvas, {
-    cols: COLS,
-    rows: ROWS,
+    cols: startCols,
+    rows: startRows,
     font: { family: FONT_FAMILY, weight },
     style: { ...PRESETS[preset], ...overrides, charset: CHARSETS[charsetName] },
     fit,
@@ -154,6 +185,21 @@ async function start(
     if (!next) return;
     renderer.setStyle({ charset: CHARSETS[next] });
     charsetName = next;
+  };
+  let gridIndex = GRIDS.reduce(
+    (best, g, i) =>
+      Math.abs(g[0] - startCols) < Math.abs((GRIDS[best] ?? g)[0] - startCols) ? i : best,
+    0,
+  );
+  const stepGrid = (delta: number): void => {
+    const next = GRIDS[Math.min(GRIDS.length - 1, Math.max(0, gridIndex + delta))];
+    if (!next) return;
+    renderer.setGrid(next[0], next[1]);
+    gridIndex = GRIDS.indexOf(next);
+  };
+  let now = 0; // seconds on the page clock, updated by the frame loop
+  const fireBurst = (): void => {
+    liveBurst = { start: now, seed: ++burstCount };
   };
   const toggleWeight = (): void => {
     const next: Weight = WEIGHTS[(WEIGHTS.indexOf(weight) + 1) % WEIGHTS.length] ?? DEFAULT_WEIGHT;
@@ -196,7 +242,12 @@ async function start(
     else if (e.key === '0') guarded(() => useSource(null, 'test pattern'));
     else if (e.key === 'c') guarded(cycleCharset);
     else if (e.key === 'b') guarded(toggleWeight);
+    else if (e.key === 'g') fireBurst();
+    else if (e.key === '[') guarded(() => stepGrid(-1));
+    else if (e.key === ']') guarded(() => stepGrid(1));
   });
+
+  canvas.addEventListener('pointerdown', fireBurst);
 
   const fitCanvas = (w: number, h: number): void => {
     renderer.resize(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
@@ -219,36 +270,61 @@ async function start(
   let lastMs = startMs;
   let lastHud = 0;
 
-  const frame = (now: number): void => {
-    stats.push(now, now - lastMs);
-    lastMs = now;
+  const frame = (nowMs: number): void => {
+    stats.push(nowMs, nowMs - lastMs);
+    lastMs = nowMs;
+    now = frozenTime ?? (nowMs - startMs) / 1000;
     if (sourceName === 'test pattern') {
-      fillTestPattern(
-        renderer.cells.glyphs,
-        renderer.cells.colors,
-        COLS,
-        ROWS,
-        (now - startMs) / 1000,
-        renderer.ramp.lut,
-      );
+      const grid = renderer.cells;
+      fillTestPattern(grid.glyphs, grid.colors, grid.cols, grid.rows, now, renderer.ramp.lut);
     }
     try {
-      renderer.draw();
+      // Static levels and the bursts combine by maximum; the host owns the clock.
+      const bursts: Effects[] = [];
+      if (urlBurstStart !== null) {
+        bursts.push(
+          glitchBurst(now, {
+            start: urlBurstStart,
+            duration: urlBurstDur,
+            strength: urlBurstStrength,
+            seed: staticEffects.seed,
+          }),
+        );
+      }
+      if (liveBurst) {
+        bursts.push(
+          glitchBurst(now, {
+            start: liveBurst.start,
+            duration: BURST_SECONDS,
+            strength: 1,
+            seed: liveBurst.seed,
+          }),
+        );
+      }
+      const merged = { ...staticEffects };
+      for (const b of bursts) {
+        merged.tear = Math.max(merged.tear, b.tear);
+        merged.split = Math.max(merged.split, b.split);
+        merged.scan = Math.max(merged.scan, b.scan);
+        if (b.tear > 0 || b.split > 0 || b.scan > 0) merged.seed = b.seed;
+      }
+      renderer.setEffects(merged);
+      renderer.draw(now);
     } catch (err) {
       fail(err); // a failing draw must not kill the loop
     }
 
-    if (now - lastHud > 250) {
-      lastHud = now;
-      const s = stats.summary(now);
+    if (nowMs - lastHud > 250) {
+      lastHud = nowMs;
+      const s = stats.summary(nowMs);
       const style = renderer.style;
       hud.textContent =
         `preset ${preset} (keys 1-4)  source ${sourceName}\n` +
         `charset ${charsetName} (c)  weight ${renderer.font.weight ?? 400} (b)\n` +
         `detail ${style.detail.toFixed(2)}  shoulder ${style.shoulder.toFixed(2)}  dither ${style.dither.toFixed(2)}\n` +
-        `grid ${COLS}x${ROWS}  ramp ${renderer.ramp.chars.length} glyphs\n` +
+        `grid ${renderer.cells.cols}x${renderer.cells.rows} ([ ])  glitch g/click  ramp ${renderer.ramp.chars.length} glyphs\n` +
         `${s.fps.toFixed(1)} FPS  frame avg ${s.avgMs.toFixed(2)} ms  worst ${s.worstMs.toFixed(2)} ms` +
-        (now - errorAt < 6000 ? `\nerror: ${errorText}` : '');
+        (nowMs - errorAt < 6000 ? `\nerror: ${errorText}` : '');
     }
     requestAnimationFrame(frame);
   };

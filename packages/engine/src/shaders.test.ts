@@ -1,9 +1,20 @@
 import { describe, expect, it } from 'vitest';
+import {
+  PCG_ADD,
+  PCG_MUL,
+  PCG_WORD,
+  SCAN_AMPLITUDE,
+  SCAN_BANDS,
+  SCAN_HALF_HEIGHT,
+  SCAN_SPEED,
+  TEAR_BLOCK_ROWS,
+} from './effects';
 import { LUT_SIZE } from './ramp';
 import {
   CONVERT_SHADER,
   CONVERT_TAPS,
   FRAGMENT_SHADER,
+  FRAGMENT_SHADER_FX,
   PREMULTIPLY_SHADER,
   glslFloat,
 } from './shaders';
@@ -98,5 +109,41 @@ describe('shader constants match their TypeScript counterparts', () => {
     expect(CONVERT_SHADER.startsWith('#version 300 es')).toBe(true);
     expect(FRAGMENT_SHADER.startsWith('#version 300 es')).toBe(true);
     expect(PREMULTIPLY_SHADER.startsWith('#version 300 es')).toBe(true);
+    expect(FRAGMENT_SHADER_FX.startsWith('#version 300 es')).toBe(true);
+  });
+});
+
+/** Constant declared in the effects raster shader: `const <type> NAME = <value>;`. */
+function fxConst(name: string): number {
+  const m = new RegExp(String.raw`const \w+ ${name} = ([^;]+);`).exec(FRAGMENT_SHADER_FX);
+  if (!m?.[1]) throw new Error(`constant ${name} not found in the effects shader`);
+  return Number(m[1].trim().replace(/u$/, ''));
+}
+
+describe('effects shader constants match effects.ts', () => {
+  it('PCG hash constants', () => {
+    expect(fxConst('PCG_MUL')).toBe(PCG_MUL);
+    expect(fxConst('PCG_ADD')).toBe(PCG_ADD);
+    expect(fxConst('PCG_WORD')).toBe(PCG_WORD);
+    expect(FRAGMENT_SHADER_FX).toContain('state >> 28u) + 4u');
+    expect(FRAGMENT_SHADER_FX).toContain('word >> 22u');
+  });
+  it('tear block and scan band constants', () => {
+    expect(fxConst('TEAR_BLOCK')).toBe(TEAR_BLOCK_ROWS);
+    expect(TEAR_BLOCK_ROWS).toBe(4); // the height/offset bit fields assume four rows
+    expect(fxConst('SCAN_BANDS')).toBe(SCAN_BANDS);
+    expect(fxConst('SCAN_SPEED')).toBe(SCAN_SPEED);
+    expect(fxConst('SCAN_HALF')).toBe(SCAN_HALF_HEIGHT);
+    expect(fxConst('SCAN_AMP')).toBe(SCAN_AMPLITUDE);
+  });
+  it('tear bit layout matches tearShift', () => {
+    for (const bits of ['0xffffu', '(h >> 25u) & 3u', '(h >> 27u) & 3u', '(h >> 16u) & 0xffu']) {
+      expect(FRAGMENT_SHADER_FX).toContain(bits);
+    }
+    expect(FRAGMENT_SHADER_FX).toContain('((h >> 24u) & 1u) == 1u ? -magnitude : magnitude');
+    expect(FRAGMENT_SHADER_FX.startsWith('#version 300 es')).toBe(true);
+  });
+  it('hash combination order matches hash3', () => {
+    expect(FRAGMENT_SHADER_FX).toContain('pcg(a + pcg(b + pcg(c)))');
   });
 });

@@ -1,5 +1,17 @@
 export { createRenderer } from './renderer';
 export type { CellGrid, Renderer, RendererOptions } from './renderer';
+export {
+  DEFAULT_EFFECTS,
+  burstLevel,
+  effectsActive,
+  glitchBurst,
+  normalizeEffects,
+  scanGain,
+  splitPixels,
+  tearShift,
+  tearStep,
+} from './effects';
+export type { BurstShape, Effects, GlitchBurst } from './effects';
 export { assertFontAvailable, loadFont } from './atlas';
 export type { FontSpec } from './atlas';
 export { buildGlyphLut, buildRamp, lookupGlyph, orderByCoverage, uniqueGlyphs } from './ramp';

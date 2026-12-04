@@ -12,6 +12,10 @@ __pycache__/
 # generated test images (pnpm --filter @asci/playground gen:images)
 apps/playground/public/test-images/
 
+# local cargo settings (build output location) and Rust build output
+.cargo/
+target/
+
 # rendered output and caches
 renders/
 *.tmp
