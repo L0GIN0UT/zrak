@@ -1,14 +1,22 @@
-// Only the latin subset of the one weight the eye theme uses (SIL OFL 1.1, licence shipped next to
+// Only the latin subsets of the two weights the themes use (SIL OFL 1.1, licence shipped next to
 // the font files, see vite.config.ts). The CSP allows fonts from 'self' only.
+import '@fontsource/jetbrains-mono/latin-600.css';
 import '@fontsource/jetbrains-mono/latin-700.css';
 import { DEFAULT_EFFECTS, PRESETS, createRenderer, loadFont, type Renderer } from '@asci/engine';
 import { THEMES, type MutableThemeSurface } from '@asci/themes';
 import { PointerInput, PollLoop, ThemeClock } from './input';
-import { launchInfo, pointerSample, probeCommands, reportProbe, reportStats } from './ipc';
+import {
+  launchInfo,
+  type LaunchInfo,
+  pointerSample,
+  probeCommands,
+  reportProbe,
+  reportStats,
+} from './ipc';
 import { fillMarker } from './scene';
 import { FrameWindow } from './stats';
+import { resolveThemeId } from './theme-select';
 
-const THEME_ID = 'eye';
 const FONT_FAMILY = '"JetBrains Mono"';
 const REPORT_EVERY_MS = 250;
 const WINDOW_MS = 2000;
@@ -51,9 +59,31 @@ function gpuName(): string {
   return name;
 }
 
+/** Any failure while starting is shown on the notice line (and, in a selftest, reported to Rust). */
 async function start(view: HTMLCanvasElement): Promise<void> {
   const info = await launchInfo(); // fails fast when IPC is not available (plain browser)
-  if (info.notice) showNotice(info.notice);
+  try {
+    await run(view, info);
+  } catch (err) {
+    console.error(err);
+    const reason = err instanceof Error ? err.message : String(err);
+    showNotice(`Could not start: ${reason}`);
+    if (info.selftest) {
+      await reportProbe({
+        pointer: false,
+        audio: false,
+        wallpaper: false,
+        ffmpegUnknownJobRejected: false,
+        errors: [`start: ${reason}`],
+      }).catch((e: unknown) => console.error(e));
+    }
+  }
+}
+
+async function run(view: HTMLCanvasElement, info: LaunchInfo): Promise<void> {
+  const choice = resolveThemeId(info.theme, new Set(Object.keys(THEMES)));
+  const notices = [choice.notice, info.notice].filter((n): n is string => !!n);
+  if (notices.length > 0) showNotice(notices.join(' · '));
   /** A broken theme or renderer is reported once on the notice line; the app keeps running. */
   let reported = false;
   const fail = (err: unknown): void => {
@@ -63,8 +93,8 @@ async function start(view: HTMLCanvasElement): Promise<void> {
     showNotice(`Theme problem: ${err instanceof Error ? err.message : String(err)}`);
   };
 
-  const entry = THEMES[THEME_ID];
-  if (!entry) throw new Error(`theme "${THEME_ID}" is not registered`);
+  const entry = THEMES[choice.id];
+  if (!entry) throw new Error(`theme "${choice.id}" is not registered`);
   const def = entry.theme;
   const font = { family: FONT_FAMILY, weight: def.fontWeight };
   await loadFont(font, def.charset);
@@ -109,6 +139,7 @@ async function start(view: HTMLCanvasElement): Promise<void> {
     glyphs: renderer.cells.glyphs,
     colors: renderer.cells.colors,
     chars: Object.freeze([...renderer.ramp.chars]),
+    coverage: Object.freeze(Array.from(renderer.ramp.coverage)),
   };
   const fx = { ...DEFAULT_EFFECTS };
   let surfaceRamp = renderer.ramp;
@@ -145,6 +176,7 @@ async function start(view: HTMLCanvasElement): Promise<void> {
         if (renderer.ramp !== surfaceRamp) {
           surfaceRamp = renderer.ramp;
           surface.chars = Object.freeze([...surfaceRamp.chars]);
+          surface.coverage = Object.freeze(Array.from(surfaceRamp.coverage));
         }
         runner.render(surface, fx);
         renderer.setEffects(fx);
@@ -217,4 +249,7 @@ async function start(view: HTMLCanvasElement): Promise<void> {
   }
 }
 
-start(canvas).catch((err: unknown) => console.error(err));
+start(canvas).catch((err: unknown) => {
+  console.error(err);
+  showNotice(`Could not start: ${err instanceof Error ? err.message : String(err)}`);
+});

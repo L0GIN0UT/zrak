@@ -21,6 +21,7 @@ pub struct LaunchFlags {
     pub wallpaper: bool,
     pub selftest: bool,
     pub debug_marker: bool,
+    pub theme: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -29,6 +30,8 @@ pub struct LaunchInfo {
     wallpaper: bool,
     selftest: bool,
     debug_marker: bool,
+    /// Requested theme id (`--theme`), shape-checked; the page resolves it.
+    theme: Option<String>,
     /// Something the user should be told (wallpaper mode failed to start, say).
     notice: Option<String>,
 }
@@ -39,6 +42,7 @@ pub fn launch_info(flags: State<'_, LaunchFlags>, notice: State<'_, Notice>) -> 
         wallpaper: flags.wallpaper,
         selftest: flags.selftest,
         debug_marker: flags.debug_marker,
+        theme: flags.theme.clone(),
         notice: notice.get(),
     }
 }

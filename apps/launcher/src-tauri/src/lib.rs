@@ -43,6 +43,7 @@ pub fn run() {
         wallpaper: cli.wallpaper,
         selftest: diag.selftest(),
         debug_marker: diag.debug_marker,
+        theme: cli.theme.clone(),
     };
     let wallpaper_start = cli.wallpaper;
     let duration = cli.duration_secs;

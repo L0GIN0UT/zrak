@@ -18,6 +18,16 @@ pub struct Cli {
     pub duration_secs: Option<u64>,
     /// `--stats-file <json>`: rewrite this file twice a second with aggregate render numbers.
     pub stats_file: Option<PathBuf>,
+    /// `--theme <id>`: which theme to run (the page resolves it; unknown ids fall back there).
+    pub theme: Option<String>,
+}
+
+/// Shape check only: lowercase letters, digits and hyphens, 1..=32 characters.
+fn valid_theme_id(id: &str) -> bool {
+    (1..=32).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn path_arg(flag: &str, it: &mut impl Iterator<Item = String>) -> Result<PathBuf, String> {
@@ -39,6 +49,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             "--stats-file" => cli.stats_file = Some(path_arg("--stats-file", &mut it)?),
             "--wallpaper" => cli.wallpaper = true,
             "--debug-marker" => cli.debug_marker = true,
+            "--theme" => {
+                let id = it.next().ok_or("--theme needs a theme id")?;
+                if !valid_theme_id(&id) {
+                    return Err("--theme: use 1-32 lowercase letters, digits or hyphens".into());
+                }
+                cli.theme = Some(id);
+            }
             "--duration" => {
                 let raw = it.next().ok_or("--duration needs seconds")?;
                 let secs: u64 = raw
@@ -111,6 +128,20 @@ mod tests {
         assert!(parse(args(&["--selftest"])).is_err());
         assert!(parse(args(&["--duration", "0"])).is_err());
         assert!(parse(args(&["--duration", "x"])).is_err());
+    }
+
+    #[test]
+    fn theme_flag_checks_shape() {
+        let ok = parse(args(&["--theme", "eye-photo"])).unwrap_or_default();
+        assert_eq!(ok.theme.as_deref(), Some("eye-photo"));
+        assert_eq!(parse(args(&[])).unwrap_or_default().theme, None);
+        assert!(parse(args(&["--theme"])).is_err());
+        assert!(parse(args(&["--theme", ""])).is_err());
+        assert!(parse(args(&["--theme", "Eye"])).is_err());
+        assert!(parse(args(&["--theme", "a_b"])).is_err());
+        assert!(parse(args(&["--theme", "../x"])).is_err());
+        assert!(parse(args(&["--theme", &"a".repeat(33)])).is_err());
+        assert!(parse(args(&["--theme", &"a".repeat(32)])).is_ok());
     }
 
     #[test]

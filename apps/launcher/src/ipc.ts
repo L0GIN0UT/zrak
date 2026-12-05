@@ -6,6 +6,8 @@ export interface LaunchInfo {
   selftest: boolean;
   /** Draw a solid marker instead of the test scene (placement checks by eye). */
   debugMarker: boolean;
+  /** Theme id from `--theme`, shape-checked by Rust; null when absent. */
+  theme: string | null;
   /** Something the user should be told, e.g. why wallpaper mode did not start. */
   notice: string | null;
 }

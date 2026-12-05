@@ -58,7 +58,11 @@ fn round2(x: f64) -> f64 {
 fn window_mode(app: &AppHandle) -> Value {
     let store = app.state::<StatsStore>();
     let Some(first) = wait_for(app, Duration::from_secs(20), |s| s.report.frames > 0) else {
-        return json!({ "ok": false, "error": "the page never reported a frame within 20 s" });
+        // The page reports why it failed to start through the probe; show that instead.
+        let reason = store.probe().and_then(|p| p.errors.first().cloned());
+        return json!({ "ok": false, "error": reason.map_or_else(
+            || "the page never reported a frame within 20 s".to_owned(),
+            |r| format!("the page failed to start: {r}")) });
     };
     let f0 = first.report.frames;
     sleep(Duration::from_secs(3));
@@ -167,6 +171,9 @@ fn wallpaper_mode(app: &AppHandle) -> (Value, Value) {
         .map_or(0, |s| s.report.frames)
         .saturating_sub(f0);
     let tray_enabled_while_attached = tray::exit_item_enabled(app) == Some(true);
+    // A maximised window of the user covers the desktop: the page then pauses by design, so frames
+    // cannot be counted. Attach and detach are still verified; the frame checks are skipped.
+    let covered = info.desktop_covered || mid.as_ref().is_some_and(|m| m.desktop_covered);
 
     // Explorer restart: the message reaches the watcher (a no-op while the parent is alive), and
     // the forced path re-attaches with the original styles and keeps drawing.
@@ -181,7 +188,7 @@ fn wallpaper_mode(app: &AppHandle) -> (Value, Value) {
     sleep(ms(500));
     let g1 = stats(app).map_or(0, |s| s.report.frames);
     let reattach_ok = message_handled
-        && g1 > g0
+        && (covered || g1 > g0)
         && re.as_ref().is_some_and(|m| {
             m.attached || (!m.top_level && m.visible && m.sized_to_monitor && !m.focused)
         });
@@ -207,7 +214,7 @@ fn wallpaper_mode(app: &AppHandle) -> (Value, Value) {
         && in_desktop_chain
         && info.visible
         && info.sized_to_monitor
-        && frames > 0
+        && (covered || frames > 0)
         && mid
             .as_ref()
             .is_some_and(|m| m.visible && m.sized_to_monitor && !m.focused);
@@ -215,11 +222,12 @@ fn wallpaper_mode(app: &AppHandle) -> (Value, Value) {
         && after
             .as_ref()
             .is_some_and(|a| a.top_level && a.visible && !a.attached)
-        && f2 > f1;
+        && (covered || f2 > f1);
     let tray_ok = tray::exists(app) && tray_enabled_while_attached;
     pointer_report["whileAttachedAndUnfocused"] = json!(mid.as_ref().is_some_and(|m| !m.focused));
     let wallpaper_report = json!({
         "ok": attach_ok && detach_ok && reattach_ok && tray_ok,
+        "skippedFrames": if covered { json!("desktop covered") } else { Value::Null },
         "tray": { "ok": tray_ok, "exists": tray::exists(app),
                   "exitItemEnabledWhileAttached": tray_enabled_while_attached,
                   "exitItemStillEnabledRightAfterDetach": tray_disabled_after },
