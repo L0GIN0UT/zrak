@@ -21,6 +21,7 @@ export const CH = {
   STRIKE_X: 23,
   BOLT: 24,
   PATTERN: 25,
+  RUNOFF: 26,
   NOISE: 41,
 } as const;
 
@@ -80,12 +81,29 @@ export interface RainState {
   // umbrella: eased pointer in surface units, presence 0..1, dome centre in world units
   px0: number;
   py0: number;
+  /** Smoothed pointer velocity in world units per second. */
   vx: number;
   vy: number;
   pointerPrimed: boolean;
   uGain: number;
   ux: number;
   uy: number;
+  /** Underdamped wake offset of the run-off streams (world x) and its rate. */
+  wk: number;
+  wkv: number;
+  // run-off drops: kind 0 slides on the dome (dth = angle from the top), 1 falls, 2 is a spark
+  readonly dk: Int8Array;
+  readonly dx: Float32Array;
+  readonly dy: Float32Array;
+  readonly dvx: Float32Array;
+  readonly dvy: Float32Array;
+  readonly dth: Float32Array;
+  readonly dside: Float32Array;
+  readonly dage: Float32Array;
+  readonly dlife: Float32Array;
+  dNext: number;
+  dCount: number;
+  dAcc: number;
 
   // audio
   bass: number;
@@ -188,6 +206,20 @@ export function createRain(seed: number): RainState {
     uGain: 0,
     ux: 0,
     uy: 0,
+    wk: 0,
+    wkv: 0,
+    dk: new Int8Array(C.MAX_RUNOFF).fill(-1),
+    dx: new Float32Array(C.MAX_RUNOFF),
+    dy: new Float32Array(C.MAX_RUNOFF),
+    dvx: new Float32Array(C.MAX_RUNOFF),
+    dvy: new Float32Array(C.MAX_RUNOFF),
+    dth: new Float32Array(C.MAX_RUNOFF),
+    dside: new Float32Array(C.MAX_RUNOFF),
+    dage: new Float32Array(C.MAX_RUNOFF),
+    dlife: new Float32Array(C.MAX_RUNOFF),
+    dNext: 0,
+    dCount: 0,
+    dAcc: 0,
     bass: 0,
     bassAvg: 0,
     rumble: 0,
@@ -243,7 +275,9 @@ export function wetAt(s: RainState, x: number, y: number): number {
   let cover: number;
   if (y >= cy) {
     const d = Math.abs(x - s.tanA * (y - cy) - s.ux);
-    cover = 1 - smoothstep(C.DOME_R - C.DOME_EDGE, C.DOME_R, d);
+    cover =
+      (1 - smoothstep(C.DOME_R - C.DOME_EDGE, C.DOME_R, d)) *
+      (1 - smoothstep(C.DRY_DEPTH[0], C.DRY_DEPTH[1], y - cy));
   } else {
     const ex = (x - s.ux) / C.DOME_R;
     const ey = (y - cy) / C.DOME_H;
@@ -275,6 +309,139 @@ function spawnSplash(s: RainState, x: number, y: number): void {
     s.svx[k] = (rand4(n, 0, s.seed, CH.SPLASH) - 0.5) * 0.34 + s.sinA * 0.2;
     s.svy[k] = -(0.35 + rand4(n, 1, s.seed, CH.SPLASH) * 0.5);
     s.sage[k] = 0;
+  }
+}
+
+const HALF_PI = Math.PI / 2;
+
+function spawnRunoff(
+  s: RainState,
+  kind: number,
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  th: number,
+  side: number,
+  life: number,
+): void {
+  const k = s.dNext;
+  s.dNext = (k + 1) % C.MAX_RUNOFF;
+  s.dk[k] = kind;
+  s.dx[k] = x;
+  s.dy[k] = y;
+  s.dvx[k] = vx;
+  s.dvy[k] = vy;
+  s.dth[k] = th;
+  s.dside[k] = side;
+  s.dage[k] = 0;
+  s.dlife[k] = life;
+}
+
+/**
+ * Rain deflected by the umbrella: drops slide over the dome to its rim and fall off both sides as two
+ * streams. The streams hang on an underdamped wake (swings against a quick move, settles in ~0.3 s),
+ * a fast shake throws drops sideways, and a few tiny sparks bounce off the top.
+ */
+function updateRunoff(s: RainState, dt: number): void {
+  const g = s.uGain;
+  const R = C.DOME_R;
+  const H = C.DOME_H;
+  // wake: a spring towards an offset opposite to the pointer velocity
+  const target = -clamp(s.vx * C.WAKE_GAIN, -C.WAKE_MAX, C.WAKE_MAX);
+  const w = C.WAKE_OMEGA;
+  s.wkv += (w * w * (target - s.wk) - 2 * C.WAKE_ZETA * w * s.wkv) * dt;
+  s.wk += s.wkv * dt;
+
+  if (g > 0.05) {
+    const speed = Math.hypot(s.vx, s.vy);
+    const shake = clamp01((speed - C.SHAKE_SPEED) / C.SHAKE_SPEED);
+    s.dAcc += (lerp(C.RUNOFF_RATE[0], C.RUNOFF_RATE[1], s.typing) + shake * C.SHAKE_RATE) * g * dt;
+    while (s.dAcc >= 1) {
+      s.dAcc -= 1;
+      const n = s.dCount++;
+      const r = (j: number): number => rand4(n, j, s.seed, CH.RUNOFF);
+      const side = r(0) < 0.5 ? -1 : 1;
+      if (shake > 0 && r(1) < 0.55 * shake + 0.1) {
+        // thrown off the rim, sideways and along the move
+        const vxo = side * (0.12 + 0.35 * r(2) * (0.4 + shake)) + s.vx * 0.3;
+        spawnRunoff(
+          s,
+          1,
+          s.ux + side * R,
+          s.uy,
+          vxo,
+          -0.1 * r(3),
+          0,
+          side,
+          between(r(4), C.RUNOFF_LIFE),
+        );
+      } else {
+        const th = r(2) * 0.55;
+        spawnRunoff(s, 0, s.ux, s.uy - H, 0, 0, th, side, 3);
+        if (r(5) < 0.15 + 0.5 * s.storm) {
+          const sx = s.ux + side * R * Math.sin(th);
+          const sy = s.uy - H * Math.cos(th);
+          spawnRunoff(
+            s,
+            2,
+            sx,
+            sy - 0.004,
+            side * 0.18 * r(6) + s.vx * 0.2,
+            -0.3 - 0.25 * r(7),
+            0,
+            side,
+            C.SPARK_LIFE,
+          );
+        }
+      }
+    }
+  }
+
+  for (let k = 0; k < C.MAX_RUNOFF; k++) {
+    const kind = s.dk[k] as number;
+    if (kind < 0) continue;
+    const age = (s.dage[k] as number) + dt;
+    s.dage[k] = age;
+    const side = s.dside[k] as number;
+    if (kind === 0) {
+      const th = (s.dth[k] as number) + dt * (3.4 + 2 * Math.abs(s.sinA));
+      if (th >= HALF_PI) {
+        s.dk[k] = 1;
+        s.dage[k] = 0;
+        s.dx[k] = s.ux + side * R + s.wk;
+        s.dy[k] = s.uy;
+        s.dvx[k] = side * 0.03 + s.sinA * 0.12 + s.vx * 0.3;
+        s.dvy[k] = 0.1;
+        s.dlife[k] = between(rand4(k, s.dCount, s.seed, CH.RUNOFF), C.RUNOFF_LIFE);
+        continue;
+      }
+      s.dth[k] = th;
+      s.dx[k] = s.ux + side * R * Math.sin(th) + s.wk * (th / HALF_PI);
+      s.dy[k] = s.uy - H * Math.cos(th);
+      continue;
+    }
+    if (age >= (s.dlife[k] as number)) {
+      s.dk[k] = -1;
+      const x = s.dx[k] as number;
+      const y = s.dy[k] as number;
+      if (kind === 1 && y > C.HORIZON + 0.02 && y < 1) {
+        const roll = rand4(k, s.dCount + 7, s.seed, CH.RUNOFF);
+        if (roll < 0.6) {
+          spawnRipple(s, x, y, roll);
+          if (roll < 0.25) spawnSplash(s, x, y);
+        }
+      }
+      continue;
+    }
+    if (kind === 1) {
+      s.dvy[k] = (s.dvy[k] as number) + C.RUNOFF_GRAVITY * dt;
+      s.dvx[k] = (s.dvx[k] as number) + s.sinA * 0.5 * dt;
+    } else {
+      s.dvy[k] = (s.dvy[k] as number) + 1.6 * dt;
+    }
+    s.dx[k] = (s.dx[k] as number) + (s.dvx[k] as number) * dt;
+    s.dy[k] = (s.dy[k] as number) + (s.dvy[k] as number) * dt;
   }
 }
 
@@ -363,21 +530,27 @@ export function updateRain(s: RainState, input: ThemeInput, dt: number): void {
   const rawY = finiteOr(input.pointerY, 3);
   const tx = clamp(rawX, -1.3, 1.3);
   const tyP = clamp(rawY, -1.3, 1.3);
+  const wxT = ((tx + 1) / 2) * C.WORLD_W;
+  const wyT = (tyP + 1) / 2 - C.DOME_LIFT;
   if (!s.pointerPrimed) {
     s.pointerPrimed = true;
-    s.px0 = tx;
-    s.py0 = tyP;
+    s.ux = wxT;
+    s.uy = wyT;
+  } else {
+    const kv = 1 - Math.exp(-dt / C.POINTER_VEL_TC);
+    s.vx += (clamp((wxT - s.ux) / dt, -4, 4) - s.vx) * kv;
+    s.vy += (clamp((wyT - s.uy) / dt, -4, 4) - s.vy) * kv;
   }
-  const w = C.POINTER_OMEGA;
-  s.vx += (w * w * (tx - s.px0) - 2 * w * s.vx) * dt;
-  s.vy += (w * w * (tyP - s.py0) - 2 * w * s.vy) * dt;
-  s.px0 += s.vx * dt;
-  s.py0 += s.vy * dt;
+  // the dome sits exactly under the pointer: no positional smoothing, so no lag
+  s.px0 = tx;
+  s.py0 = tyP;
+  s.ux = wxT;
+  s.uy = wyT;
   const inside = 1 - smoothstep(1, 1.12, Math.max(Math.abs(tx), Math.abs(tyP)));
-  s.uGain += (inside - s.uGain) * (1 - Math.exp(-dt / 0.25));
+  const tcG = inside > s.uGain ? C.PRESENCE_ATTACK_TC : C.PRESENCE_RELEASE_TC;
+  s.uGain += (inside - s.uGain) * (1 - Math.exp(-dt / tcG));
   if (s.uGain < 1e-3 && inside === 0) s.uGain = 0;
-  s.ux = ((clamp(s.px0, -1.3, 1.3) + 1) / 2) * C.WORLD_W;
-  s.uy = (clamp(s.py0, -1.3, 1.3) + 1) / 2 - C.DOME_LIFT;
+  updateRunoff(s, dt);
 
   // --- audio: bass energy, its slow average, rumble ------------------------------------------------
   const bands = input.audioBands;

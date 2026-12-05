@@ -49,6 +49,28 @@ function umbrella(t: number): ThemeInput {
   };
 }
 
+/** A quick zig-zag (1.0-2.125 s, about 3.8 world units per second) and a sudden stop at 0.4. */
+function umbrellaFast(t: number): ThemeInput {
+  return {
+    pointerX: through(t, [
+      [1, 0],
+      [1.125, 0.6],
+      [1.375, -0.6],
+      [1.625, 0.6],
+      [1.875, -0.6],
+      [2.125, 0.4],
+    ]),
+    pointerY: 0.2,
+    pointerDown: false,
+    clicks: 0,
+    audioLevel: 0,
+    typingRate: through(t, [
+      [0, 0],
+      [0.8, 0.6],
+    ]),
+  };
+}
+
 export const RAIN_SCRIPTS: Readonly<Record<string, InputScript>> = Object.freeze({
   /** Pointer parked outside, nothing typed: what the host feeds before the mouse moves. */
   rest: () => parked(0),
@@ -76,6 +98,7 @@ export const RAIN_SCRIPTS: Readonly<Record<string, InputScript>> = Object.freeze
     typingRate: 0,
   }),
   umbrella,
+  'umbrella-fast': umbrellaFast,
   /** A kick every 2 s from 1.5 s with real bands: the clouds pulse, the first kicks can strike. */
   'audio-rumble': audioRumble,
 });

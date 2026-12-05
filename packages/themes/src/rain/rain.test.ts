@@ -7,6 +7,7 @@ import { BASE_H, BASE_W, GLOW_H, GLOW_W, LIGHTS_H, LIGHTS_W } from './assets.gen
 import { sceneAssets } from './assets';
 import * as C from './constants';
 import { RAIN_SCRIPTS, rainTheme, type RainState } from './index';
+import { wetAt } from './state';
 
 const STEP = rainTheme.step;
 const { cols, rows } = rainTheme.grid;
@@ -60,7 +61,16 @@ describe('rain theme', () => {
   it('is registered with the planned scripts and reactions', () => {
     expect(THEMES.rain?.theme.id).toBe('rain');
     expect([...rainTheme.reacts].sort()).toEqual(['audio', 'click', 'pointer', 'typing']);
-    for (const n of ['rest', 'calm', 'typing', 'storm', 'lightning', 'umbrella', 'audio-rumble']) {
+    for (const n of [
+      'rest',
+      'calm',
+      'typing',
+      'storm',
+      'lightning',
+      'umbrella',
+      'umbrella-fast',
+      'audio-rumble',
+    ]) {
       expect(RAIN_SCRIPTS[n]).toBeTypeOf('function');
     }
     expect(rainTheme.fontWeight === 600 || rainTheme.fontWeight === 700).toBe(true);
@@ -202,7 +212,7 @@ describe('rain theme', () => {
     );
   });
 
-  it('the umbrella keeps the cells under its dome drier than the same cells without it', () => {
+  it('the umbrella keeps a small zone under the pointer drier than the same cells without it', () => {
     const base =
       (pointer: boolean): InputScript =>
       (t) => ({
@@ -215,14 +225,82 @@ describe('rain theme', () => {
     const without = runScript(rainTheme, 1, base(false), 6);
     expect(withU.state.uGain).toBeGreaterThan(0.9);
     const x = Math.round(cols / 2);
-    const c0 = x - 7;
-    const c1 = x + 7;
-    // Below the dome (pointer at the surface centre) down to the horizon.
-    const r0 = Math.round(rows * 0.58);
-    const r1 = Math.round(rows * 0.74);
-    const a = regionBrightness(drawn(withU).surface, c0, c1, r0, r1);
-    const b = regionBrightness(drawn(without).surface, c0, c1, r0, r1);
-    expect(a).toBeLessThan(b * 0.6);
+    // Just below the dome (pointer at the surface centre).
+    const a = regionBrightness(drawn(withU).surface, x - 3, x + 3, 39, 44);
+    const b = regionBrightness(drawn(without).surface, x - 3, x + 3, 39, 44);
+    expect(a).toBeLessThan(b * 0.9);
+    // The dry zone is small: radius at most 6 rows, and rain falls freely just outside it.
+    expect(C.DOME_R * rows).toBeLessThanOrEqual(6);
+    const s = withU.state;
+    const y = s.uy + 0.03;
+    const cx = s.ux + s.tanA * 0.03;
+    expect(wetAt(s, cx, y)).toBeLessThan(0.1);
+    expect(wetAt(s, cx + C.DOME_R + 0.005, y)).toBeGreaterThan(0.99);
+    expect(wetAt(s, cx - C.DOME_R - 0.005, y)).toBeGreaterThan(0.99);
+  });
+
+  it('the dry zone follows a pointer jump within 2 steps', () => {
+    const at = (x: number): ThemeInput => ({
+      ...NEUTRAL_INPUT,
+      pointerX: x,
+      pointerY: 0.1,
+      typingRate: 0.6,
+    });
+    const r = createThemeRunner(rainTheme, 3);
+    advanceTo(r, 3, () => at(-0.5));
+    const s = r.state;
+    const target = ((0.5 + 1) / 2) * C.WORLD_W;
+    let steps = 0;
+    while (wetAt(s, target, s.uy + 0.03) > 0.5 && steps < 12) {
+      r.advance(r.time + STEP, at(0.5));
+      steps++;
+    }
+    expect(steps).toBeLessThanOrEqual(2);
+    expect(Math.abs(s.ux - target)).toBeLessThan(1e-6);
+  });
+
+  it('a storm sends run-off streams down both sides of the umbrella', () => {
+    const r = runScript(rainTheme, 2, () => ({ ...NEUTRAL_INPUT, typingRate: 1 }), 5);
+    const s = r.state;
+    let left = 0;
+    let right = 0;
+    for (let k = 0; k < C.MAX_RUNOFF; k++) {
+      if (s.dk[k] !== 1) continue;
+      if ((s.dx[k] as number) < s.ux) left++;
+      else right++;
+    }
+    expect(left).toBeGreaterThanOrEqual(2);
+    expect(right).toBeGreaterThanOrEqual(2);
+  });
+
+  it('the wake swings against the motion and settles after a stop', () => {
+    const moving = (dir: number): InputScript => {
+      return (t) => ({
+        ...NEUTRAL_INPUT,
+        pointerX: t < 1 ? 0 : Math.max(-0.9, Math.min(0.9, dir * (t - 1) * 1.2)),
+        pointerY: 0.1,
+        typingRate: 0.6,
+      });
+    };
+    const right = runScript(rainTheme, 1, moving(1), 1.4).state;
+    const left = runScript(rainTheme, 1, moving(-1), 1.4).state;
+    expect(right.wk).toBeLessThan(-0.01);
+    expect(left.wk).toBeGreaterThan(0.01);
+    // stop: the pointer holds at 0.4 after 1.4 s; the offset has died away 0.4 s later
+    const stop: InputScript = (t) => ({
+      ...NEUTRAL_INPUT,
+      pointerX: t < 1 ? 0 : Math.min(0.4, (t - 1) * 1.2),
+      pointerY: 0.1,
+      typingRate: 0.6,
+    });
+    expect(Math.abs(runScript(rainTheme, 1, stop, 1.8).state.wk)).toBeLessThan(0.005);
+  });
+
+  it('umbrella-fast stays finite and deterministic', () => {
+    const a = drawn(run('umbrella-fast', 1.7)).surface;
+    const b = drawn(run('umbrella-fast', 1.7)).surface;
+    expect(same(a.glyphs, b.glyphs)).toBe(true);
+    expect(Number.isFinite(run('umbrella-fast', 3).state.wk)).toBe(true);
   });
 
   it('has no single-cell flicker between consecutive frames outside events', () => {

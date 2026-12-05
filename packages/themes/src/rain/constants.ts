@@ -113,14 +113,33 @@ export const GLITCH_SPLIT = 0.55;
 export const GLITCH_TEAR = 0.3;
 
 // --- umbrella -----------------------------------------------------------------------------------------
-export const POINTER_OMEGA = 7;
-/** Dome half width, height and the soft edge of the dry cone (world units). */
-export const DOME_R = 0.16;
-export const DOME_H = 0.075;
-export const DOME_EDGE = 0.025;
+/** Smoothing of the pointer velocity read-out (seconds); the position itself is never smoothed. */
+export const POINTER_VEL_TC = 0.03;
+/** Presence time constants: it snaps in, and fades out slowly when the pointer leaves. */
+export const PRESENCE_ATTACK_TC = 0.012;
+export const PRESENCE_RELEASE_TC = 0.25;
+/** Dome half width, height and the soft edge of the dry zone (world units; a row is 0.0135). */
+export const DOME_R = 0.058;
+export const DOME_H = 0.026;
+export const DOME_EDGE = 0.012;
 /** The dome sits this far above the pointer. */
-export const DOME_LIFT = 0.035;
-export const DRIPS = 5;
+export const DOME_LIFT = 0.012;
+/** The dry zone below the dome fades out between these depths below the dome centre. */
+export const DRY_DEPTH: readonly [number, number] = [0.08, 0.17];
+/** Underdamped wake of the run-off streams: natural frequency, damping ratio, offset per velocity. */
+export const WAKE_OMEGA = 24;
+export const WAKE_ZETA = 0.35;
+export const WAKE_GAIN = 0.045;
+export const WAKE_MAX = 0.12;
+/** Run-off drops (slide on the dome, fall, sparks): pool size, rate per second (drizzle, storm). */
+export const MAX_RUNOFF = 128;
+export const RUNOFF_RATE: readonly [number, number] = [5, 75];
+export const RUNOFF_GRAVITY = 1.7;
+export const RUNOFF_LIFE: readonly [number, number] = [0.55, 1];
+export const SPARK_LIFE = 0.14;
+/** Pointer speed (world units per second) above which a move throws drops sideways, and the rate. */
+export const SHAKE_SPEED = 0.7;
+export const SHAKE_RATE = 60;
 
 // --- audio --------------------------------------------------------------------------------------------
 /** Lowest bands averaged into the rumble. */

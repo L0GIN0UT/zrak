@@ -89,7 +89,8 @@ function drawWet(s: RainState, t: RainTables): void {
   const c0 = Math.max(0, Math.floor(((s.ux - reach) / C.WORLD_W) * cols));
   const c1 = Math.min(cols - 1, Math.ceil(((s.ux + reach) / C.WORLD_W) * cols));
   const r0 = Math.max(0, Math.floor((s.uy - C.DOME_H) * rows) - 1);
-  for (let r = r0; r < rows; r++) {
+  const r1 = Math.min(rows - 1, Math.ceil((s.uy + C.DRY_DEPTH[1]) * rows));
+  for (let r = r0; r <= r1; r++) {
     const y = rowY[r] as number;
     for (let c = c0; c <= c1; c++) wet[r * cols + c] = wetAt(s, colX[c] as number, y);
   }
@@ -103,7 +104,7 @@ function drawWet(s: RainState, t: RainTables): void {
  * lights the cloud layer, rims the skyline, flares the lit windows and is mirrored in the water.
  */
 function drawScene(s: RainState, t: RainTables, st: Strike): void {
-  const { cols, rows, bB, bW, bC, bD, bF, wet, colX, rowY, waterFrom, lit } = t;
+  const { cols, rows, bB, bW, bC, bD, bF, colX, rowY, waterFrom, lit } = t;
   const { sBase, sWarm, sLights, sGlow, skyM, waterM, rim, skyShape, phase, waterRow, sHalo } = t;
   const a = sceneAssets();
   const base = a.base[baseLevel(cols)] as Layer;
@@ -142,6 +143,8 @@ function drawScene(s: RainState, t: RainTables, st: Strike): void {
     const rp = t.rowHash[r] as number;
     const y1 = r * cyk + 11.3;
     const y2 = r * dyk + time * 0.4 + 31.7;
+    const colOn = s.uGain > 0.002 && (rowY[r] as number) >= s.uy;
+    const colShift = s.tanA * ((rowY[r] as number) - s.uy);
     for (let k = 0; k < nodes1; k++) n1[k] = lattice(lat, k * S1 * cxk + time * 0.31, y1);
     for (let k = 0; k < nodes2; k++) n2[k] = lattice(lat, k * S2 * dxk - time * 0.5, y2);
     for (let c = 0; c < cols; c++) {
@@ -154,7 +157,13 @@ function drawScene(s: RainState, t: RainTables, st: Strike): void {
       const k2 = c >> 1;
       const f2 = c * 0.5 - k2;
       const v2 = (n2[k2] as number) * (1 - f2) + (n2[k2 + 1] as number) * f2;
-      const calm = 0.15 + 0.85 * (wet[i] as number);
+      // reflections straight below the umbrella ripple a little calmer, in a column as narrow as the zone
+      let calm = 1;
+      if (colOn) {
+        const dd = Math.abs((colX[c] as number) - colShift - s.ux);
+        if (dd < C.DOME_R)
+          calm = 1 - 0.5 * s.uGain * (1 - smoothstep(C.DOME_R - C.DOME_EDGE, C.DOME_R, dd));
+      }
       const amp = (0.25 + 0.75 * depth) * calm;
       const m = sampleLayer(
         base,
@@ -418,57 +427,29 @@ function drawUmbrella(s: RainState, t: RainTables, light: number): void {
       if (ring < 0.02 || ey > 0.12) continue;
       const spark = smoothstep(0.5, 0.9, lattice(s.lat, ex * 6 + 3, s.time * 5 + 70));
       bA[r * cols + c] =
-        (bA[r * cols + c] as number) + ring * (0.3 + 0.7 * spark) * g * dens * light * 0.9;
+        (bA[r * cols + c] as number) + ring * (0.3 + 0.7 * spark) * g * dens * light * 1.8;
     }
   }
-  // the edge of the dry cone: a bright run of streaks along both sides
-  const wetA = t.wet;
-  const rr0 = Math.max(0, Math.floor(cy * rows));
-  for (let r = rr0; r < rows; r++) {
-    for (let c = c0; c <= c1; c++) {
-      const w = wetA[r * cols + c] as number;
-      if (w > 0.04 && w < 0.96) {
-        const e = 1 - Math.abs(2 * w - 1);
-        const spark = smoothstep(0.35, 0.8, lattice(s.lat, c * 0.9, r * 0.35 + s.time * 6 + 90));
-        bA[r * cols + c] = (bA[r * cols + c] as number) + e * g * light * (0.25 + 0.6 * spark);
-      }
-    }
-  }
-  // runoff: drops slide down the dome and leave its rim as brighter streams
-  for (let side = 0; side < 2; side++) {
-    const sgn = side === 0 ? -1 : 1;
-    for (let k = 0; k < C.DRIPS; k++) {
-      const key = side * 16 + k;
-      const rate = (0.6 + 0.8 * rand4(key, 0, s.seed, CH.SPLASH)) * (0.6 + 0.9 * s.typing);
-      const off = rand4(key, 1, s.seed, CH.SPLASH);
-      const p = (s.time * rate * 0.7 + off) % 1;
-      let x: number;
-      let y: number;
-      let len = 1;
-      if (p < 0.4) {
-        const th = (1 - p / 0.4) * 1.2;
-        x = s.ux + sgn * R * Math.cos(th);
-        y = cy - H * Math.sin(th);
-      } else {
-        const f = (p - 0.4) / 0.6;
-        x = s.ux + sgn * R + s.sinA * f * 0.2;
-        y = cy + f * f * 0.22 + f * 0.04;
-        len = 1 + 5 * f;
-      }
-      const v = (0.4 + 0.6 * dens) * g * light;
-      const steps = Math.ceil(len * 2);
-      for (let j = 0; j < steps; j++) {
-        const yy = y - ((j * 0.5 * len) / steps / REF_ROWS) * 2;
-        splat(
-          bA,
-          cols,
-          rows,
-          (x / C.WORLD_W) * cols - 0.5,
-          yy * rows - 0.5,
-          v * 0.55 * (1 - j / (steps + 1)),
-          false,
-        );
-      }
+  // run-off: drops slide over the dome, fall off both sides as thin streams; sparks bounce off the top
+  const v0 = (1 + 0.8 * dens) * g * light;
+  for (let k = 0; k < C.MAX_RUNOFF; k++) {
+    const kind = s.dk[k] as number;
+    if (kind < 0) continue;
+    const x = ((s.dx[k] as number) / C.WORLD_W) * cols - 0.5;
+    const y = (s.dy[k] as number) * rows - 0.5;
+    if (kind === 0) {
+      splat(bA, cols, rows, x, y, v0 * 0.5, false);
+    } else if (kind === 2) {
+      const f = 1 - (s.dage[k] as number) / C.SPARK_LIFE;
+      splat(bA, cols, rows, x, y, v0 * 0.9 * f, false);
+    } else {
+      const f = 1 - 0.5 * ((s.dage[k] as number) / (s.dlife[k] as number));
+      const tx = ((s.dvx[k] as number) / C.WORLD_W) * cols * 0.05;
+      const ty = (s.dvy[k] as number) * rows * 0.05;
+      splat(bA, cols, rows, x, y, v0 * 0.85 * f, false);
+      splat(bA, cols, rows, x - tx, y - ty, v0 * 0.6 * f, false);
+      splat(bA, cols, rows, x - 2 * tx, y - 2 * ty, v0 * 0.45 * f, false);
+      splat(bA, cols, rows, x - 3 * tx, y - 3 * ty, v0 * 0.25 * f, false);
     }
   }
 }
