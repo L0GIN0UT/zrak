@@ -3,6 +3,7 @@ import { EYE_SCRIPTS, eyeTheme } from './eye';
 import { EYE_PHOTO_SCRIPTS, eyePhotoTheme } from './eye-photo';
 import { RAIN_SCRIPTS, rainTheme } from './rain';
 import { SIGNAL_SCRIPTS, signalTheme } from './signal';
+import { SWARM_SCRIPTS, swarmTheme } from './swarm';
 import type { InputScript, ThemeDefinition } from './types';
 
 /** A theme with its named scripts and a state-erased runner factory, for hosts that list themes. */
@@ -31,4 +32,5 @@ export const THEMES: Readonly<Record<string, ThemeEntry>> = Object.freeze({
   'eye-photo': entry(eyePhotoTheme, EYE_PHOTO_SCRIPTS),
   signal: entry(signalTheme, SIGNAL_SCRIPTS),
   rain: entry(rainTheme, RAIN_SCRIPTS),
+  swarm: entry(swarmTheme, SWARM_SCRIPTS),
 });

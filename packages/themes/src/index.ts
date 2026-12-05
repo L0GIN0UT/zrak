@@ -35,5 +35,7 @@ export {
 export type { SignalState } from './signal';
 export { RAIN_CHARSET, RAIN_SCRIPTS, RainConstants, rainTheme } from './rain';
 export type { RainState } from './rain';
+export { SWARM_CHARSET, SWARM_SCRIPTS, SwarmConstants, flockStats, swarmTheme } from './swarm';
+export type { FlockStats, SwarmState } from './swarm';
 export { THEMES } from './registry';
 export type { ThemeEntry } from './registry';
