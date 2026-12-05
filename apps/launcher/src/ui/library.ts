@@ -7,7 +7,7 @@ import {
   themeDescription,
   type ThemeReactionId,
 } from '../copy';
-import { searchVisible, type Move, type ThemeItem } from '../model/library';
+import { declaredReactions, searchVisible, type Move, type ThemeItem } from '../model/library';
 import { themeRunState } from '../model/run-state';
 import {
   IDLE_GATE,
@@ -49,6 +49,8 @@ const REACTIONS: readonly { id: ThemeReactionId; icon: IconName }[] = [
   { id: 'click', icon: 'click' },
   { id: 'audio', icon: 'sound' },
   { id: 'typing', icon: 'keys' },
+  { id: 'time', icon: 'clock' },
+  { id: 'load', icon: 'gauge' },
 ];
 
 const PEEK_DELAY_MS = 200;
@@ -65,6 +67,8 @@ const ROW_FOR: Readonly<Record<ThemeReactionId, ReactionRow>> = {
   click: 'clicks',
   audio: 'audio',
   typing: 'typing',
+  time: 'time',
+  load: 'load',
 };
 
 function switchButton(label: string, on: boolean): HTMLButtonElement {
@@ -534,6 +538,16 @@ export class LibraryView {
         'typing',
         this.makeRow('typing', 'keys', t('drawer.typing'), false),
         privacyNote('privacy.typing', 'privacy.typingFull'),
+      ),
+      group(
+        'time',
+        this.makeRow('time', 'clock', t('drawer.time'), false),
+        privacyNote('privacy.clock', 'privacy.clockFull'),
+      ),
+      group(
+        'load',
+        this.makeRow('load', 'gauge', t('drawer.load'), false),
+        privacyNote('privacy.clock', 'privacy.clockFull'),
       ),
     );
 
@@ -1110,7 +1124,8 @@ export class LibraryView {
 
   private renderDrawer(s: AppState): void {
     const item = selectedItem(s);
-    for (const [rid, g] of this.groups) g.hidden = !item?.reacts.includes(rid);
+    const declared = new Set(declaredReactions(item));
+    for (const [rid, g] of this.groups) g.hidden = !declared.has(rid);
     for (const [id, refs] of this.rows) {
       const st = rowState(s.settings, id);
       refs.sw.setAttribute('aria-checked', String(st.checked));

@@ -1,5 +1,5 @@
 import { THEMES } from '@asci/themes';
-import { gateFromSettings } from './model/settings-model';
+import { gateFromSettings, normalizeSettings } from './model/settings-model';
 import { installPause, onShellEvent, reportStats, settingsGet, type LaunchInfo } from './ipc';
 import { gpuName, ThemeView } from './theme-view';
 import { resolveThemeId } from './theme-select';
@@ -34,7 +34,7 @@ export async function startThemeWindow(info: LaunchInfo): Promise<void> {
     },
   });
   const apply = (s: Parameters<typeof gateFromSettings>[0]): void =>
-    view.setGate(gateFromSettings(s));
+    view.setGate(gateFromSettings(normalizeSettings(s)));
   apply(await settingsGet());
   onShellEvent((e) => {
     if (e.type === 'settings') apply(e.settings);

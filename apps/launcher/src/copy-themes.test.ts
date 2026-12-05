@@ -2,7 +2,7 @@ import { THEMES } from '@asci/themes';
 import { describe, expect, it } from 'vitest';
 import { COPIED_THEMES, reactionText, themeDescription, type ThemeReactionId } from './copy';
 
-const ALL: readonly ThemeReactionId[] = ['pointer', 'click', 'audio', 'typing'];
+const ALL: readonly ThemeReactionId[] = ['pointer', 'click', 'audio', 'typing', 'time', 'load'];
 
 describe('per-theme copy', () => {
   it('every registered theme has a description and a line for each reaction it declares', () => {

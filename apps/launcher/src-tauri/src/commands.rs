@@ -16,6 +16,7 @@ use crate::pointer::{self, PointerSample};
 use crate::runs::{self, RunKind, Runs, Snapshot};
 use crate::settings::{Settings, SettingsPatch, SettingsStore, Switches};
 use crate::stats::{PageReport, ProbeReport, StatsStore};
+use crate::sysload::SysLoad;
 #[cfg(feature = "spike")]
 use crate::test_encode::TestEncodeSpec;
 use crate::util::CmdResult;
@@ -266,6 +267,8 @@ pub struct InputSample {
     #[serde(skip_serializing_if = "Option::is_none")]
     audio_bands: Option<Vec<u8>>,
     key_presses: u64,
+    /// Smoothed overall PC load 0..1; `null` when the reaction is off or the load is unavailable.
+    load: Option<f32>,
 }
 
 /// Builds one combined sample. `touch` tells the key counter that the page is alive.
@@ -276,14 +279,18 @@ pub fn input_sample(
     keys: &KeyCounter,
     meter: &AudioMeter,
     loopback: &Loopback,
+    sysload: &SysLoad,
     switches: &Switches,
 ) -> CmdResult<InputSample> {
-    let (keys_on, audio_on) = (switches.keys(), switches.audio());
+    let (keys_on, audio_on, load_on) = (switches.keys(), switches.audio(), switches.load());
     if keys_on {
         keys.touch();
     }
     if audio_on {
         loopback.touch();
+    }
+    if load_on {
+        sysload.touch();
     }
     Ok(InputSample {
         pointer: pointer::sample_gated(window, switches.cursor(), switches.clicks())?,
@@ -296,6 +303,7 @@ pub fn input_sample(
         // The counter is cumulative: while typing is off it is frozen at its last value (nothing
         // is counted), so switching typing on again continues from there without a burst.
         key_presses: keys.presses(),
+        load: if load_on { sysload.level() } else { None },
     })
 }
 
@@ -305,9 +313,17 @@ pub async fn pointer_sample(
     keys: State<'_, KeyCounter>,
     meter: State<'_, AudioMeter>,
     loopback: State<'_, Loopback>,
+    sysload: State<'_, SysLoad>,
     switches: State<'_, Switches>,
 ) -> CmdResult<InputSample> {
-    input_sample(window.hwnd().ok(), &keys, &meter, &loopback, &switches)
+    input_sample(
+        window.hwnd().ok(),
+        &keys,
+        &meter,
+        &loopback,
+        &sysload,
+        &switches,
+    )
 }
 
 #[tauri::command]

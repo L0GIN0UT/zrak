@@ -7,6 +7,7 @@ export type {
   ThemeReaction,
   ThemeSurface,
 } from './types';
+export { daylight, isNight } from './daylight';
 export { MAX_CATCH_UP_STEPS, MAX_SCRIPT_SECONDS, createThemeRunner, runScript } from './runner';
 export type { ThemeRunner } from './runner';
 export {

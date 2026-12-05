@@ -14,12 +14,15 @@ import {
   type Snapshot,
   type RunView,
 } from './ipc';
+import { overrideDayPhase } from './input';
 import { applyPatch } from './model/settings-sync';
 
 export const MOCK_MARKER = 'ASCI_DEV_IPC_MOCK';
 
 export function installMock(): void {
   const q = new URLSearchParams(location.search);
+  const day = q.get('day');
+  if (day !== null && day !== '') overrideDayPhase(Number(day));
   const monitorCount = q.get('monitors') === '1' ? 1 : 2;
   const monitors = Array.from({ length: monitorCount }, (_, i) => ({
     index: i + 1,
@@ -34,6 +37,8 @@ export function installMock(): void {
       clicks: true,
       audio: q.get('sound') === 'on',
       typing: q.get('sound') === 'on',
+      time: true,
+      load: true,
       audioSensitivity: 50,
     },
     typingAllowed: q.get('typing') !== 'off',
@@ -130,6 +135,8 @@ export function installMock(): void {
           },
           audioPeak: 0,
           keyPresses: 0,
+          // A slow synthetic load curve (about 40 s period) so a theme can be seen reacting.
+          load: 0.5 + 0.4 * Math.sin(performance.now() / 6400),
         };
       case 'report_stats':
       case 'window_minimize':

@@ -87,3 +87,9 @@ Tokens in `tokens.css`: `--t-hover-in` 120, `--t-hover-out` 200, `--t-press` 70,
 - Thumbnails are real stills of each theme, rendered once on start-up in the background (one theme every ~150 ms) and kept in memory; a theme whose still fails has no thumbnail.
 - Clean mode: panels fade as still copies while the preview does its FLIP; on exit they fade back in above it. The exit button is always faintly visible in the corner, full on entry and on pointer move; the active "Библиотека" tab also leaves clean mode.
 - At 1100 px and narrower the open drawer replaces the list column.
+
+## Time of day and PC load
+
+- Two more global reactions, both on by default: «Время суток» (a clock read on the page, eased about once a second, never jumps, also not across midnight) and «Нагрузка ПК» (CPU, or the busier of CPU and GPU, smoothed in Rust, one number). They are in Settings under «Реакции на компьютер» and in the drawer only for themes that declare `time` / `load` in `reacts` (none yet). One short privacy line with «Подробнее»: only a clock and a load percentage, nothing about what the user does.
+- Rust side: `sysload.rs` samples once a second, only while the page asks and the switch is on (it stops 4 s after the last request); `--no-load` (always available) turns it off. The GPU part uses the `GPU Engine` performance counters and is simply absent if they are missing. No process is started and nothing per process is read.
+- Themes get `dayPhase` / `load` in `ThemeInput` only when the switch is on; `daylight(dayPhase)` in `@asci/themes` gives a night-to-day scalar. Mock: `?mock&day=0.8`; playground: `?day=` and `?load=` feed fixed values.

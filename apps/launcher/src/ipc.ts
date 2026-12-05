@@ -126,6 +126,8 @@ export interface InputSample {
   audioBands?: number[];
   /** Key presses counted since start (a number only, never which keys); 0 with `--no-keys`. */
   keyPresses: number;
+  /** Smoothed overall PC load 0..1; null / absent when the reaction is off or it is unavailable. */
+  load?: number | null;
 }
 
 /** One sample, shape-checked at runtime: a malformed answer is an error, like a failed request. */
@@ -172,6 +174,7 @@ export function hasInputFields(v: unknown): boolean {
     s.audioPeak >= 0 &&
     s.audioPeak <= 1 &&
     isBandArray(s.audioBands) &&
+    (s.load == null || (isFiniteNumber(s.load) && s.load >= 0 && s.load <= 1)) &&
     Number.isInteger(s.keyPresses) &&
     (s.keyPresses as number) >= 0 &&
     typeof s.primary === 'boolean' &&
@@ -190,6 +193,10 @@ export interface Settings {
     clicks: boolean;
     audio: boolean;
     typing: boolean;
+    /** Time of day (a clock read on the page). */
+    time: boolean;
+    /** Overall CPU / GPU load percentage. */
+    load: boolean;
     /** 0..100, 50 = unchanged. */
     audioSensitivity: number;
   };

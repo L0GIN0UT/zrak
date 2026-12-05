@@ -83,6 +83,8 @@ const ru = {
   'drawer.sensitivity': 'Чувствительность',
   'drawer.sensitivity.number': 'Чувствительность, число',
   'drawer.typing': 'Печать',
+  'drawer.time': 'Время суток',
+  'drawer.load': 'Нагрузка ПК',
   'drawer.off': 'Не читается',
   'drawer.offInSettings': 'Выключено в Настройках',
   'rx.offSr': 'выключено',
@@ -99,6 +101,9 @@ const ru = {
   'privacy.audio': 'Только громкость и частоты.',
   'privacy.audioFull':
     'Анализируются только громкость и частотный баланс всего, что играет на компьютере, в том числе звонков. Звук не записывается, не сохраняется и никуда не отправляется.',
+  'privacy.clock': 'Только часы и процент нагрузки.',
+  'privacy.clockFull':
+    'Читается только системное время и общая загрузка процессора и видеокарты в процентах. Ни процессы, ни окна, ни ваши действия не читаются, ничего не записывается и никуда не отправляется.',
   'privacy.first': 'Только громкость и скорость печати, не клавиши.',
   'privacy.firstFull':
     'Анализируются только громкость и частоты звука и скорость печати. Клавиши не читаются, ничего не записывается, не сохраняется и никуда не отправляется.',
@@ -124,6 +129,9 @@ const ru = {
   'set.privacy': 'Приватность',
   'set.typing': 'Печать',
   'set.audio': 'Звук',
+  'set.time': 'Время суток',
+  'set.load': 'Нагрузка ПК',
+  'set.reactions': 'Реакции на компьютер',
   'set.wallpapers': 'Обои',
   'set.window': 'Окно',
   'set.privacy.note': 'Выключенные реакции не читаются вообще.',
@@ -139,6 +147,8 @@ const ru = {
   'rx.click': 'Клики',
   'rx.audio': 'Звук',
   'rx.typing': 'Печать',
+  'rx.time': 'Время суток',
+  'rx.load': 'Нагрузка ПК',
   // peek
   // generic
   'a11y.themeList': 'Библиотека',
@@ -210,7 +220,7 @@ const THEME_DESCRIPTIONS: Readonly<Record<string, string>> = {
   signal: 'Спектр звука из символов: столбцы растут в такт тому, что играет на компьютере.',
   rain: 'Ливень над тёмной водой.',
   swarm: 'Стая частиц: летит за курсором и закручивается вокруг него.',
-  statue: 'Мраморный бюст медленно вращается, щелчок раскалывает его трещинами.',
+  statue: 'Мраморная голова следит за курсором, щелчок оставляет трещины.',
   skull: 'Череп поворачивается за курсором, челюсть клацает при щелчке.',
 };
 
@@ -218,13 +228,15 @@ export function themeName(id: string, registered: string): string {
   return THEME_NAMES[id] ?? registered;
 }
 
-export type ThemeReactionId = 'pointer' | 'click' | 'audio' | 'typing';
+export type ThemeReactionId = 'pointer' | 'click' | 'audio' | 'typing' | 'time' | 'load';
 
 const REACTION_KEYS: Readonly<Record<ThemeReactionId, CopyKey>> = {
   pointer: 'rx.pointer',
   click: 'rx.click',
   audio: 'rx.audio',
   typing: 'rx.typing',
+  time: 'rx.time',
+  load: 'rx.load',
 };
 
 export function reactionName(id: ThemeReactionId): string {
@@ -262,9 +274,10 @@ const REACTION_TEXT: Readonly<Record<string, Readonly<Partial<Record<ThemeReacti
       typing: 'Печать тревожит стаю',
     },
     statue: {
+      pointer: 'Голова и глаза поворачиваются за курсором',
       click: 'По мрамору бегут трещины',
-      audio: 'Свет пульсирует в такт басам',
-      typing: 'Печать ускоряет вращение',
+      audio: 'Свет глаз и контура пульсирует',
+      typing: 'Свет мерцает в такт печати',
     },
     skull: {
       pointer: 'Череп поворачивается за курсором',

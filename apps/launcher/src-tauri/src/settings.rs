@@ -32,6 +32,10 @@ pub struct Reactions {
     pub clicks: bool,
     pub audio: bool,
     pub typing: bool,
+    /// Time of day (a clock read on the page; nothing else).
+    pub time: bool,
+    /// Overall CPU / GPU load percentage (no per-process data).
+    pub load: bool,
     /// 0..=100, 50 = unchanged.
     pub audio_sensitivity: u32,
 }
@@ -45,6 +49,9 @@ impl Default for Reactions {
             // first-run card (or later in the drawer), knowing what they do.
             audio: false,
             typing: false,
+            // A clock and a load percentage reveal nothing about what the user does.
+            time: true,
+            load: true,
             audio_sensitivity: 50,
         }
     }
@@ -95,6 +102,8 @@ pub struct ReactionsPatch {
     pub clicks: Option<bool>,
     pub audio: Option<bool>,
     pub typing: Option<bool>,
+    pub time: Option<bool>,
+    pub load: Option<bool>,
     pub audio_sensitivity: Option<u32>,
 }
 
@@ -126,6 +135,8 @@ impl Settings {
             t.clicks = r.clicks.unwrap_or(t.clicks);
             t.audio = r.audio.unwrap_or(t.audio);
             t.typing = r.typing.unwrap_or(t.typing);
+            t.time = r.time.unwrap_or(t.time);
+            t.load = r.load.unwrap_or(t.load);
             t.audio_sensitivity = r.audio_sensitivity.unwrap_or(t.audio_sensitivity);
         }
         self.typing_allowed = p.typing_allowed.unwrap_or(self.typing_allowed);
@@ -165,6 +176,11 @@ impl Settings {
     /// Whether the keyboard may be looked at (to count presses) right now.
     pub fn keys_on(&self) -> bool {
         self.typing_allowed && self.reactions.typing
+    }
+
+    /// Whether the machine load may be read right now.
+    pub fn load_on(&self) -> bool {
+        self.reactions.load
     }
 
     /// Whether the output sound may be analysed right now.
@@ -256,6 +272,7 @@ pub struct Switches {
     clicks: AtomicBool,
     keys: AtomicBool,
     audio: AtomicBool,
+    load: AtomicBool,
     pause_covered: AtomicBool,
 }
 
@@ -266,6 +283,7 @@ impl Default for Switches {
             clicks: AtomicBool::new(true),
             keys: AtomicBool::new(false),
             audio: AtomicBool::new(false),
+            load: AtomicBool::new(true),
             pause_covered: AtomicBool::new(true),
         }
     }
@@ -277,6 +295,7 @@ impl Switches {
         self.clicks.store(s.clicks_on(), Ordering::Relaxed);
         self.keys.store(s.keys_on(), Ordering::Relaxed);
         self.audio.store(s.audio_on(), Ordering::Relaxed);
+        self.load.store(s.load_on(), Ordering::Relaxed);
         self.pause_covered
             .store(s.pause_fullscreen, Ordering::Relaxed);
     }
@@ -295,6 +314,10 @@ impl Switches {
 
     pub fn audio(&self) -> bool {
         self.audio.load(Ordering::Relaxed)
+    }
+
+    pub fn load(&self) -> bool {
+        self.load.load(Ordering::Relaxed)
     }
 
     pub fn pause_covered(&self) -> bool {
@@ -402,6 +425,35 @@ mod tests {
         let sw = Switches::default();
         sw.apply(&d);
         assert!(!sw.keys() && !sw.audio() && sw.cursor() && sw.clicks());
+    }
+
+    #[test]
+    fn a_file_without_the_clock_and_load_keys_gets_them_on() {
+        let s = parse(
+            r#"{"version":1,"reactions":{"audio":false,"typing":false,"cursor":true,"clicks":true,"audioSensitivity":50}}"#,
+        );
+        assert!(s.reactions.time && s.reactions.load);
+        let sw = Switches::default();
+        sw.apply(&s);
+        assert!(sw.load());
+        let mut off = s;
+        off.reactions.load = false;
+        sw.apply(&off);
+        assert!(!sw.load());
+    }
+
+    #[test]
+    fn a_patch_can_switch_the_clock_and_load_off() {
+        let mut s = Settings::default();
+        s.apply(&SettingsPatch {
+            reactions: Some(ReactionsPatch {
+                time: Some(false),
+                load: Some(false),
+                ..ReactionsPatch::default()
+            }),
+            ..SettingsPatch::default()
+        });
+        assert!(!s.reactions.time && !s.reactions.load);
     }
 
     #[test]

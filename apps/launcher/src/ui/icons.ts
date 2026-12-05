@@ -3,6 +3,8 @@ const SPRITE: Readonly<Record<string, string>> = {
   click: '<path d="M4 11a7 7 0 0 1 7-7M7 11a4 4 0 0 1 4-4"/><path d="M11 11l9 3-4 2-2 4z"/>',
   sound: '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>',
   keys: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
+  clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
+  gauge: '<path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4-5"/><path d="M7 17h.01M17 17h.01"/>',
   monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
   window: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>',
   wallpaper: '<rect x="2" y="5" width="20" height="13" rx="2"/><path d="M2 15l5-4 4 3 4-4 7 5"/>',

@@ -16,6 +16,17 @@ describe('settings patches', () => {
     });
   });
 
+  it('carries the clock and load switches in a patch', () => {
+    const next = {
+      ...DEFAULT_SETTINGS,
+      reactions: { ...DEFAULT_SETTINGS.reactions, time: false, load: false },
+    };
+    expect(diffSettings(DEFAULT_SETTINGS, next)).toEqual({
+      reactions: { time: false, load: false },
+    });
+    expect(applyPatch(DEFAULT_SETTINGS, { reactions: { load: false } }).reactions.load).toBe(false);
+  });
+
   it('applies a patch without touching the other fields', () => {
     const out = applyPatch(DEFAULT_SETTINGS, { reactions: { audio: true }, askOnClose: false });
     expect(out.reactions.audio).toBe(true);

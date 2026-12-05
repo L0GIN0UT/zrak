@@ -29,6 +29,7 @@ import { SettingsSync } from './model/settings-sync';
 import type { ThemeItem } from './model/library';
 import {
   DEFAULT_SETTINGS,
+  normalizeSettings,
   toggleReaction,
   withSensitivity,
   type ReactionRow,
@@ -232,7 +233,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       case 'settings':
         dispatch({
           type: 'settings',
-          settings: sync.receive(e.settings, store.state.settings),
+          settings: sync.receive(normalizeSettings(e.settings), store.state.settings),
         });
         break;
       case 'window':
@@ -356,6 +357,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   // ---- boot ------------------------------------------------------------------------------------
 
   const boot = await bootstrap();
+  boot.settings = normalizeSettings(boot.settings);
   sync = new SettingsSync(boot.settings);
   const items = themeItems();
   void themeTitlesSet(Object.fromEntries(items.map((i) => [i.id, i.name]))).catch(() => undefined);

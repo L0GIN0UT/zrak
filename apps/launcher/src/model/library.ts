@@ -1,11 +1,27 @@
 /** The theme list: search, filtering, selection moves. Pure. */
+import type { ThemeReactionId } from '../copy';
 
 export interface ThemeItem {
   id: string;
   /** The name shown in the UI. */
   name: string;
-  reacts: readonly ('pointer' | 'click' | 'audio' | 'typing')[];
+  reacts: readonly ThemeReactionId[];
   grid: { cols: number; rows: number };
+}
+
+/** The order reactions are listed in (the drawer, the strip). */
+export const REACTION_ORDER: readonly ThemeReactionId[] = [
+  'pointer',
+  'click',
+  'audio',
+  'typing',
+  'time',
+  'load',
+];
+
+/** The reactions a theme declares, in list order: the only drawer groups it gets. */
+export function declaredReactions(item: Pick<ThemeItem, 'reacts'> | null): ThemeReactionId[] {
+  return item ? REACTION_ORDER.filter((r) => item.reacts.includes(r)) : [];
 }
 
 /** The search field is visible at once from this many items on (or after Ctrl F). */

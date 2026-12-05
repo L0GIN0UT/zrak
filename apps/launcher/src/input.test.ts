@@ -10,6 +10,10 @@ import {
   ThemeClock,
   mapPointer,
   OPEN_GATE,
+  DayFollower,
+  dayPhaseOf,
+  overrideDayPhase,
+  readDayPhase,
   sensitivityToGain,
   type GridRect,
 } from './input';
@@ -552,7 +556,15 @@ describe('InputGate', () => {
 
   it('keeps the pointer parked, clicks at 0, silence and no typing when everything is off', () => {
     const p = new PointerInput({ pointerX: -1.4, pointerY: -1 });
-    p.setGate({ cursor: false, clicks: false, audio: false, typing: false, audioGain: 1 });
+    p.setGate({
+      cursor: false,
+      clicks: false,
+      audio: false,
+      typing: false,
+      time: false,
+      load: false,
+      audioGain: 1,
+    });
     p.apply(sample({ primary: true, keyPresses: 0 }), canvas, grid, 0);
     p.apply(sample({ primary: false, keyPresses: 50, audioPeak: 1 }), canvas, grid, 100);
     expect(p.input.pointerX).toBe(-1.4);
@@ -615,5 +627,118 @@ describe('InputGate', () => {
     expect(sensitivityToGain(100)).toBeCloseTo(4);
     expect(sensitivityToGain(Number.NaN)).toBe(1);
     expect(sensitivityToGain(500)).toBeCloseTo(4);
+  });
+});
+
+describe('time of day and PC load in the theme input', () => {
+  const sample = (over: Partial<InputSample> = {}): InputSample => ({
+    x: 100,
+    y: 100,
+    left: false,
+    right: false,
+    middle: false,
+    primary: false,
+    secondary: false,
+    inVirtualScreen: true,
+    client: { x: 0, y: 0, width: 200, height: 200 },
+    audioPeak: 0,
+    keyPresses: 0,
+    ...over,
+  });
+  const grid = { originX: 0, originY: 0, width: 200, height: 200 };
+  const canvas = { width: 200, height: 200 };
+  const parked = { pointerX: 0, pointerY: 0 };
+
+  it('the fields are absent when the matching switch is off', () => {
+    const p = new PointerInput(parked, () => 0.5);
+    p.setGate({ ...OPEN_GATE, time: false, load: false });
+    p.apply(sample({ load: 0.6 }), canvas, grid, 0);
+    p.apply(sample({ load: 0.6 }), canvas, grid, 1000);
+    expect('dayPhase' in p.input).toBe(false);
+    expect('load' in p.input).toBe(false);
+  });
+
+  it('are filled when on, and removed again when switched off', () => {
+    const p = new PointerInput(parked, () => 0.5);
+    p.setGate({ ...OPEN_GATE, time: true, load: true });
+    p.apply(sample({ load: 0.6 }), canvas, grid, 0);
+    expect(p.input.dayPhase).toBeCloseTo(0.5);
+    expect(p.input.load).toBeCloseTo(0.6);
+    p.setGate({ ...OPEN_GATE, time: false, load: true });
+    expect('dayPhase' in p.input).toBe(false);
+    expect(p.input.load).toBeCloseTo(0.6);
+    p.setGate({ ...OPEN_GATE, time: true, load: false });
+    expect('load' in p.input).toBe(false);
+    p.apply(sample({ load: 0.6 }), canvas, grid, 1000);
+    expect(p.input.dayPhase).toBeCloseTo(0.5);
+    expect('load' in p.input).toBe(false);
+  });
+
+  it('load stays absent while the shell has no value, even when the switch is on', () => {
+    const p = new PointerInput(parked, () => 0.5);
+    p.apply(sample(), canvas, grid, 0);
+    expect('load' in p.input).toBe(false);
+    p.apply(sample({ load: null }), canvas, grid, 100);
+    expect('load' in p.input).toBe(false);
+    p.apply(sample({ load: 0.3 }), canvas, grid, 200);
+    expect(p.input.load).toBeCloseTo(0.3);
+    p.applyFailure(300);
+    expect('load' in p.input).toBe(false);
+  });
+
+  it('a suspended loop forgets the load', () => {
+    const p = new PointerInput(parked, () => 0.5);
+    p.apply(sample({ load: 0.9 }), canvas, grid, 0);
+    p.suspend();
+    expect('load' in p.input).toBe(false);
+  });
+});
+
+describe('DayFollower', () => {
+  it('maps a clock time to a fraction of the day', () => {
+    expect(dayPhaseOf(new Date(2026, 0, 1, 0, 0, 0))).toBe(0);
+    expect(dayPhaseOf(new Date(2026, 0, 1, 12, 0, 0))).toBeCloseTo(0.5);
+    expect(dayPhaseOf(new Date(2026, 0, 1, 18, 0, 0))).toBeCloseTo(0.75);
+  });
+
+  it('takes the first reading as is and eases later changes', () => {
+    let v = 0.2;
+    const f = new DayFollower(() => v);
+    expect(f.update(0)).toBeCloseTo(0.2);
+    v = 0.4;
+    const a = f.update(1000);
+    expect(a).toBeGreaterThan(0.2);
+    expect(a).toBeLessThan(0.4);
+    expect(f.update(60000)).toBeCloseTo(0.4, 3);
+  });
+
+  it('reads the source about once a second', () => {
+    const src = vi.fn(() => 0.3);
+    const f = new DayFollower(src);
+    for (let t = 0; t < 3000; t += 16) f.update(t);
+    expect(src.mock.calls.length).toBeLessThanOrEqual(4);
+  });
+
+  it('goes round midnight the short way, without a jump', () => {
+    let v = 0.99;
+    const f = new DayFollower(() => v);
+    f.update(0);
+    v = 0.01;
+    let prev = 0.99;
+    for (let t = 1000; t < 20000; t += 100) {
+      const x = f.update(t);
+      const step = Math.abs(((x - prev + 1.5) % 1) - 0.5);
+      expect(step).toBeLessThan(0.05);
+      prev = x;
+    }
+    const end = f.update(60000);
+    expect(Math.abs(((end - 0.01 + 1.5) % 1) - 0.5)).toBeLessThan(0.001);
+  });
+
+  it('honours the dev override and returns to the clock', () => {
+    overrideDayPhase(0.25);
+    expect(readDayPhase(() => new Date(2026, 0, 1, 12))).toBeCloseTo(0.25);
+    overrideDayPhase(null);
+    expect(readDayPhase(() => new Date(2026, 0, 1, 12))).toBeCloseTo(0.5);
   });
 });

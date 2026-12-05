@@ -25,6 +25,8 @@ pub struct Cli {
     pub no_keys: bool,
     /// `--no-audio`: no peak meter and no loopback capture; themes see level 0 and no spectrum.
     pub no_audio: bool,
+    /// `--no-load`: never read the CPU / GPU load; themes then get no load value.
+    pub no_load: bool,
 }
 
 /// Shape check only: lowercase letters, digits and hyphens, 1..=32 characters.
@@ -56,6 +58,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             "--debug-marker" => cli.debug_marker = true,
             "--no-keys" => cli.no_keys = true,
             "--no-audio" => cli.no_audio = true,
+            "--no-load" => cli.no_load = true,
             "--theme" => {
                 let id = it.next().ok_or("--theme needs a theme id")?;
                 if !valid_theme_id(&id) {
@@ -135,6 +138,12 @@ mod tests {
         assert!(parse(args(&["--selftest"])).is_err());
         assert!(parse(args(&["--duration", "0"])).is_err());
         assert!(parse(args(&["--duration", "x"])).is_err());
+    }
+
+    #[test]
+    fn no_load_flag_is_off_by_default() {
+        assert!(!parse(args(&[])).unwrap_or_default().no_load);
+        assert!(parse(args(&["--no-load"])).unwrap_or_default().no_load);
     }
 
     #[test]

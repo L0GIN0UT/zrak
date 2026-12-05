@@ -9,6 +9,8 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
     clicks: true,
     audio: false,
     typing: false,
+    time: true,
+    load: true,
     audioSensitivity: 50,
   }),
   typingAllowed: true,
@@ -29,6 +31,8 @@ export function gateFromSettings(s: Settings): InputGate {
     clicks: s.reactions.clicks,
     audio: s.audioAllowed && s.reactions.audio,
     typing: s.typingAllowed && s.reactions.typing,
+    time: s.reactions.time,
+    load: s.reactions.load,
     audioGain: sensitivityToGain(s.reactions.audioSensitivity),
   };
 }
@@ -39,12 +43,14 @@ export const IDLE_GATE: InputGate = Object.freeze({
   clicks: false,
   audio: false,
   typing: false,
+  time: false,
+  load: false,
   audioGain: 1,
 });
 
 export { OPEN_GATE };
 
-export type ReactionRow = 'cursor' | 'clicks' | 'audio' | 'typing';
+export type ReactionRow = 'cursor' | 'clicks' | 'audio' | 'typing' | 'time' | 'load';
 
 export interface RowState {
   checked: boolean;
@@ -66,6 +72,10 @@ export function rowState(s: Settings, row: ReactionRow): RowState {
       return { checked: s.audioAllowed && s.reactions.audio, disabled: false };
     case 'typing':
       return { checked: s.typingAllowed && s.reactions.typing, disabled: false };
+    case 'time':
+      return { checked: s.reactions.time, disabled: false };
+    case 'load':
+      return { checked: s.reactions.load, disabled: false };
   }
 }
 
@@ -86,7 +96,7 @@ export function withSensitivity(s: Settings, value: number): Settings {
 /** Whether a reaction used by a theme is currently reaching it (for the strip's off-state). */
 export function reactionActive(
   s: Settings,
-  reaction: 'pointer' | 'click' | 'audio' | 'typing',
+  reaction: 'pointer' | 'click' | 'audio' | 'typing' | 'time' | 'load',
 ): boolean {
   const g = gateFromSettings(s);
   switch (reaction) {
@@ -98,5 +108,31 @@ export function reactionActive(
       return g.audio;
     case 'typing':
       return g.typing;
+    case 'time':
+      return g.time;
+    case 'load':
+      return g.load;
   }
+}
+
+/**
+ * Fills what an older settings file or shell answer lacks (the reactions added later) with the
+ * defaults, so the page never sees `undefined` for a switch. Pure; unknown keys pass through.
+ */
+export function normalizeSettings(raw: Settings): Settings {
+  const d = DEFAULT_SETTINGS.reactions;
+  const r: Partial<Settings['reactions']> = raw.reactions ?? {};
+  return {
+    ...DEFAULT_SETTINGS,
+    ...raw,
+    reactions: {
+      cursor: r.cursor ?? d.cursor,
+      clicks: r.clicks ?? d.clicks,
+      audio: r.audio ?? d.audio,
+      typing: r.typing ?? d.typing,
+      time: r.time ?? d.time,
+      load: r.load ?? d.load,
+      audioSensitivity: r.audioSensitivity ?? d.audioSensitivity,
+    },
+  };
 }

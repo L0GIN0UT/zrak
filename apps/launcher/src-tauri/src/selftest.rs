@@ -16,6 +16,7 @@ use crate::loopback::Loopback;
 use crate::runs::{self, Runs};
 use crate::settings::Switches;
 use crate::stats::{write_json_atomic, StatsStore, Stored};
+use crate::sysload::{self, SysLoad};
 use crate::test_encode::TestEncodeSpec;
 use crate::util::CmdResult;
 use crate::wallpaper;
@@ -182,8 +183,9 @@ fn input_plumbing(app: &AppHandle) -> Value {
     let keys = app.state::<KeyCounter>();
     let meter = app.state::<AudioMeter>();
     let loopback = app.state::<Loopback>();
+    let sysload = app.state::<SysLoad>();
     let switches = app.state::<Switches>();
-    let sample = match input_sample(None, &keys, &meter, &loopback, &switches) {
+    let sample = match input_sample(None, &keys, &meter, &loopback, &sysload, &switches) {
         Ok(s) => serde_json::to_value(&s).unwrap_or(Value::Null),
         Err(e) => return json!({ "ok": false, "error": e }),
     };
@@ -539,6 +541,51 @@ fn ipc_probe(app: &AppHandle) -> Value {
     json!({ "ok": false, "error": "the page never reported its IPC probe" })
 }
 
+/// Proves the machine-load plumbing: two raw samples a second apart are finite and within 0..1,
+/// the smoothed value of the background sampler appears and stays in range, the sampler runs
+/// exactly when load is enabled, and one sample is cheap. Notes whether GPU counters exist.
+/// Reads only system-wide totals; nothing per process.
+fn sys_load(app: &AppHandle) -> Value {
+    let meter = app.state::<SysLoad>();
+    if !meter.enabled() {
+        // `--no-load`: the sampler must never start.
+        meter.touch();
+        return json!({ "ok": !meter.is_running() && meter.level().is_none(), "enabled": false });
+    }
+    let mut s = sysload::Sampler::new();
+    let gpu_available = s.gpu_available();
+    sleep(ms(1000));
+    let first = s.sample();
+    sleep(ms(1000));
+    let started = Instant::now();
+    let second = s.sample();
+    let cost = started.elapsed();
+    let in_range = |v: Option<f32>| v.is_some_and(|x| x.is_finite() && (0.0..=1.0).contains(&x));
+    let cpu_ok = in_range(first.cpu) && in_range(second.cpu);
+    let gpu_ok = !gpu_available
+        || [first.gpu, second.gpu]
+            .iter()
+            .flatten()
+            .all(|v| (0.0..=1.0).contains(v));
+    // The background sampler: first value after about a second.
+    let appeared = wait_for_flag(Duration::from_millis(3500), || {
+        meter.touch();
+        meter.level().is_some()
+    });
+    let level = meter.level();
+    let level_ok = appeared && in_range(level);
+    let running = meter.is_running();
+    let ok = cpu_ok && gpu_ok && level_ok && running;
+    json!({
+        "ok": ok, "enabled": true,
+        "cpuFirst": first.cpu, "cpuSecond": second.cpu,
+        "gpuCountersAvailable": gpu_available, "gpuFirst": first.gpu, "gpuSecond": second.gpu,
+        "smoothedLevel": level, "gpuInSmoothedLevel": meter.gpu_seen(), "samplerRunning": running,
+        "sampleCostMicros": round1(cost.as_secs_f64() * 1e6),
+        "estimatedCpuPercentOfOneCoreAt1Hz": round2(cost.as_secs_f64() * 100.0),
+    })
+}
+
 fn run_all(app: &AppHandle) -> Value {
     let started = Instant::now();
     let window = window_mode(app);
@@ -548,12 +595,13 @@ fn run_all(app: &AppHandle) -> Value {
     let audio = audio_samples(app);
     let spectrum = audio_loopback(app);
     let input = input_plumbing(app);
+    let load = sys_load(app);
     let cancel = ffmpeg_cancel_test(app);
     let full = ffmpeg_full_test(app);
     let ipc = ipc_probe(app);
     let ff_ok = cancel["ok"] == json!(true) && full["ok"] == json!(true);
     let ok = [
-        &window, &pause, &theme_win, &wallpaper, &pointer, &audio, &spectrum, &input, &ipc,
+        &window, &pause, &theme_win, &wallpaper, &pointer, &audio, &spectrum, &input, &load, &ipc,
     ]
     .iter()
     .all(|v| v["ok"] == json!(true))
@@ -562,7 +610,7 @@ fn run_all(app: &AppHandle) -> Value {
         "ok": ok,
         "totalSeconds": round1(started.elapsed().as_secs_f64()),
         "windowMode": window, "renderPause": pause, "themeWindow": theme_win, "wallpaperMode": wallpaper, "pointer": pointer,
-        "audioMeter": audio, "audioSpectrum": spectrum, "inputPlumbing": input, "ffmpeg": { "ok": ff_ok, "cancel": cancel, "fullEncode": full },
+        "audioMeter": audio, "audioSpectrum": spectrum, "inputPlumbing": input, "sysLoad": load, "ffmpeg": { "ok": ff_ok, "cancel": cancel, "fullEncode": full },
         "ipcProbe": ipc,
     })
 }

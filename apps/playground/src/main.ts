@@ -24,6 +24,7 @@ import {
   bandsLevel,
   songBands,
   type MutableThemeSurface,
+  type ThemeInput,
   type ThemeEntry,
   type ThemeRunner,
 } from '@asci/themes';
@@ -314,6 +315,21 @@ async function start(
     weight = next;
   };
 
+  // ?day=<0..1> (0 = midnight, 0.5 = noon) and ?load=<0..1> feed FIXED values for themes that react
+  // to the time of day / the PC load; nothing is read from the machine.
+  const fixed01 = (key: string): number | null => {
+    const raw = params.get(key);
+    const v = raw === null || raw === '' ? Number.NaN : Number(raw);
+    return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null;
+  };
+  const fixedDay = fixed01('day');
+  const fixedLoad = fixed01('load');
+  const liveFixed: { dayPhase?: number; load?: number } = {};
+  if (fixedDay !== null) liveFixed.dayPhase = fixedDay;
+  if (fixedLoad !== null) liveFixed.load = fixedLoad;
+  /** A scripted input with the fixed day / load added (scripts know nothing about them). */
+  const withFixed = (input: ThemeInput): ThemeInput =>
+    fixedDay === null && fixedLoad === null ? input : { ...input, ...liveFixed };
   // --- interactive theme ----------------------------------------------------------------------
   const themeSeed = num('seed') ?? 1;
   const requestedScript = params.get('script');
@@ -334,7 +350,7 @@ async function start(
   if (activeEntry) {
     runner =
       deterministic && script
-        ? activeEntry.runScript(themeSeed, script, frozenTime ?? 0)
+        ? activeEntry.runScript(themeSeed, (t) => withFixed(script(t)), frozenTime ?? 0)
         : activeEntry.createRunner(themeSeed);
     sourceName = `theme ${activeEntry.theme.id}`;
   }
@@ -364,6 +380,7 @@ async function start(
     audioBands: NO_BANDS as ArrayLike<number>,
     typingRate: 0,
   };
+  Object.assign(liveInput, liveFixed);
   const updatePointer = (e: PointerEvent): void => {
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
@@ -544,10 +561,10 @@ async function start(
     }
     const step = themeEntry?.theme.step ?? 1 / 120;
     if (toTime - r.time > MAX_CATCH_UP_STEPS * step) {
-      r.advance(toTime - MAX_CATCH_UP_STEPS * step, script(r.time));
+      r.advance(toTime - MAX_CATCH_UP_STEPS * step, withFixed(script(r.time)));
     }
     for (let n = 0; n < MAX_CATCH_UP_STEPS && r.time + step <= toTime + 1e-6; n++) {
-      r.advance(r.time + step, script(r.time));
+      r.advance(r.time + step, withFixed(script(r.time)));
     }
   };
 

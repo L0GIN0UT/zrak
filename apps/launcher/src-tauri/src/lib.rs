@@ -20,6 +20,7 @@ mod settings;
 mod shellwatch;
 mod spectrum;
 mod stats;
+mod sysload;
 #[cfg(feature = "spike")]
 mod test_encode;
 mod tray;
@@ -74,6 +75,7 @@ pub fn run() {
         .manage(key_counter(&cli))
         .manage(audio::AudioMeter::new(!cli.no_audio))
         .manage(loopback::Loopback::new(!cli.no_audio))
+        .manage(sysload::SysLoad::new(!cli.no_load))
         .manage(ffmpeg)
         .manage(flags);
     #[cfg(feature = "spike")]

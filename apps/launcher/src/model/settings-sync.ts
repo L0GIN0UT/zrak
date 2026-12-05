@@ -1,7 +1,15 @@
 import type { Settings, SettingsPatch } from '../ipc';
 
 type Reactions = Settings['reactions'];
-const REACTION_KEYS = ['cursor', 'clicks', 'audio', 'typing', 'audioSensitivity'] as const;
+const REACTION_KEYS = [
+  'cursor',
+  'clicks',
+  'audio',
+  'typing',
+  'time',
+  'load',
+  'audioSensitivity',
+] as const;
 const FLAT_KEYS = [
   'typingAllowed',
   'audioAllowed',

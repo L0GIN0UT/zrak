@@ -41,7 +41,7 @@ interface Row {
   set(s: Settings, on: boolean): Settings;
 }
 
-const ROWS: Record<'window' | 'wallpapers' | 'privacy', readonly Row[]> = {
+const ROWS: Record<'window' | 'wallpapers' | 'privacy' | 'reactions', readonly Row[]> = {
   window: [
     {
       key: 'askClose',
@@ -80,6 +80,23 @@ const ROWS: Record<'window' | 'wallpapers' | 'privacy', readonly Row[]> = {
       set: (s, on) => (rowState(s, 'audio').checked === on ? s : toggleReaction(s, 'audio')),
     },
   ],
+  reactions: [
+    {
+      key: 'time',
+      icon: 'clock',
+      label: t('set.time'),
+      get: (s) => rowState(s, 'time').checked,
+      set: (s, on) => (rowState(s, 'time').checked === on ? s : toggleReaction(s, 'time')),
+    },
+    {
+      key: 'load',
+      icon: 'gauge',
+      label: t('set.load'),
+      note: ['privacy.clock', 'privacy.clockFull'],
+      get: (s) => rowState(s, 'load').checked,
+      set: (s, on) => (rowState(s, 'load').checked === on ? s : toggleReaction(s, 'load')),
+    },
+  ],
 };
 
 /** The settings screen: only switches that do something. */
@@ -95,6 +112,7 @@ export class SettingsView {
     const priv = this.section('s-priv', t('set.privacy'), ROWS.privacy);
     priv.append(el('p', { class: 'mut' }, t('set.privacy.note')));
     col.append(priv);
+    col.append(this.section('s-react', t('set.reactions'), ROWS.reactions));
     this.root.append(col);
   }
 

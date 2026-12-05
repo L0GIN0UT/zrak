@@ -2,11 +2,46 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SETTINGS,
   gateFromSettings,
+  normalizeSettings,
   reactionActive,
   rowState,
   toggleReaction,
   withSensitivity,
 } from './settings-model';
+import type { Settings } from '../ipc';
+
+describe('time of day and PC load switches', () => {
+  it('are on by default and reach the gate', () => {
+    expect(DEFAULT_SETTINGS.reactions).toMatchObject({ time: true, load: true });
+    expect(gateFromSettings(DEFAULT_SETTINGS)).toMatchObject({ time: true, load: true });
+  });
+
+  it('toggle one setting each, the same everywhere', () => {
+    const off = toggleReaction(DEFAULT_SETTINGS, 'load');
+    expect(rowState(off, 'load').checked).toBe(false);
+    expect(rowState(off, 'time').checked).toBe(true);
+    expect(gateFromSettings(off)).toMatchObject({ time: true, load: false });
+    expect(rowState(toggleReaction(off, 'load'), 'load').checked).toBe(true);
+  });
+
+  it('an older settings object without the new keys gets the defaults', () => {
+    const old = {
+      ...DEFAULT_SETTINGS,
+      reactions: { cursor: false, clicks: true, audio: true, typing: false, audioSensitivity: 70 },
+    } as unknown as Settings;
+    const s = normalizeSettings(old);
+    expect(s.reactions).toEqual({
+      cursor: false,
+      clicks: true,
+      audio: true,
+      typing: false,
+      time: true,
+      load: true,
+      audioSensitivity: 70,
+    });
+    expect(normalizeSettings(DEFAULT_SETTINGS)).toEqual(DEFAULT_SETTINGS);
+  });
+});
 
 describe('settings gate', () => {
   it('starts with sound and typing off and cursor and clicks on, at gain 1', () => {
@@ -15,6 +50,8 @@ describe('settings gate', () => {
       clicks: true,
       audio: false,
       typing: false,
+      time: true,
+      load: true,
       audioGain: 1,
     });
   });

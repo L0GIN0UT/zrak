@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   SEARCH_FROM,
+  declaredReactions,
   filterItems,
   moveSelection,
   reconcileSelection,
@@ -58,5 +59,25 @@ describe('list selection', () => {
     expect(reconcileSelection(items, 'signal')).toBe('signal');
     expect(reconcileSelection(items.slice(0, 2), 'signal')).toBe('eye');
     expect(reconcileSelection([], 'signal')).toBeNull();
+  });
+});
+
+describe('drawer groups follow the theme', () => {
+  const fake = (reacts: ThemeItem['reacts']): ThemeItem => ({ ...item('fake', 'Фейк'), reacts });
+
+  it('lists only what the theme declares, in list order', () => {
+    expect(declaredReactions(fake(['load', 'pointer', 'time']))).toEqual([
+      'pointer',
+      'time',
+      'load',
+    ]);
+    expect(declaredReactions(fake([]))).toEqual([]);
+    expect(declaredReactions(null)).toEqual([]);
+  });
+
+  it('a theme without time and load never gets those rows', () => {
+    const shown = declaredReactions(fake(['pointer', 'click', 'audio', 'typing']));
+    expect(shown).not.toContain('time');
+    expect(shown).not.toContain('load');
   });
 });

@@ -1,7 +1,7 @@
 import type { MutableEffects } from '@asci/engine';
 
 /** What a theme listens to; shown on its card before it is launched. */
-export type ThemeReaction = 'pointer' | 'click' | 'audio' | 'typing';
+export type ThemeReaction = 'pointer' | 'click' | 'audio' | 'typing' | 'time' | 'load';
 
 /** Number of spectrum bands in `ThemeInput.audioBands`. */
 export const AUDIO_BANDS = 32;
@@ -30,6 +30,17 @@ export interface ThemeInput {
   readonly audioBands?: ArrayLike<number>;
   /** 0..1, 0 when unavailable. Only a derived rate, never what was typed. */
   readonly typingRate: number;
+  /**
+   * Local time of day as a fraction of the day: 0 = midnight, 0.25 = 06:00, 0.5 = noon, 0.75 = 18:00.
+   * Eased by the host so it never jumps. Themes are pure and have no clock: the host supplies this
+   * value, and it is absent when the "time of day" reaction is off (see `daylight`).
+   */
+  readonly dayPhase?: number;
+  /**
+   * Overall load of the PC, 0..1, smoothed by the host (CPU, or the busier of CPU and GPU).
+   * Absent when the "PC load" reaction is off or the load cannot be read. Never per-process data.
+   */
+  readonly load?: number;
 }
 
 /** The engine cell buffers plus the characters, so a theme can pick glyphs by character. */

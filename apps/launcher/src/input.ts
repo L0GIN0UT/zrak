@@ -133,6 +133,9 @@ export class LevelFollower {
   }
 }
 
+/** The shell already smooths the load (about 1.5 s up, 4 s down); this only removes the 1 Hz steps. */
+export const LOAD_EASE_MS = 700;
+
 /** Attack / release of each spectrum band: quick to rise, about 180 ms to fall. */
 export const BAND_ATTACK_MS = 15;
 export const BAND_RELEASE_MS = 180;
@@ -236,6 +239,66 @@ export class TypingMeter {
   }
 }
 
+/** Local time of day as a fraction of the day: 0 = midnight, 0.5 = noon. Pure. */
+export function dayPhaseOf(date: Date): number {
+  const seconds = date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds();
+  return (seconds + date.getMilliseconds() / 1000) / 86400;
+}
+
+let dayOverride: number | null = null;
+
+/** Dev / test hook (`?day=<0..1>` in the mock): pins the time of day; `null` returns to the clock. */
+export function overrideDayPhase(phase: number | null): void {
+  dayOverride = phase === null || !Number.isFinite(phase) ? null : ((phase % 1) + 1) % 1;
+}
+
+/** Reads the local clock (the only place themes' time of day comes from); honours the override. */
+export function readDayPhase(now: () => Date = () => new Date()): number {
+  return dayOverride ?? dayPhaseOf(now());
+}
+
+/** The clock is read this often; in between the value is eased, not re-read. */
+export const DAY_READ_MS = 1000;
+/** Time constant of the easing, so a change of the clock (or an override) never jumps. */
+export const DAY_EASE_MS = 1500;
+
+/**
+ * Follows the time of day: reads the source about once a second and eases towards it along the
+ * shortest way round the clock (23:59 to 00:00 is a small step, not a jump). The first reading is
+ * taken as is.
+ */
+export class DayFollower {
+  private value: number | null = null;
+  private target = 0;
+  private lastRead = Number.NEGATIVE_INFINITY;
+  private last = 0;
+
+  constructor(private readonly source: () => number = () => readDayPhase()) {}
+
+  update(nowMs: number): number {
+    if (nowMs - this.lastRead >= DAY_READ_MS) {
+      this.target = this.source();
+      this.lastRead = nowMs;
+    }
+    if (this.value === null) {
+      this.value = this.target;
+    } else {
+      let diff = this.target - this.value;
+      diff -= Math.round(diff); // shortest way round, in -0.5..0.5
+      const dt = Math.max(0, nowMs - this.last);
+      const k = 1 - Math.exp(-dt / DAY_EASE_MS);
+      this.value = (((this.value + diff * k) % 1) + 1) % 1;
+    }
+    this.last = nowMs;
+    return this.value;
+  }
+
+  reset(): void {
+    this.value = null;
+    this.lastRead = Number.NEGATIVE_INFINITY;
+  }
+}
+
 /** The values a theme receives, mutable so the host reuses one object. */
 export interface LiveInput {
   pointerX: number;
@@ -246,6 +309,10 @@ export interface LiveInput {
   /** Smoothed spectrum, one reused array; absent while unavailable (themes use `audioLevel`). */
   audioBands?: Float32Array;
   typingRate: number;
+  /** Time of day 0..1; present only while the "time of day" reaction is on. */
+  dayPhase?: number;
+  /** Smoothed PC load 0..1; present only while the "PC load" reaction is on and readable. */
+  load?: number;
 }
 
 /**
@@ -257,6 +324,10 @@ export interface InputGate {
   clicks: boolean;
   audio: boolean;
   typing: boolean;
+  /** Time of day (a clock read, nothing else). */
+  time: boolean;
+  /** Overall PC load (a percentage, nothing per process). */
+  load: boolean;
   /** Linear gain on the audio level and the bands; 1 = unchanged. */
   audioGain: number;
 }
@@ -266,6 +337,8 @@ export const OPEN_GATE: InputGate = Object.freeze({
   clicks: true,
   audio: true,
   typing: true,
+  time: true,
+  load: true,
   audioGain: 1,
 });
 
@@ -285,13 +358,19 @@ export class PointerInput {
   private readonly audio = new LevelFollower(AUDIO_ATTACK_MS, AUDIO_RELEASE_MS);
   private readonly bands = new BandFollower();
   private readonly typing = new TypingMeter();
+  private readonly day: DayFollower;
+  private readonly loadFollower = new LevelFollower(LOAD_EASE_MS, LOAD_EASE_MS);
   /** Bumped by every `suspend`; a ticket from before it marks a request that is now stale. */
   private epoch = 0;
   private gate: InputGate = OPEN_GATE;
   private readonly parked: { pointerX: number; pointerY: number };
   private readonly scaled = new Float32Array(AUDIO_BANDS);
 
-  constructor(parked: { pointerX: number; pointerY: number }) {
+  constructor(
+    parked: { pointerX: number; pointerY: number },
+    dayPhase: () => number = () => readDayPhase(),
+  ) {
+    this.day = new DayFollower(dayPhase);
     this.parked = { ...parked };
     this.input = {
       pointerX: parked.pointerX,
@@ -317,6 +396,11 @@ export class PointerInput {
       delete this.input.audioBands;
     }
     if (!gate.typing) this.input.typingRate = 0;
+    if (!gate.time) delete this.input.dayPhase;
+    if (!gate.load) {
+      delete this.input.load;
+      this.loadFollower.reset();
+    }
     // Presses counted before typing was switched on belong to the past: start from a clean slate.
     if (gate.typing && !was.typing) this.typing.reset();
   }
@@ -357,6 +441,23 @@ export class PointerInput {
     this.setBands(gate.audio ? this.scale(bands, gate.audioGain) : undefined);
     const typing = this.typing.update(sample.keyPresses, nowMs);
     this.input.typingRate = gate.typing ? typing : 0;
+    this.applyDay(gate, nowMs);
+    this.applyLoad(gate, sample.load, nowMs);
+  }
+
+  private applyDay(gate: InputGate, nowMs: number): void {
+    if (gate.time) this.input.dayPhase = this.day.update(nowMs);
+    else delete this.input.dayPhase;
+  }
+
+  private applyLoad(gate: InputGate, raw: number | null | undefined, nowMs: number): void {
+    if (gate.load && raw != null && Number.isFinite(raw)) {
+      this.input.load = this.loadFollower.update(raw, nowMs);
+    } else {
+      // Off, or the shell has no value (yet): absent, never a made-up number.
+      delete this.input.load;
+      this.loadFollower.reset();
+    }
   }
 
   private scale(bands: Float32Array | undefined, gain: number): Float32Array | undefined {
@@ -380,6 +481,9 @@ export class PointerInput {
     this.setBands(gate.audio ? this.scale(bands, gate.audioGain) : undefined);
     const typing = this.typing.decay(nowMs);
     this.input.typingRate = gate.typing ? typing : 0;
+    // The clock needs no shell; the load is not known now, so it is dropped until a sample works.
+    this.applyDay(gate, nowMs);
+    this.applyLoad(gate, null, nowMs);
   }
 
   private setBands(bands: Float32Array | undefined): void {
@@ -396,6 +500,9 @@ export class PointerInput {
     this.typing.reset();
     this.input.audioLevel = 0;
     this.input.typingRate = 0;
+    this.day.reset();
+    this.loadFollower.reset();
+    delete this.input.load;
   }
 }
 
