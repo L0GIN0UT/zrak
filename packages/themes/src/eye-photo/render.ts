@@ -18,6 +18,7 @@ import { G_DASH, G_EQ, type EyeTables } from '../eye/tables';
 import { ambientActive, drawAmbient } from './ambient';
 import { photoAssets, type PhotoAssets } from './assets';
 import * as P from './constants';
+import { FLASH_Q } from './react';
 import type { PhotoCache, PhotoState } from './state';
 
 /** Centre of the limbal ring (rows from the iris centre). */
@@ -134,6 +135,9 @@ function prepareFrame(s: PhotoState, surface: ThemeSurface, t: EyeTables, c: Pho
   const upShift = F.pcy < 0 ? K.LID_UP_FOLLOW * F.pcy : 0;
   const loShift = F.pcy > 0 ? K.LID_DOWN_FOLLOW * F.pcy : 0;
   const lidK = s.lidOpen;
+  // Typing: the upper lid sits a little lower (a share of the opening; nothing while a blink runs).
+  const squint = s.react.squint * lidK;
+  if (s.react.flash > 0) F.sat += FLASH_Q * s.react.flash;
   for (let col = 0; col < cols; col++) {
     const f = c.profile[col] as number;
     const ur = t.upRest[col] as number;
@@ -141,7 +145,7 @@ function prepareFrame(s: PhotoState, surface: ThemeSurface, t: EyeTables, c: Pho
     const gap = lr - ur;
     const lead = 1 + P.LID_TILT * (1 - (2 * (col + 0.5)) / cols) * (1 - lidK);
     const close = Math.min(1, (1 - lidK) * lead);
-    t.upNow[col] = ur + close * 0.8 * gap + s.lidDrop * f + upShift * f;
+    t.upNow[col] = ur + close * 0.8 * gap + s.lidDrop * f + upShift * f + squint * gap;
     t.loNow[col] = lr - close * 0.2 * gap + loShift * f;
   }
 }

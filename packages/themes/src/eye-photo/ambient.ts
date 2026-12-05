@@ -60,6 +60,7 @@ const DROP_OVERHANG = 3;
  */
 const ZONE_LOWER = 0.45;
 const ZONE_FLANK = 0.85;
+const LOWER_BIAS_SCALE = 0.6;
 const LOWER_FIRST_FROM_END = 22;
 const LOWER_LAST_FROM_END = 3;
 const FLANK: readonly [number, number] = [28, 50];
@@ -132,10 +133,22 @@ export interface AmbientState {
   elapsed: number;
   frames: number;
   seed: number;
+  /** Sustained loudness 0..1 (set by the reactions): the countdown runs up to 1 / 0.6 times faster. */
+  loud: number;
+  /** Set by the reactions while typing is fast: dropouts started now prefer the lower skin band. */
+  lowerBias: boolean;
+  /** `lowerBias` as it was when the running event started. */
+  eventLower: boolean;
 }
+
+/** Loud sound counts time 1 / 0.6 times as fast at `loud` 1 (gaps x 0.6). */
+const LOUD_RATE = 1 / 0.6 - 1;
 
 export function createAmbient(seed: number): AmbientState {
   return {
+    loud: 0,
+    lowerBias: false,
+    eventLower: false,
     on: true,
     time: 0,
     timer: gapFor(seed, 0),
@@ -163,18 +176,22 @@ function endEvent(s: EyeState, a: AmbientState): void {
   a.timer = gapFor(s.seed, a.count);
 }
 
-function startEvent(s: EyeState, a: AmbientState): void {
+function startEvent(s: EyeState, a: AmbientState, force?: AmbientKind): void {
   const n = ++a.count;
   const sd = s.seed;
   const u = rand4(sd, n, 0, AC.KIND);
-  a.kind = u < SHARE_SLIP ? AMBIENT_SLIP : u < SHARE_DROPOUT ? AMBIENT_DROPOUT : AMBIENT_CHROMA;
+  a.kind =
+    force ?? (u < SHARE_SLIP ? AMBIENT_SLIP : u < SHARE_DROPOUT ? AMBIENT_DROPOUT : AMBIENT_CHROMA);
+  a.eventLower = a.lowerBias;
   const f = rand4(sd, n, 0, AC.FRAMES);
   a.frames =
-    a.kind === AMBIENT_SLIP
-      ? 3 + Math.floor(f * 3)
-      : a.kind === AMBIENT_DROPOUT
-        ? 4 + Math.floor(f * 4)
-        : 3 + Math.floor(f * 2);
+    force !== undefined
+      ? 2 + Math.floor(f * 2) // an accent is shorter than a scheduled event
+      : a.kind === AMBIENT_SLIP
+        ? 3 + Math.floor(f * 3)
+        : a.kind === AMBIENT_DROPOUT
+          ? 4 + Math.floor(f * 4)
+          : 3 + Math.floor(f * 2);
   a.seed = (rand4(sd, n, 0, AC.SEED) * 0x7fffffff) | 0;
   a.elapsed = 0;
   a.active = true;
@@ -195,10 +212,26 @@ export function updateAmbient(s: EyeState, a: AmbientState, dt: number): void {
     return;
   }
   // The eye gets nervous when the pointer is on the pupil: the countdown runs faster.
-  a.timer -= dt * (1 + THREAT_RATE * s.threat);
+  a.timer -= dt * (1 + THREAT_RATE * s.threat + LOUD_RATE * a.loud);
   if (a.timer > 0 || a.time < a.quietUntil - EPS) return;
-  if (s.threat < K.BLINK_MAX_THREAT && s.sinceBlink + BLINK_LEAD >= s.nextBlink) return;
+  if (blinkSoon(s)) return;
   startEvent(s, a);
+}
+
+/** A blink is about to start (it never starts while the pointer is on the eye). */
+const blinkSoon = (s: EyeState): boolean =>
+  s.threat < K.BLINK_MAX_THREAT && s.sinceBlink + BLINK_LEAD >= s.nextBlink;
+
+/**
+ * Starts a short slip right now (the accent of a sound onset) when an ambient event is allowed:
+ * none running, calm phase, no click pending, past the quiet gap and not just before a blink.
+ * Call after `updateAmbient` of the same step. The next scheduled event is counted from its end.
+ */
+export function fireAmbient(s: EyeState, a: AmbientState): boolean {
+  if (a.active || s.phase !== 'calm' || s.pendingClick) return false;
+  if (a.time < a.quietUntil - EPS || blinkSoon(s)) return false;
+  startEvent(s, a, AMBIENT_SLIP);
+  return true;
 }
 
 // --- drawing -----------------------------------------------------------------------------------
@@ -336,6 +369,7 @@ function drawDropout(
   colors: Uint8Array,
   fi: number,
   seed: number,
+  lower: boolean,
 ): void {
   const { cols, rows } = t;
   const sx = cols / K.GRID.cols;
@@ -343,7 +377,8 @@ function drawDropout(
   // The rectangle belongs to the event (it does not move between frames); its content changes.
   const w = Math.min(cols, scaled(DROP_WIDTH[0], DROP_WIDTH[1], rand4(0, 0, seed, AC.W), sx));
   const h = Math.min(rows, scaled(DROP_HEIGHT[0], DROP_HEIGHT[1], rand4(0, 0, seed, AC.H), sy));
-  const zone = rand4(0, 0, seed, AC.ZONE);
+  // Fast typing: the draw is squeezed into the lower and flank zones, the lower one gets 75 %.
+  const zone = rand4(0, 0, seed, AC.ZONE) * (lower ? LOWER_BIAS_SCALE : 1);
   const dx = Math.floor(rand4(0, 0, seed, AC.X) * DROP_INSET * sx);
   const dy = rand4(0, 0, seed, AC.Y);
   const left = rand4(0, 2, seed, AC.ZONE) < 0.5;
@@ -398,7 +433,7 @@ export function drawAmbient(
       break;
     case AMBIENT_DROPOUT:
       fx.split = DROP_SPLIT;
-      drawDropout(t, glyphs, colors, fi, a.seed);
+      drawDropout(t, glyphs, colors, fi, a.seed, a.eventLower);
       break;
     default:
       fx.split = CHROMA_SPLIT;

@@ -3,6 +3,9 @@ import type { MutableEffects } from '@asci/engine';
 /** What a theme listens to; shown on its card before it is launched. */
 export type ThemeReaction = 'pointer' | 'click' | 'audio' | 'typing';
 
+/** Number of spectrum bands in `ThemeInput.audioBands`. */
+export const AUDIO_BANDS = 32;
+
 /**
  * Smoothed input VALUES, never raw events. A theme sees nothing else of the user's machine.
  */
@@ -19,6 +22,12 @@ export interface ThemeInput {
   readonly clicks: number;
   /** 0..1, 0 when unavailable. */
   readonly audioLevel: number;
+  /**
+   * Spectrum of the system sound: `AUDIO_BANDS` log-spaced bands from low to high, each 0..1.
+   * Absent or empty when unavailable; a theme must then fall back to `audioLevel`.
+   * The host reuses one array: read it during `update`, never keep a reference.
+   */
+  readonly audioBands?: ArrayLike<number>;
   /** 0..1, 0 when unavailable. Only a derived rate, never what was typed. */
   readonly typingRate: number;
 }

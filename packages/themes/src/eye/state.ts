@@ -31,6 +31,13 @@ export interface EyeState {
   threat: number;
   /** Pupil scale, 1 = `PUPIL_R` rows radius. */
   pupil: number;
+  /**
+   * Hooks for themes that react to more than the pointer; both are neutral by default (the crimson
+   * eye never moves them). `gazePull` 0..1 = how far the gaze target is drawn toward a point below
+   * the centre; `pupilGain` multiplies the pupil the threat asks for.
+   */
+  gazePull: number;
+  pupilGain: number;
   /** True while the pupil re-dilates linearly after a hard click. */
   redilating: boolean;
   /** Lid opening, 1 = rest aperture, 0 = closed. */
@@ -145,6 +152,8 @@ export function createEye(seed: number): EyeState {
     pitchVel: 0,
     threat: 0,
     pupil: K.PUPIL_FAR,
+    gazePull: 0,
+    pupilGain: 1,
     redilating: false,
     lidOpen: 1,
     lidDrop: 0,
@@ -172,6 +181,10 @@ function gazeTarget(input: ThemeInput, s: EyeState, out: { yaw: number; pitch: n
   out.yaw = clamp(finiteOr(input.pointerX, 0), -1, 1) * K.YAW_MAX;
   const py = clamp(finiteOr(input.pointerY, 0), -1, 1);
   out.pitch = py * (py < 0 ? K.PITCH_UP : K.PITCH_DOWN);
+  if (s.gazePull > 0) {
+    out.yaw = lerp(out.yaw, 0, s.gazePull);
+    out.pitch = lerp(out.pitch, K.PITCH_DOWN * K.GAZE_PULL_DOWN, s.gazePull);
+  }
   out.yaw += s.sacYaw;
   out.pitch += s.sacPitch;
 }
@@ -336,6 +349,7 @@ function stepEvents(s: EyeState, input: ThemeInput): void {
 /** Pupil: contracts with threat; a hard click drops it and it re-dilates linearly. */
 function stepPupil(s: EyeState, dt: number, hard: boolean, fi: number): void {
   let goalPupil = lerp(K.PUPIL_FAR, K.PUPIL_NEAR, s.threat);
+  if (s.pupilGain !== 1) goalPupil *= s.pupilGain;
   if (s.phase === 'burst') {
     goalPupil -= K.PUPIL_BURST_DIP * Math.sin((Math.PI * s.phaseTime) / K.BURST_TOTAL);
   }

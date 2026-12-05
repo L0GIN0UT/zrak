@@ -18,15 +18,21 @@ import {
   type Renderer,
 } from '@asci/engine';
 import {
+  AUDIO_BANDS,
   MAX_CATCH_UP_STEPS,
   THEMES,
+  bandsLevel,
+  songBands,
   type MutableThemeSurface,
   type ThemeEntry,
   type ThemeRunner,
 } from '@asci/themes';
+import { createAudioFile } from './sound-bands';
 import { fillTestPattern } from './pattern';
 import { FrameStats } from './stats';
 
+/** `audioBands` when there is no spectrum (an empty array means unavailable). */
+const NO_BANDS = new Float32Array(0);
 const COLS = 168;
 const ROWS = 74;
 /** Grid densities at the reference 168:74 ratio, stepped with the [ and ] keys. */
@@ -355,6 +361,7 @@ async function start(
     pointerDown: false,
     clicks: 0,
     audioLevel: 0,
+    audioBands: NO_BANDS as ArrayLike<number>,
     typingRate: 0,
   };
   const updatePointer = (e: PointerEvent): void => {
@@ -381,6 +388,51 @@ async function start(
       liveInput.pointerDown = false;
     });
   }
+  // Typing rate for a human trying a theme without the launcher: only the TIMES of keydown events
+  // on this page are kept (never which key), in a small ring, and reduced to 0..1 (10 keys/s = 1)
+  // over a 1.5 s window. Nothing is stored or sent.
+  const TYPING_WINDOW_MS = 1500;
+  const TYPING_FULL_KEYS_PER_S = 10;
+  const keyTimes = new Float64Array(64).fill(-Infinity);
+  let keyHead = 0;
+  if (runner) {
+    window.addEventListener('keydown', (e) => {
+      if (!runner || e.repeat) return;
+      keyTimes[keyHead] = performance.now();
+      keyHead = (keyHead + 1) % keyTimes.length;
+    });
+  }
+  const typingRate = (nowMs: number): number => {
+    let n = 0;
+    for (const t of keyTimes) if (nowMs - t <= TYPING_WINDOW_MS) n++;
+    return Math.min(1, n / (TYPING_WINDOW_MS / 1000) / TYPING_FULL_KEYS_PER_S);
+  };
+  // ?audio=<0..1> holds a constant sound level, ?audio=beat is a synthetic 120 BPM pulse over a quiet
+  // bed (the microphone is never opened).
+  const audioParam = params.get('audio');
+  // ?audio=beat now feeds the 32 bands of a synthetic song (kick, snare, hats, bass, melody) and the
+  // level derived from them; ?audio=file adds a button that plays a local audio file through
+  // WebAudio and reduces its spectrum to the same 32 bands.
+  const audioConst =
+    audioParam !== null && audioParam !== 'beat' && audioParam !== 'file' ? Number(audioParam) : 0;
+  const songScratch = new Float32Array(AUDIO_BANDS);
+  const audioFile =
+    audioParam === 'file' && runner ? createAudioFile(document.body, AUDIO_BANDS) : null;
+  /** Fills the audio fields of the live input for theme time `time`. */
+  const feedAudio = (time: number): void => {
+    if (audioParam === 'beat') {
+      songBands(time, songScratch);
+      liveInput.audioBands = songScratch;
+      liveInput.audioLevel = bandsLevel(songScratch);
+    } else if (audioFile) {
+      audioFile.update();
+      liveInput.audioBands = audioFile.active() ? audioFile.bands : NO_BANDS;
+      liveInput.audioLevel = audioFile.active() ? bandsLevel(audioFile.bands) : 0;
+    } else {
+      liveInput.audioBands = NO_BANDS;
+      liveInput.audioLevel = Number.isFinite(audioConst) ? Math.min(1, Math.max(0, audioConst)) : 0;
+    }
+  };
   leaveTheme = (): boolean => {
     if (!runner) return false;
     // Back to the image-mode renderer: charset, grid, cell aspect, background and weight. The new
@@ -485,6 +537,8 @@ async function start(
    */
   const advanceTheme = (r: ThemeRunner<unknown>, toTime: number): void => {
     if (!script) {
+      liveInput.typingRate = typingRate(performance.now());
+      feedAudio(toTime);
       r.advance(toTime, liveInput);
       return;
     }

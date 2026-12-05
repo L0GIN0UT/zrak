@@ -1,4 +1,4 @@
-export { NEUTRAL_INPUT } from './types';
+export { AUDIO_BANDS, NEUTRAL_INPUT } from './types';
 export type {
   InputScript,
   MutableThemeSurface,
@@ -23,5 +23,17 @@ export {
 export type { EyePhase, EyeReadout, EyeState } from './eye';
 export { EYE_PHOTO_SCRIPTS, eyePhotoTheme } from './eye-photo';
 export type { PhotoState } from './eye-photo';
+export {
+  SIGNAL_CHARSET,
+  SIGNAL_SCRIPTS,
+  SONG_LENGTH,
+  SignalConstants,
+  bandsLevel,
+  signalTheme,
+  songBands,
+} from './signal';
+export type { SignalState } from './signal';
+export { RAIN_CHARSET, RAIN_SCRIPTS, RainConstants, rainTheme } from './rain';
+export type { RainState } from './rain';
 export { THEMES } from './registry';
 export type { ThemeEntry } from './registry';

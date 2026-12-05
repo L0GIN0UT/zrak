@@ -158,6 +158,8 @@ export const PITCH_UP = 0.56;
 export const PITCH_DOWN = 0.32;
 /** Critically damped follow: `omega` 22 1/s settles to 1 % in 0.30 s, lag of about 0.17 s. */
 export const GAZE_OMEGA = 22;
+/** Where a gaze pulled "down" (see `EyeState.gazePull`) ends up: this share of `PITCH_DOWN`. */
+export const GAZE_PULL_DOWN = 0.85;
 
 // --- threat ---------------------------------------------------------------------------------
 /** Threat is 1 within this many rows of the pupil centre and 0 from `THREAT_REACH` rows away. */

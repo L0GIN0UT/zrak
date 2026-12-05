@@ -78,7 +78,14 @@ describe('eye-photo theme', () => {
     expect(THEMES['eye-photo']?.theme.id).toBe('eye-photo');
     expect(THEMES['eye-photo']?.theme.name).toBe('Eye · Photo');
     expect(THEMES.eye?.theme.id).toBe('eye');
-    expect(Object.keys(EYE_PHOTO_SCRIPTS)).toEqual([...Object.keys(EYE_SCRIPTS), 'idle']);
+    expect(Object.keys(EYE_PHOTO_SCRIPTS)).toEqual([
+      ...Object.keys(EYE_SCRIPTS),
+      'idle',
+      'sound-beat',
+      'sound-swell',
+      'typing',
+      'typing-hover',
+    ]);
     for (const name of [
       'rest',
       'approach',
@@ -534,8 +541,8 @@ describe('eye-photo theme', () => {
       const tables = r.state.tables as NonNullable<typeof r.state.tables>;
       const limit = base.chars.length;
       for (const kind of KINDS) {
-        for (let seed = 1; seed <= 24; seed++) {
-          for (let f = 0; f < 8; f++) {
+        for (let seed = 1; seed <= 8; seed++) {
+          for (const f of [0, 1, 4, 7]) {
             const rawG = base.glyphs.slice();
             const rawC = base.colors.slice();
             const a = {

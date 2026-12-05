@@ -1,0 +1,181 @@
+import * as E from '../eye/constants';
+import { WATER_Y } from './assets.generated';
+
+/**
+ * Tuning constants of the `rain` theme: a night storm over a skyline across water (a photograph turned
+ * into layers, see ASSETS.md), driven mainly by the typing rate. World units:
+ * 1 = the height of the grid, x runs 0..`WORLD_W` (the width of the 168 x 74 reference grid at its
+ * cell aspect); every grid size maps the world onto its cells by fractions, so other densities draw
+ * the same picture. Times in seconds.
+ */
+
+export const GRID = E.GRID;
+export const CELL_ASPECT = E.CELL_ASPECT;
+export const FONT_WEIGHT = E.FONT_WEIGHT;
+/** Near-black maroon, the same background as the other themes. */
+export const BACKGROUND_RGB = E.BACKGROUND_RGB;
+/** Fixed simulation step: 120 Hz, a whole number of steps per 30 fps frame. */
+export const STEP = 1 / 120;
+/** Video frame of the lightning pattern. */
+export const FRAME = 1 / 30;
+export const WORLD_W = (GRID.cols * CELL_ASPECT) / GRID.rows;
+
+// --- tone mapping -------------------------------------------------------------------------------------
+/** Glyphs of the general ramp (sky, ground, glows) and of the rain ramp (cells where rain dominates). */
+export const RAMP_CHARS: readonly string[] = [...'.,:;+*%#$@'];
+export const RAIN_RAMP_CHARS: readonly string[] = [...".':|"];
+/** Past this slant (tan of the wind angle) the `|` of the rain ramp becomes `\` or `/`. */
+export const SLANT_GLYPH_FROM = 0.15;
+export const LUT_N = 1024;
+export const EMPTY_L = 0.04;
+/** Static dither of the glyph lookup, in ramp steps. */
+export const DITHER_STEPS = 0.6;
+/** Rain brightness is lifted by this power before it is shaded (faint streaks stay legible). */
+export const RAIN_GAMMA = 0.7;
+/** Rain dominates a cell when its energy exceeds this multiple of everything else. */
+export const RAIN_DOMINANCE = 1.4;
+
+// --- layout (shares of the grid height) ----------------------------------------------------------------
+/** The water line (share of the grid height), from the photograph. */
+export const HORIZON = WATER_Y;
+
+// --- typing -------------------------------------------------------------------------------------------
+/** Time constants of the eased typing rate: reaches ~90 % in 0.4 s up, ~90 % of the drop in 2.5 s. */
+export const TYPING_RISE_TC = 0.4 / 2.3;
+export const TYPING_FALL_TC = 2.5 / 2.3;
+/** Below this the storm counts as a drizzle, above it as a downpour (gusts, mist, splashes). */
+export const STORM_FROM = 0.5;
+export const STORM_TO = 0.85;
+
+// --- rain streaks -------------------------------------------------------------------------------------
+export const NEAR_N = 56;
+export const MID_N = 340;
+/** Share of each layer visible at rest and at full typing. */
+export const NEAR_REST = 0.12;
+export const MID_REST = 0.4;
+/** Fall speed (world units / s) at rest and at full typing; per streak x 0.85..1.15. */
+export const NEAR_SPEED: readonly [number, number] = [1.7, 3.6];
+export const MID_SPEED: readonly [number, number] = [0.95, 2.1];
+/** Streak length in rows (at rest scale; it stretches with the speed). */
+export const NEAR_LEN: readonly [number, number] = [6, 12];
+export const MID_LEN: readonly [number, number] = [3, 6];
+export const NEAR_PEAK = 1.5;
+export const MID_PEAK = 1.0;
+/** Landing row of the streaks (world y): the near ones land on the front of the ground plane. */
+export const NEAR_LAND: readonly [number, number] = [HORIZON + 0.3, 0.99];
+export const MID_LAND: readonly [number, number] = [HORIZON + 0.06, HORIZON + 0.34];
+/** Wind angle (rad from vertical): at rest, extra at full typing, gust swing in a downpour. */
+export const WIND_REST = 0.1;
+export const WIND_TYPE = 0.2;
+export const WIND_GUST = 0.2;
+/** Far drizzle: its noise scales (across, along the fall), speed (world / s) and gain. */
+export const DRIZZLE_SPEED: readonly [number, number] = [0.75, 1.6];
+export const DRIZZLE_GAIN: readonly [number, number] = [0.8, 1.1];
+/** Drizzle tiles (power-of-two sides) and the streak layers baked into them. */
+export const DZ_W = 256;
+export const DZ_H = 128;
+export interface DrizzleLayer {
+  /** Share of the columns that rain, streak length range in cells (at 74 rows). */
+  readonly share: number;
+  readonly len: readonly [number, number];
+  readonly gain: number;
+}
+export const DZ_A: DrizzleLayer = { share: 0.55, len: [5, 11], gain: 1.0 };
+export const DZ_B: DrizzleLayer = { share: 0.6, len: [3, 7], gain: 0.75 };
+
+// --- ground -------------------------------------------------------------------------------------------
+export const MAX_RIPPLES = 56;
+export const RIPPLE_LIFE: readonly [number, number] = [0.9, 1.6];
+export const RIPPLE_R: readonly [number, number] = [0.03, 0.075];
+/** Vertical share of a ripple ellipse. */
+export const RIPPLE_SQUASH = 0.33;
+export const MAX_SPLASH = 72;
+export const SPLASH_LIFE = 0.3;
+export const SPLASH_GRAVITY = 3.2;
+
+// --- lightning ----------------------------------------------------------------------------------------
+export const BOLT_MAIN = 26;
+export const BOLT_BRANCHES = 3;
+export const BOLT_BRANCH_LEN = 9;
+export const BOLT_POINTS = BOLT_MAIN + BOLT_BRANCHES * BOLT_BRANCH_LEN;
+export const BOLT_FRAMES: readonly [number, number] = [4, 8];
+/** Minimum time between two strikes, and the crimson afterglow length. */
+export const MIN_GAP = 0.8;
+export const AFTER_S = 0.45;
+/** Seconds to the next strike at rest; typing shortens it by 1 + this x typing^2. */
+export const REST_GAP: readonly [number, number] = [20, 40];
+export const TYPING_STRIKE = 8;
+/** Audio onset: the bass must rise this far above its slow average (and exceed `ONSET_MIN`). */
+export const ONSET_RISE = 0.28;
+export const ONSET_MIN = 0.4;
+export const GLITCH_FRAMES = 3;
+export const GLITCH_SPLIT = 0.55;
+export const GLITCH_TEAR = 0.3;
+
+// --- umbrella -----------------------------------------------------------------------------------------
+export const POINTER_OMEGA = 7;
+/** Dome half width, height and the soft edge of the dry cone (world units). */
+export const DOME_R = 0.16;
+export const DOME_H = 0.075;
+export const DOME_EDGE = 0.025;
+/** The dome sits this far above the pointer. */
+export const DOME_LIFT = 0.035;
+export const DRIPS = 5;
+
+// --- audio --------------------------------------------------------------------------------------------
+/** Lowest bands averaged into the rumble. */
+export const BASS_BANDS = 6;
+export const RUMBLE_ATTACK_TC = 0.04;
+export const RUMBLE_RELEASE_TC = 0.45;
+export const AVG_TC = 0.5;
+
+// --- the scene ------------------------------------------------------------------------------------------
+/** Reflections on the water: shimmer amplitude in cells at rest and at full typing (x, y), speed, scales. */
+export const WARP_X: readonly [number, number] = [0.45, 1.5];
+export const WARP_Y: readonly [number, number] = [0.2, 0.6];
+/** Share of the sky glow that haloes the skyline, and of the city light that rain picks up. */
+export const HALO_GAIN = 0.2;
+export const DRIZZLE_LIT = 0.16;
+/** Share of the lights that twinkle (slowly) and by how much. */
+export const TWINKLE_SHARE = 0.18;
+export const TWINKLE_DEPTH = 0.22;
+/** How much a lightning flash lifts the lit scene, the sky glow and the water. */
+export const FLASH_LIFT = 0.18;
+export const FLASH_RIM = 0.5;
+export const FLASH_WATER = 0.3;
+
+// --- colour ramps (brightness 0..1 -> RGB) ------------------------------------------------------------
+type Stops = readonly (readonly [number, number, number, number])[];
+/** Rain, ripples and haze: cold ice blue into bone white. */
+export const RAIN_STOPS: Stops = [
+  [0, 0, 0, 0],
+  [0.12, 12, 22, 50],
+  [0.3, 36, 66, 124],
+  [0.55, 104, 148, 200],
+  [0.8, 198, 222, 236],
+  [1, 244, 242, 230],
+];
+/** The lit scene: blue-violet shadows into bone-white lights. */
+export const SCENE_STOPS: Stops = [
+  [0, 0, 0, 0],
+  [0.1, 14, 12, 40],
+  [0.3, 50, 46, 108],
+  [0.55, 130, 134, 192],
+  [0.8, 214, 218, 234],
+  [1, 246, 242, 228],
+];
+/** Crimson lights and their reflections, afterglow: crimson into pink. */
+export const WARM_STOPS: Stops = [
+  [0, 0, 0, 0],
+  [0.2, 58, 10, 34],
+  [0.5, 168, 26, 70],
+  [0.8, 236, 62, 92],
+  [1, 255, 156, 152],
+];
+/** Lightning: dim steel blue, ice, bone white. */
+export const FLASH_STOPS: Stops = [
+  [0, 0, 0, 0],
+  [0.25, 40, 70, 130],
+  [0.6, 150, 200, 236],
+  [1, 255, 252, 242],
+];
