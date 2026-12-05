@@ -10,8 +10,9 @@ use tauri::{AppHandle, Manager, RunEvent, Window, WindowEvent};
 
 use crate::commands::{hwnd_from, on_main};
 use crate::export;
+use crate::power::{self, Saver};
 use crate::runs::{self, Run, RunKind, Runs};
-use crate::settings::{CloseAction, Settings, SettingsStore, Switches};
+use crate::settings::{CloseAction, LastWallpaper, Settings, SettingsStore, Switches};
 use crate::stats::StatsStore;
 use crate::tray;
 use crate::util::{lock, CmdResult};
@@ -22,6 +23,12 @@ const FIRST_FRAME_WAIT: Duration = Duration::from_secs(3);
 /// How long recovery waits for Explorer to come back.
 const EXPLORER_WAIT: Duration = Duration::from_secs(60);
 const MONITOR_PERIOD: Duration = Duration::from_millis(500);
+/// The power status is read every this many monitor ticks (about 5 s).
+const POWER_EVERY_TICKS: u32 = 10;
+/// A monitor tick that comes later than this after the previous one means the PC slept.
+const SLEEP_GAP_MS: u64 = 8_000;
+/// After sign-in the shell needs a moment after Progman exists before a wallpaper can be attached.
+const AUTOSTART_SETTLE: Duration = Duration::from_secs(3);
 
 /// The user asked to quit: a closed window is not a reason to keep running then.
 static QUITTING: AtomicBool = AtomicBool::new(false);
@@ -30,6 +37,8 @@ static RECOVERING: AtomicBool = AtomicBool::new(false);
 static LAUNCHER_HIDDEN: AtomicBool = AtomicBool::new(false);
 /// The launcher was closed while only windowed themes ran: leave when the last of them closes.
 static EXIT_WHEN_IDLE: AtomicBool = AtomicBool::new(false);
+/// `--autostart` is bringing the last wallpapers back: they are not recorded as "last" meanwhile.
+static RESTORING: AtomicBool = AtomicBool::new(false);
 /// Last reported maximised state of the launcher window.
 static MAXIMIZED: AtomicBool = AtomicBool::new(false);
 
@@ -278,26 +287,104 @@ fn should_tell_page(changed: bool, paused: bool, page_paused: Option<bool>) -> b
     changed || page_paused.is_some_and(|p| p != paused)
 }
 
-/// Whether nobody can see window `label` right now.
-fn window_paused(app: &AppHandle, label: &str, window: &tauri::WebviewWindow) -> bool {
+/// Pauses that do not depend on one window: the session is locked or the display is off (every
+/// window), or the battery is below the user's limit (wallpapers only). Pure.
+fn system_pause(away: bool, saver: Saver, is_wallpaper: bool) -> bool {
+    away || (is_wallpaper && saver.stopped)
+}
+
+/// Whether nobody can see window `label` right now. `away`: the session is locked or the display
+/// is off.
+fn window_paused(
+    app: &AppHandle,
+    label: &str,
+    window: &tauri::WebviewWindow,
+    away: bool,
+    saver: Saver,
+) -> bool {
     let Ok(hwnd) = window.hwnd() else {
         return false;
     };
     if !wallpaper::is_window(hwnd) {
         return false;
     }
-    if wallpaper::is_minimized(hwnd) {
+    let wallpaper_run = app
+        .state::<Runs>()
+        .by_label(label)
+        .is_some_and(|r| r.kind == RunKind::Wallpaper && wallpaper::is_attached(&r.wp));
+    if system_pause(away, saver, wallpaper_run) || wallpaper::is_minimized(hwnd) {
         return true;
     }
     if label == "main" {
         return LAUNCHER_HIDDEN.load(Ordering::Relaxed);
     }
     let covers = app.state::<Switches>().pause_covered();
-    let is_wallpaper = app
-        .state::<Runs>()
-        .by_label(label)
-        .is_some_and(|r| r.kind == RunKind::Wallpaper && wallpaper::is_attached(&r.wp));
-    is_wallpaper && covers && wallpaper::query_covered(hwnd)
+    wallpaper_run && covers && wallpaper::query_covered(hwnd)
+}
+
+/// Tells a page what the battery saver does (constant script, integers only).
+fn tell_power(window: &tauri::WebviewWindow, saver: Saver) {
+    let charge = saver
+        .charge
+        .map_or_else(|| "null".to_owned(), |c| c.to_string());
+    let _ = window.eval(format!(
+        "window.__asciPower?.({{capped:{},stopped:{},charge:{charge}}})",
+        saver.capped, saver.stopped
+    ));
+}
+
+/// Whether the gap between two monitor ticks shows that the PC slept. Pure.
+fn slept(prev_ms: u64, now_ms: u64) -> bool {
+    prev_ms != 0 && now_ms.saturating_sub(prev_ms) > SLEEP_GAP_MS
+}
+
+/// Re-attaches wallpapers that were lost (after a sleep, a lock or a display-off the desktop
+/// windows may have been rebuilt); a no-op for a wallpaper that is still attached.
+fn recover_later(app: &AppHandle) {
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("resume-recover".into())
+        .spawn(move || recover(&app, false));
+    if let Err(e) = spawned {
+        eprintln!("asci-launcher: could not start the wallpaper check after resume: {e}");
+    }
+}
+
+/// Whether wallpapers are being brought back by `--autostart` (see [`restore_wallpapers`]).
+pub fn restoring() -> bool {
+    RESTORING.load(Ordering::Relaxed)
+}
+
+/// `--autostart`: waits for the desktop, then starts the wallpapers of the last session one by one.
+/// A wallpaper that cannot start is skipped (the tray stays); nothing pops up at sign-in.
+pub fn restore_wallpapers(app: AppHandle, list: Vec<LastWallpaper>) {
+    if list.is_empty() {
+        return;
+    }
+    RESTORING.store(true, Ordering::SeqCst);
+    let spawned = std::thread::Builder::new()
+        .name("autostart-restore".into())
+        .spawn(move || {
+            if wait_for_explorer().is_ok() {
+                sleep(u64::try_from(AUTOSTART_SETTLE.as_millis()).unwrap_or(3000));
+                for w in &list {
+                    if let Err(e) = runs::start_wallpaper(&app, &w.theme_id, w.monitor, &w.theme_id)
+                    {
+                        eprintln!(
+                            "asci-launcher: wallpaper '{}' not restored: {e}",
+                            w.theme_id
+                        );
+                    }
+                }
+            } else {
+                eprintln!("asci-launcher: the desktop did not appear, wallpapers not restored");
+            }
+            RESTORING.store(false, Ordering::SeqCst);
+        });
+    if let Err(e) = spawned {
+        RESTORING.store(false, Ordering::SeqCst);
+        eprintln!("asci-launcher: could not restore the wallpapers: {e}");
+    }
 }
 
 /// What to do with one wallpaper after the displays changed.
@@ -453,15 +540,43 @@ pub fn spawn_monitor(app: AppHandle) {
             let mut last: std::collections::HashMap<String, (isize, bool)> =
                 std::collections::HashMap::new();
             let mut lost_before: HashSet<String> = HashSet::new();
+            let mut power_sent: std::collections::HashMap<String, (isize, Saver)> =
+                std::collections::HashMap::new();
+            let (mut tick, mut prev_ms, mut was_away) = (0u32, 0u64, false);
+            power::refresh();
             loop {
                 std::thread::sleep(MONITOR_PERIOD);
+                let now_ms = crate::util::epoch_ms();
+                let away = wallpaper::session_locked() || crate::shellwatch::display_off();
+                if slept(prev_ms, now_ms) || (was_away && !away) {
+                    recover_later(&app);
+                }
+                (prev_ms, was_away) = (now_ms, away);
+                // Every few seconds: read the power status and say it to every page again (a page
+                // that was still loading missed the last message).
+                let power_tick = tick % POWER_EVERY_TICKS == 0;
+                if power_tick {
+                    power::refresh();
+                }
+                tick = tick.wrapping_add(1);
+                let switches = app.state::<Switches>();
+                let saver = power::saver(
+                    power::current(),
+                    switches.battery_fps30(),
+                    switches.battery_stop_below(),
+                );
                 reconcile_monitors(&app, &mut lost_before, false);
                 let windows = app.webview_windows();
                 last.retain(|label, _| windows.contains_key(label));
+                power_sent.retain(|label, _| windows.contains_key(label));
                 for (label, window) in &windows {
                     let Ok(hwnd) = window.hwnd() else { continue };
                     let raw = hwnd.0 as isize;
-                    let paused = window_paused(&app, label, window);
+                    let paused = window_paused(&app, label, window, away, saver);
+                    if power_tick || power_sent.get(label) != Some(&(raw, saver)) {
+                        tell_power(window, saver);
+                        power_sent.insert(label.clone(), (raw, saver));
+                    }
                     if label == "main" {
                         app.state::<RenderPause>()
                             .0
@@ -795,6 +910,33 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locked_or_dark_pauses_everything_and_a_low_battery_only_wallpapers() {
+        let stopped = Saver {
+            capped: true,
+            stopped: true,
+            charge: Some(10),
+        };
+        assert!(system_pause(true, Saver::OFF, false), "locked: any window");
+        assert!(
+            system_pause(false, stopped, true),
+            "low battery: a wallpaper"
+        );
+        assert!(
+            !system_pause(false, stopped, false),
+            "low battery: not the launcher"
+        );
+        assert!(!system_pause(false, Saver::OFF, true));
+    }
+
+    #[test]
+    fn a_long_gap_between_ticks_means_the_pc_slept() {
+        assert!(!slept(0, 5_000_000), "first tick");
+        assert!(!slept(1_000, 1_500));
+        assert!(slept(1_000, 1_000 + SLEEP_GAP_MS + 1));
+        assert!(!slept(5_000, 1_000), "the clock went back");
+    }
 
     #[test]
     fn the_page_is_told_on_change_or_when_it_disagrees() {

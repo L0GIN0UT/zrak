@@ -1,4 +1,5 @@
-import type { MonitorInfo, RunView, Settings } from '../ipc';
+import type { MonitorInfo, PowerSaver, RunView, Settings } from '../ipc';
+import { NO_SAVER } from './power';
 import {
   filterItems,
   moveSelection,
@@ -55,6 +56,8 @@ export interface AppState {
   /** A monitor that went away while a wallpaper ran on it. */
   lostMonitor: number | null;
   notice: string | null;
+  /** What the battery saver does now (told by the shell). */
+  power: PowerSaver;
 }
 
 export const initialState: AppState = {
@@ -77,6 +80,7 @@ export const initialState: AppState = {
   maximized: false,
   lostMonitor: null,
   notice: null,
+  power: NO_SAVER,
 };
 
 export type Action =
@@ -114,7 +118,8 @@ export type Action =
   | { type: 'peek'; id: string | null }
   | { type: 'maximized'; value: boolean }
   | { type: 'narrow'; value: boolean }
-  | { type: 'notice'; text: string | null };
+  | { type: 'notice'; text: string | null }
+  | { type: 'power'; saver: PowerSaver };
 
 // --- selectors ---------------------------------------------------------------------------------
 
@@ -307,5 +312,11 @@ export function reduce(s: AppState, a: Action): AppState {
       return s.narrow === a.value ? s : { ...s, narrow: a.value };
     case 'notice':
       return s.notice === a.text ? s : { ...s, notice: a.text };
+    case 'power':
+      return s.power.capped === a.saver.capped &&
+        s.power.stopped === a.saver.stopped &&
+        s.power.charge === a.saver.charge
+        ? s
+        : { ...s, power: a.saver };
   }
 }

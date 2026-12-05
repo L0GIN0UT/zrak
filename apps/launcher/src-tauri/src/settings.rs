@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use crate::own::OwnEntry;
@@ -37,6 +37,10 @@ pub struct Reactions {
     pub time: bool,
     /// Overall CPU / GPU load percentage (no per-process data).
     pub load: bool,
+    /// Battery charge in percent (absent on a PC without a battery; nothing else is read).
+    pub battery: bool,
+    /// Whether the desktop or some application has the foreground: one 0/1 number, never a name.
+    pub focus: bool,
     /// 0..=100, 50 = unchanged.
     pub audio_sensitivity: u32,
 }
@@ -53,6 +57,9 @@ impl Default for Reactions {
             // A clock and a load percentage reveal nothing about what the user does.
             time: true,
             load: true,
+            battery: true,
+            // Reads which kind of window is in front: off until the user asks for it.
+            focus: false,
             audio_sensitivity: 50,
         }
     }
@@ -79,6 +86,14 @@ pub struct Settings {
     pub first_run_done: bool,
     /// Frame rate cap of previews, theme windows and wallpapers: 0 = the display's, else 30 or 60.
     pub frame_rate: u32,
+    /// On battery, previews, theme windows and wallpapers draw at most 30 frames per second.
+    pub battery_fps30: bool,
+    /// On battery below this charge (percent) wallpapers are paused; 0 = never.
+    pub battery_stop_below: u32,
+    /// Which wallpapers ran when the list last changed (theme ids and monitor numbers, nothing
+    /// else): `--autostart` brings them back. Not sent to a page.
+    #[serde(skip_serializing)]
+    pub last_wallpapers: Vec<LastWallpaper>,
     /// The user's own photos and videos (paths live here and nowhere else). Never sent to a page:
     /// `skip_serializing` keeps the paths out of every page-facing copy, and the file is written
     /// through [`FileForm`], which adds them back.
@@ -99,17 +114,35 @@ impl Default for Settings {
             close_action: CloseAction::Tray,
             first_run_done: false,
             frame_rate: 60,
+            battery_fps30: true,
+            battery_stop_below: 20,
+            last_wallpapers: Vec::new(),
             own: Vec::new(),
         }
     }
 }
 
-/// What is written to the settings file: everything a page may see, plus the own-theme entries.
+/// One wallpaper to bring back at `--autostart`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LastWallpaper {
+    pub theme_id: String,
+    /// 1-based monitor.
+    pub monitor: u32,
+}
+
+/// Most wallpapers remembered (one per monitor).
+const MAX_LAST_WALLPAPERS: usize = 16;
+
+/// What is written to the settings file: everything a page may see, plus the own-theme entries and
+/// the wallpapers to restore.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct FileForm<'a> {
     #[serde(flatten)]
     settings: &'a Settings,
     own: &'a [OwnEntry],
+    last_wallpapers: &'a [LastWallpaper],
 }
 
 /// The fields of [`Reactions`] a page wants to change.
@@ -122,6 +155,8 @@ pub struct ReactionsPatch {
     pub typing: Option<bool>,
     pub time: Option<bool>,
     pub load: Option<bool>,
+    pub battery: Option<bool>,
+    pub focus: Option<bool>,
     pub audio_sensitivity: Option<u32>,
 }
 
@@ -140,6 +175,8 @@ pub struct SettingsPatch {
     pub close_action: Option<CloseAction>,
     pub first_run_done: Option<bool>,
     pub frame_rate: Option<u32>,
+    pub battery_fps30: Option<bool>,
+    pub battery_stop_below: Option<u32>,
 }
 
 impl Settings {
@@ -156,6 +193,8 @@ impl Settings {
             t.typing = r.typing.unwrap_or(t.typing);
             t.time = r.time.unwrap_or(t.time);
             t.load = r.load.unwrap_or(t.load);
+            t.battery = r.battery.unwrap_or(t.battery);
+            t.focus = r.focus.unwrap_or(t.focus);
             t.audio_sensitivity = r.audio_sensitivity.unwrap_or(t.audio_sensitivity);
         }
         self.typing_allowed = p.typing_allowed.unwrap_or(self.typing_allowed);
@@ -165,6 +204,8 @@ impl Settings {
         self.close_action = p.close_action.unwrap_or(self.close_action);
         self.first_run_done = p.first_run_done.unwrap_or(self.first_run_done);
         self.frame_rate = p.frame_rate.unwrap_or(self.frame_rate);
+        self.battery_fps30 = p.battery_fps30.unwrap_or(self.battery_fps30);
+        self.battery_stop_below = p.battery_stop_below.unwrap_or(self.battery_stop_below);
     }
 
     /// Whether the pointer position may be read right now.
@@ -188,6 +229,17 @@ impl Settings {
         if ![0, 30, 60].contains(&self.frame_rate) {
             return Err("frameRate must be 0, 30 or 60".into());
         }
+        if self.battery_stop_below > 100 {
+            return Err("batteryStopBelow must be 0..=100".into());
+        }
+        if self.last_wallpapers.len() > MAX_LAST_WALLPAPERS
+            || self
+                .last_wallpapers
+                .iter()
+                .any(|w| !crate::cli::valid_theme_id(&w.theme_id) || !(1..=32).contains(&w.monitor))
+        {
+            return Err("lastWallpapers is not valid".into());
+        }
         if let Some(id) = &self.last_theme {
             if !crate::cli::valid_theme_id(id) {
                 return Err("lastTheme is not a valid theme id".into());
@@ -205,6 +257,16 @@ impl Settings {
     /// Whether the machine load may be read right now.
     pub fn load_on(&self) -> bool {
         self.reactions.load
+    }
+
+    /// Whether the battery charge may be read for themes right now.
+    pub fn battery_on(&self) -> bool {
+        self.reactions.battery
+    }
+
+    /// Whether the foreground kind (desktop or application) may be read right now.
+    pub fn focus_on(&self) -> bool {
+        self.reactions.focus
     }
 
     /// Whether the output sound may be analysed right now.
@@ -291,6 +353,7 @@ impl SettingsStore {
         let form = FileForm {
             settings: &current,
             own: &current.own,
+            last_wallpapers: &current.last_wallpapers,
         };
         let text = serde_json::to_string_pretty(&form).map_err(|e| e.to_string())?;
         if let Some(dir) = path.parent() {
@@ -310,7 +373,11 @@ pub struct Switches {
     keys: AtomicBool,
     audio: AtomicBool,
     load: AtomicBool,
+    battery: AtomicBool,
+    focus: AtomicBool,
     pause_covered: AtomicBool,
+    battery_fps30: AtomicBool,
+    battery_stop_below: AtomicU32,
 }
 
 impl Default for Switches {
@@ -321,7 +388,11 @@ impl Default for Switches {
             keys: AtomicBool::new(false),
             audio: AtomicBool::new(false),
             load: AtomicBool::new(true),
+            battery: AtomicBool::new(true),
+            focus: AtomicBool::new(false),
             pause_covered: AtomicBool::new(true),
+            battery_fps30: AtomicBool::new(true),
+            battery_stop_below: AtomicU32::new(20),
         }
     }
 }
@@ -333,6 +404,11 @@ impl Switches {
         self.keys.store(s.keys_on(), Ordering::Relaxed);
         self.audio.store(s.audio_on(), Ordering::Relaxed);
         self.load.store(s.load_on(), Ordering::Relaxed);
+        self.battery.store(s.battery_on(), Ordering::Relaxed);
+        self.focus.store(s.focus_on(), Ordering::Relaxed);
+        self.battery_fps30.store(s.battery_fps30, Ordering::Relaxed);
+        self.battery_stop_below
+            .store(s.battery_stop_below, Ordering::Relaxed);
         self.pause_covered
             .store(s.pause_fullscreen, Ordering::Relaxed);
     }
@@ -355,6 +431,22 @@ impl Switches {
 
     pub fn load(&self) -> bool {
         self.load.load(Ordering::Relaxed)
+    }
+
+    pub fn battery(&self) -> bool {
+        self.battery.load(Ordering::Relaxed)
+    }
+
+    pub fn focus(&self) -> bool {
+        self.focus.load(Ordering::Relaxed)
+    }
+
+    pub fn battery_fps30(&self) -> bool {
+        self.battery_fps30.load(Ordering::Relaxed)
+    }
+
+    pub fn battery_stop_below(&self) -> u32 {
+        self.battery_stop_below.load(Ordering::Relaxed)
     }
 
     pub fn pause_covered(&self) -> bool {
@@ -381,6 +473,51 @@ mod tests {
         for word in ["key", "press", "sample", "position", "text"] {
             assert!(!json.to_lowercase().contains(word), "{word} in {json}");
         }
+    }
+
+    #[test]
+    fn power_and_restore_settings_have_safe_defaults_and_validate() {
+        let d = Settings::default();
+        assert!(d.battery_fps30 && d.reactions.battery && !d.reactions.focus);
+        assert_eq!(d.battery_stop_below, 20);
+        let mut s = d.clone();
+        s.apply(&SettingsPatch {
+            battery_fps30: Some(false),
+            battery_stop_below: Some(0),
+            reactions: Some(ReactionsPatch {
+                focus: Some(true),
+                ..ReactionsPatch::default()
+            }),
+            ..SettingsPatch::default()
+        });
+        assert!(!s.battery_fps30 && s.reactions.focus && s.validate().is_ok());
+        s.battery_stop_below = 101;
+        assert!(s.validate().is_err());
+        s.battery_stop_below = 20;
+        s.last_wallpapers = vec![LastWallpaper {
+            theme_id: "eye-photo".into(),
+            monitor: 2,
+        }];
+        assert!(s.validate().is_ok());
+        s.last_wallpapers[0].theme_id = "Bad Id".into();
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn restored_wallpapers_are_saved_in_the_file_but_not_sent_to_a_page() {
+        let path = temp_file("wallpapers.json");
+        let _ = std::fs::remove_file(&path);
+        let store = SettingsStore::load(Some(path.clone()));
+        let mut s = store.get();
+        s.last_wallpapers = vec![LastWallpaper {
+            theme_id: "signal".into(),
+            monitor: 1,
+        }];
+        assert!(store.set(s.clone()).is_ok());
+        assert_eq!(SettingsStore::load(Some(path.clone())).get(), s);
+        let page = serde_json::to_string(&s).unwrap_or_default();
+        assert!(!page.contains("lastWallpapers"), "{page}");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

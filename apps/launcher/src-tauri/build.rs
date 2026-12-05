@@ -7,6 +7,8 @@ const APP_COMMANDS: &[&str] = &[
     "bootstrap",
     "settings_get",
     "settings_save",
+    "autostart_get",
+    "autostart_set",
     "theme_start_window",
     "theme_start_wallpaper",
     "theme_stop",

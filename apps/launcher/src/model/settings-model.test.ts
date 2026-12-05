@@ -37,9 +37,31 @@ describe('time of day and PC load switches', () => {
       typing: false,
       time: true,
       load: true,
+      battery: true,
+      focus: false,
       audioSensitivity: 70,
     });
     expect(normalizeSettings(DEFAULT_SETTINGS)).toEqual(DEFAULT_SETTINGS);
+  });
+});
+
+describe('battery and focus switches', () => {
+  it('start with the battery on and the foreground flag off, and reach the gate', () => {
+    expect(DEFAULT_SETTINGS.reactions).toMatchObject({ battery: true, focus: false });
+    expect(gateFromSettings(DEFAULT_SETTINGS)).toMatchObject({ battery: true, focus: false });
+  });
+
+  it('toggle one setting each', () => {
+    const on = toggleReaction(DEFAULT_SETTINGS, 'focus');
+    expect(rowState(on, 'focus').checked).toBe(true);
+    expect(gateFromSettings(on).focus).toBe(true);
+    const off = toggleReaction(on, 'battery');
+    expect(rowState(off, 'battery').checked).toBe(false);
+    expect(gateFromSettings(off)).toMatchObject({ battery: false, focus: true });
+  });
+
+  it('power settings default to 30 frames on battery and a stop below 20 %', () => {
+    expect(DEFAULT_SETTINGS).toMatchObject({ batteryFps30: true, batteryStopBelow: 20 });
   });
 });
 
@@ -52,6 +74,8 @@ describe('settings gate', () => {
       typing: false,
       time: true,
       load: true,
+      battery: true,
+      focus: false,
       audioGain: 1,
     });
   });

@@ -9,6 +9,7 @@ import {
 } from '../copy';
 import { declaredReactions, searchVisible, type Move, type ThemeItem } from '../model/library';
 import { OWN_DENSITY, type OwnStyle } from '../model/own';
+import { saverFps } from '../model/power';
 import { themeRunState } from '../model/run-state';
 import {
   IDLE_GATE,
@@ -1420,7 +1421,7 @@ export class LibraryView {
   /** The preview's frame cap: the setting, and at most 30 while it is not the thing being watched. */
   private applyFps(s: AppState): void {
     const item = selectedItem(s);
-    const base = s.settings.frameRate || undefined;
+    const base = saverFps(s.settings.frameRate || undefined, s.power);
     const elsewhere = item !== null && themeRunState(s.runs, item.id).kind !== 'stopped';
     this.preview?.setMaxFps(previewFps(base, this.focused && !elsewhere));
   }

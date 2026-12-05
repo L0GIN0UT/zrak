@@ -8,6 +8,8 @@ const REACTION_KEYS = [
   'typing',
   'time',
   'load',
+  'battery',
+  'focus',
   'audioSensitivity',
 ] as const;
 const FLAT_KEYS = [
@@ -18,6 +20,8 @@ const FLAT_KEYS = [
   'closeAction',
   'firstRunDone',
   'frameRate',
+  'batteryFps30',
+  'batteryStopBelow',
 ] as const;
 
 /** The fields whose value differs between `base` and `next`; null when nothing differs. Pure. */
@@ -51,6 +55,8 @@ export function applyPatch(s: Settings, patch: SettingsPatch | null): Settings {
     closeAction: patch.closeAction ?? s.closeAction,
     firstRunDone: patch.firstRunDone ?? s.firstRunDone,
     frameRate: patch.frameRate ?? s.frameRate,
+    batteryFps30: patch.batteryFps30 ?? s.batteryFps30,
+    batteryStopBelow: patch.batteryStopBelow ?? s.batteryStopBelow,
   };
 }
 

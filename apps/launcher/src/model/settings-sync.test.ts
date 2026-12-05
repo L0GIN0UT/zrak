@@ -27,6 +27,22 @@ describe('settings patches', () => {
     expect(applyPatch(DEFAULT_SETTINGS, { reactions: { load: false } }).reactions.load).toBe(false);
   });
 
+  it('carries the battery settings in a patch', () => {
+    const next = {
+      ...DEFAULT_SETTINGS,
+      batteryFps30: false,
+      batteryStopBelow: 0,
+      reactions: { ...DEFAULT_SETTINGS.reactions, focus: true },
+    };
+    const patch = diffSettings(DEFAULT_SETTINGS, next);
+    expect(patch).toEqual({
+      batteryFps30: false,
+      batteryStopBelow: 0,
+      reactions: { focus: true },
+    });
+    expect(applyPatch(DEFAULT_SETTINGS, patch)).toEqual(next);
+  });
+
   it('applies a patch without touching the other fields', () => {
     const out = applyPatch(DEFAULT_SETTINGS, { reactions: { audio: true }, askOnClose: false });
     expect(out.reactions.audio).toBe(true);

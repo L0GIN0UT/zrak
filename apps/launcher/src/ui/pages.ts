@@ -9,6 +9,8 @@ import { icon, type IconName } from './icons';
 
 export interface SettingsActions {
   change(patch: (s: Settings) => Settings): void;
+  /** Turns start with Windows on or off (the shell answers with the real state). */
+  setAutostart(on: boolean): void;
 }
 
 interface Row {
@@ -19,9 +21,11 @@ interface Row {
   note?: readonly [CopyKey, CopyKey];
   get(s: Settings): boolean;
   set(s: Settings, on: boolean): Settings;
+  /** A switch that is not a plain setting: called with the new state instead of `set`. */
+  action?(on: boolean): void;
 }
 
-const ROWS: Record<'window' | 'wallpapers' | 'privacy' | 'reactions', readonly Row[]> = {
+const ROWS: Record<'window' | 'wallpapers' | 'power' | 'privacy' | 'reactions', readonly Row[]> = {
   window: [
     {
       key: 'askClose',
@@ -40,6 +44,16 @@ const ROWS: Record<'window' | 'wallpapers' | 'privacy' | 'reactions', readonly R
       hint: t('set.pause.hint'),
       get: (s) => s.pauseFullscreen,
       set: (s, on) => ({ ...s, pauseFullscreen: on }),
+    },
+  ],
+  power: [
+    {
+      key: 'batteryFps',
+      icon: 'battery',
+      label: t('set.batteryFps'),
+      hint: t('set.batteryFps.hint'),
+      get: (s) => s.batteryFps30,
+      set: (s, on) => ({ ...s, batteryFps30: on }),
     },
   ],
   privacy: [
@@ -76,6 +90,22 @@ const ROWS: Record<'window' | 'wallpapers' | 'privacy' | 'reactions', readonly R
       get: (s) => rowState(s, 'load').checked,
       set: (s, on) => (rowState(s, 'load').checked === on ? s : toggleReaction(s, 'load')),
     },
+    {
+      key: 'battery',
+      icon: 'battery',
+      label: t('set.battery'),
+      note: ['privacy.battery', 'privacy.batteryFull'],
+      get: (s) => rowState(s, 'battery').checked,
+      set: (s, on) => (rowState(s, 'battery').checked === on ? s : toggleReaction(s, 'battery')),
+    },
+    {
+      key: 'focus',
+      icon: 'window',
+      label: t('set.focus'),
+      note: ['privacy.focus', 'privacy.focusFull'],
+      get: (s) => rowState(s, 'focus').checked,
+      set: (s, on) => (rowState(s, 'focus').checked === on ? s : toggleReaction(s, 'focus')),
+    },
   ],
 };
 
@@ -87,14 +117,63 @@ export class SettingsView {
 
   constructor(private readonly actions: SettingsActions) {
     const col = el('div', { class: 'col' }, el('h1', {}, t('set.title')));
+    const autostart: Row = {
+      key: 'autostart',
+      icon: 'play',
+      label: t('set.autostart'),
+      hint: t('set.autostart.hint'),
+      get: () => this.autostartOn,
+      set: (s) => s,
+      action: (on) => this.actions.setAutostart(on),
+    };
+    col.append(this.section('s-start', t('set.start'), [autostart]));
     col.append(this.section('s-win', t('set.window'), ROWS.window));
     col.append(this.section('s-wall', t('set.wallpapers'), ROWS.wallpapers));
     col.append(this.perfSection());
+    col.append(this.powerSection());
     const priv = this.section('s-priv', t('set.privacy'), ROWS.privacy);
     priv.append(el('p', { class: 'mut' }, t('set.privacy.note')));
     col.append(priv);
     col.append(this.section('s-react', t('set.reactions'), ROWS.reactions));
     this.root.append(col);
+  }
+
+  private autostartOn = false;
+
+  /** The real start-with-Windows state, read by the shell from the registry. */
+  setAutostart(on: boolean): void {
+    this.autostartOn = on;
+    this.switches.get('autostart')?.sw.setAttribute('aria-checked', String(on));
+  }
+
+  private readonly batteryStop = new Segmented<number>(
+    [
+      { value: 0, label: t('set.batteryStop.off') },
+      { value: 10, label: '10 %' },
+      { value: 20, label: '20 %' },
+      { value: 30, label: '30 %' },
+    ],
+    t('set.batteryStop'),
+    (v) => this.actions.change((s) => ({ ...s, batteryStopBelow: v })),
+  );
+
+  private powerSection(): HTMLElement {
+    const section = this.section('s-power', t('set.power'), ROWS.power);
+    section.append(
+      el(
+        'div',
+        { class: 'row' },
+        icon('pause'),
+        el(
+          'div',
+          { class: 'lbl' },
+          el('span', {}, t('set.batteryStop')),
+          el('small', {}, t('set.batteryStop.hint')),
+        ),
+        this.batteryStop.root,
+      ),
+    );
+    return section;
   }
 
   private readonly fps = new Segmented<number>(
@@ -138,7 +217,8 @@ export class SettingsView {
       });
       sw.addEventListener('click', () => {
         const on = sw.getAttribute('aria-checked') !== 'true';
-        this.actions.change((s) => row.set(s, on));
+        if (row.action) row.action(on);
+        else this.actions.change((s) => row.set(s, on));
       });
       this.switches.set(row.key, { row, sw });
       section.append(
@@ -164,6 +244,7 @@ export class SettingsView {
     if (this.current === s.settings) return;
     this.current = s.settings;
     this.fps.set(s.settings.frameRate);
+    this.batteryStop.set(s.settings.batteryStopBelow);
     for (const { row, sw } of this.switches.values()) {
       sw.setAttribute('aria-checked', String(row.get(s.settings)));
     }

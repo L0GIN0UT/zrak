@@ -1,4 +1,5 @@
 import { t } from '../copy';
+import { saverNote } from '../model/power';
 import { drawerOpen, hasWallpaper, statusOf, type AppState, type Tab } from '../model/state';
 import { append, clear, el, setAttr, setText } from './dom';
 import { icon, type IconName } from './icons';
@@ -158,6 +159,12 @@ export class StatusBar {
       case 'idle':
         lines.push(this.line('off', t('status.idle')));
         break;
+    }
+    const note = saverNote(s.power, s.settings, hasWallpaper(s));
+    if (note) {
+      const text = t(note.key, { n: note.charge ?? 0 });
+      lines.push(this.line(note.key === 'status.batteryStopped' ? 'warn' : '', text));
+      key += `|${text}`;
     }
     if (s.notice !== null && st.kind !== 'failed') key += `|${s.notice}`;
     if (key !== this.lastKey) {

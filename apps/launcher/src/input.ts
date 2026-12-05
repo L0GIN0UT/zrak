@@ -159,6 +159,9 @@ export class LevelFollower {
 /** The shell already smooths the load (about 1.5 s up, 4 s down); this only removes the 1 Hz steps. */
 export const LOAD_EASE_MS = 700;
 
+/** The foreground flag is a 0/1 step; this eases it so a theme never sees a jump. */
+export const FOCUS_EASE_MS = 400;
+
 /** Attack / release of each spectrum band: quick to rise, about 180 ms to fall. */
 export const BAND_ATTACK_MS = 15;
 export const BAND_RELEASE_MS = 180;
@@ -336,6 +339,10 @@ export interface LiveInput {
   dayPhase?: number;
   /** Smoothed PC load 0..1; present only while the "PC load" reaction is on and readable. */
   load?: number;
+  /** Battery charge 0..1; present only while the reaction is on and the PC has a battery. */
+  battery?: number;
+  /** 0 = the desktop is in front, 1 = some application (eased); present only while the reaction is on. */
+  focus?: number;
 }
 
 /**
@@ -351,6 +358,10 @@ export interface InputGate {
   time: boolean;
   /** Overall PC load (a percentage, nothing per process). */
   load: boolean;
+  /** Battery charge (a percentage, nothing else). */
+  battery: boolean;
+  /** Desktop or application in front (one number, never a name). */
+  focus: boolean;
   /** Linear gain on the audio level and the bands; 1 = unchanged. */
   audioGain: number;
 }
@@ -362,6 +373,8 @@ export const OPEN_GATE: InputGate = Object.freeze({
   typing: true,
   time: true,
   load: true,
+  battery: true,
+  focus: true,
   audioGain: 1,
 });
 
@@ -383,6 +396,7 @@ export class PointerInput {
   private readonly typing = new TypingMeter();
   private readonly day: DayFollower;
   private readonly loadFollower = new LevelFollower(LOAD_EASE_MS, LOAD_EASE_MS);
+  private readonly focusFollower = new LevelFollower(FOCUS_EASE_MS, FOCUS_EASE_MS);
   /** Bumped by every `suspend`; a ticket from before it marks a request that is now stale. */
   private epoch = 0;
   private gate: InputGate = OPEN_GATE;
@@ -423,6 +437,11 @@ export class PointerInput {
     if (!gate.load) {
       delete this.input.load;
       this.loadFollower.reset();
+    }
+    if (!gate.battery) delete this.input.battery;
+    if (!gate.focus) {
+      delete this.input.focus;
+      this.focusFollower.reset();
     }
     // Presses counted before typing was switched on belong to the past: start from a clean slate.
     if (gate.typing && !was.typing) this.typing.reset();
@@ -467,6 +486,23 @@ export class PointerInput {
     this.input.typingRate = gate.typing ? typing : 0;
     this.applyDay(gate, nowMs);
     this.applyLoad(gate, sample.load, nowMs);
+    this.applyBattery(gate, sample.battery);
+    this.applyFocus(gate, sample.focus, nowMs);
+  }
+
+  private applyBattery(gate: InputGate, raw: number | null | undefined): void {
+    // Off, or no battery / unknown charge: absent, never a made-up number.
+    if (gate.battery && raw != null && Number.isFinite(raw)) this.input.battery = clamp01(raw);
+    else delete this.input.battery;
+  }
+
+  private applyFocus(gate: InputGate, raw: number | null | undefined, nowMs: number): void {
+    if (gate.focus && raw != null && Number.isFinite(raw)) {
+      this.input.focus = this.focusFollower.update(raw, nowMs);
+    } else {
+      delete this.input.focus;
+      this.focusFollower.reset();
+    }
   }
 
   private applyDay(gate: InputGate, nowMs: number): void {
@@ -508,6 +544,8 @@ export class PointerInput {
     // The clock needs no shell; the load is not known now, so it is dropped until a sample works.
     this.applyDay(gate, nowMs);
     this.applyLoad(gate, null, nowMs);
+    this.applyBattery(gate, null);
+    this.applyFocus(gate, null, nowMs);
   }
 
   private setBands(bands: Float32Array | undefined): void {
@@ -527,6 +565,9 @@ export class PointerInput {
     this.day.reset();
     this.loadFollower.reset();
     delete this.input.load;
+    delete this.input.battery;
+    this.focusFollower.reset();
+    delete this.input.focus;
   }
 }
 

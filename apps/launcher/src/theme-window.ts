@@ -1,6 +1,15 @@
 import { THEMES } from '@asci/themes';
 import { gateFromSettings, normalizeSettings } from './model/settings-model';
-import { installPause, onShellEvent, reportStats, settingsGet, type LaunchInfo } from './ipc';
+import {
+  installPause,
+  installPower,
+  onShellEvent,
+  reportStats,
+  settingsGet,
+  type LaunchInfo,
+  type PowerSaver,
+} from './ipc';
+import { NO_SAVER, saverFps } from './model/power';
 import { gpuName, ThemeView } from './theme-view';
 import { resolveThemeId } from './theme-select';
 import { t } from './copy';
@@ -35,14 +44,21 @@ export async function startThemeWindow(info: LaunchInfo): Promise<void> {
       showNotice(`Theme problem: ${err instanceof Error ? err.message : String(err)}`);
     },
   });
-  const apply = (s: Parameters<typeof gateFromSettings>[0]): void => {
-    const settings = normalizeSettings(s);
-    view.setGate(gateFromSettings(settings));
-    view.setMaxFps(settings.frameRate || undefined);
+  let current = normalizeSettings(await settingsGet());
+  let saver: PowerSaver = NO_SAVER;
+  const apply = (): void => {
+    view.setGate(gateFromSettings(current));
+    view.setMaxFps(saverFps(current.frameRate || undefined, saver));
   };
-  apply(await settingsGet());
+  apply();
   onShellEvent((e) => {
-    if (e.type === 'settings') apply(e.settings);
+    if (e.type !== 'settings') return;
+    current = normalizeSettings(e.settings);
+    apply();
+  });
+  installPower((next) => {
+    saver = next;
+    apply();
   });
   try {
     await view.setTheme(choice.id);

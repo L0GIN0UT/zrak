@@ -5,6 +5,7 @@
 //! Diagnostics (`--selftest`, measurements, test encodes) are behind the `spike` cargo feature.
 
 mod audio;
+mod autostart;
 mod cli;
 mod commands;
 #[cfg(feature = "spike")]
@@ -21,6 +22,7 @@ mod loopback;
 mod media;
 mod own;
 mod pointer;
+mod power;
 mod runs;
 #[cfg(feature = "spike")]
 mod selftest;
@@ -71,6 +73,7 @@ pub fn run() {
         theme: cli.theme.clone(),
     };
     let wallpaper_start = cli.wallpaper;
+    let autostart = cli.autostart;
     let selftest = diag.selftest();
     let cli_theme = cli.theme.clone();
     let duration = cli.duration_secs;
@@ -103,6 +106,8 @@ pub fn run() {
         commands::bootstrap,
         commands::settings_get,
         commands::settings_save,
+        commands::autostart_get,
+        commands::autostart_set,
         commands::theme_start_window,
         commands::theme_start_wallpaper,
         commands::theme_stop,
@@ -173,6 +178,8 @@ pub fn run() {
         commands::bootstrap,
         commands::settings_get,
         commands::settings_save,
+        commands::autostart_get,
+        commands::autostart_set,
         commands::theme_start_window,
         commands::theme_start_wallpaper,
         commands::theme_stop,
@@ -249,7 +256,7 @@ pub fn run() {
             // The window is created hidden (see tauri.conf.json): a wallpaper start never shows
             // the launcher, and a normal start shows it after the first frame so that no blank
             // frame flashes.
-            if wallpaper_start {
+            if wallpaper_start || autostart {
                 lifecycle::start_hidden();
             } else {
                 lifecycle::show_when_ready(handle.clone(), "main".into());
@@ -260,6 +267,10 @@ pub fn run() {
                     return Err(e.into());
                 }
                 eprintln!("asci-launcher: no tray icon: {e}");
+                if autostart {
+                    // Hidden and without a tray the app could not be reached: show the window.
+                    lifecycle::show_main(&handle);
+                }
             }
             shellwatch::spawn(handle.clone());
             lifecycle::spawn_monitor(handle.clone());
@@ -282,6 +293,9 @@ pub fn run() {
                 if let Err(e) = spawned {
                     lifecycle::fall_back_to_window(&handle, &format!("no thread: {e}"));
                 }
+            }
+            if autostart && !wallpaper_start {
+                lifecycle::restore_wallpapers(handle.clone(), settings.last_wallpapers.clone());
             }
             if let Some(secs) = duration {
                 let h = handle.clone();

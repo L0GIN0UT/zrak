@@ -29,6 +29,7 @@ export function installMock(): void {
     primary: i === 0,
     rect: [i * 2560, 0, 2560, 1600] as [number, number, number, number],
   }));
+  let autostart = false;
   let settings: Settings = {
     version: 1,
     lastTheme: null,
@@ -39,6 +40,8 @@ export function installMock(): void {
       typing: q.get('sound') === 'on',
       time: true,
       load: true,
+      battery: true,
+      focus: false,
       audioSensitivity: 50,
     },
     typingAllowed: q.get('typing') !== 'off',
@@ -48,6 +51,8 @@ export function installMock(): void {
     closeAction: 'tray',
     firstRunDone: q.get('firstrun') !== '1',
     frameRate: 60,
+    batteryFps30: true,
+    batteryStopBelow: 20,
   };
   // Own photos and videos (development only): a generated picture stands in for the file.
   const ownStyle = { palette: 'crimson', cols: 168, charset: 'symbols', weight: 500, fit: 'cover' };
@@ -96,6 +101,11 @@ export function installMock(): void {
         return { settings, monitors, snapshot: snapshot(), maximized };
       case 'settings_get':
         return settings;
+      case 'autostart_get':
+        return autostart;
+      case 'autostart_set':
+        autostart = (args as { enabled: boolean }).enabled;
+        return autostart;
       case 'settings_save':
         settings = applyPatch(settings, (args as { patch: SettingsPatch }).patch);
         window.__asciEmit?.({ type: 'settings', settings });
@@ -153,6 +163,8 @@ export function installMock(): void {
           keyPresses: 0,
           // A slow synthetic load curve (about 40 s period) so a theme can be seen reacting.
           load: 0.5 + 0.4 * Math.sin(performance.now() / 6400),
+          battery: 0.62,
+          focus: 1,
         };
       case 'own_list':
         return own;

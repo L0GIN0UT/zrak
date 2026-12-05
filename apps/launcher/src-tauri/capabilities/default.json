@@ -8,6 +8,8 @@
     "allow-bootstrap",
     "allow-settings-get",
     "allow-settings-save",
+    "allow-autostart-get",
+    "allow-autostart-set",
     "allow-theme-start-window",
     "allow-theme-start-wallpaper",
     "allow-theme-stop",

@@ -564,6 +564,8 @@ describe('InputGate', () => {
       typing: false,
       time: false,
       load: false,
+      battery: false,
+      focus: false,
       audioGain: 1,
     });
     p.apply(sample({ primary: true, keyPresses: 0 }), canvas, grid, 0);
@@ -797,5 +799,71 @@ describe('click gating in the launcher', () => {
       0,
     );
     expect(p.input.clicks).toBe(1);
+  });
+});
+
+describe('battery and focus inputs', () => {
+  const sample = (over: Partial<InputSample> = {}): InputSample => ({
+    x: 100,
+    y: 100,
+    left: false,
+    right: false,
+    middle: false,
+    primary: false,
+    secondary: false,
+    inVirtualScreen: true,
+    client: { x: 0, y: 0, width: 200, height: 200 },
+    audioPeak: 0,
+    keyPresses: 0,
+    ...over,
+  });
+  const grid = { originX: 0, originY: 0, width: 200, height: 200 };
+  const size = { width: 200, height: 200 };
+
+  it('are absent when the shell sends nothing (a PC without a battery, switches off)', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    p.apply(sample(), size, grid, 0);
+    expect(p.input.battery).toBeUndefined();
+    expect(p.input.focus).toBeUndefined();
+    p.apply(sample({ battery: null, focus: null }), size, grid, 100);
+    expect('battery' in p.input).toBe(false);
+    expect('focus' in p.input).toBe(false);
+  });
+
+  it('pass the charge through and ease the focus flag', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    p.apply(sample({ battery: 0.42, focus: 0 }), size, grid, 0);
+    expect(p.input.battery).toBe(0.42);
+    expect(p.input.focus).toBe(0);
+    p.apply(sample({ battery: 0.42, focus: 1 }), size, grid, 100);
+    expect(p.input.focus).toBeGreaterThan(0);
+    expect(p.input.focus).toBeLessThan(1);
+    p.apply(sample({ battery: 0.41, focus: 1 }), size, grid, 3000);
+    expect(p.input.focus).toBeGreaterThan(0.99);
+  });
+
+  it('drop the values when their switch is off, even if the shell still sends them', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    p.setGate({ ...OPEN_GATE, battery: false, focus: false });
+    p.apply(sample({ battery: 0.9, focus: 1 }), size, grid, 0);
+    expect(p.input.battery).toBeUndefined();
+    expect(p.input.focus).toBeUndefined();
+    p.setGate(OPEN_GATE);
+    p.apply(sample({ battery: 0.9, focus: 1 }), size, grid, 10);
+    expect(p.input.battery).toBe(0.9);
+    p.setGate({ ...OPEN_GATE, battery: false });
+    expect(p.input.battery).toBeUndefined();
+  });
+
+  it('are dropped when a sample fails or the loop stops', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    p.apply(sample({ battery: 0.5, focus: 1 }), size, grid, 0);
+    p.applyFailure(100);
+    expect(p.input.battery).toBeUndefined();
+    expect(p.input.focus).toBeUndefined();
+    p.apply(sample({ battery: 0.5, focus: 1 }), size, grid, 200);
+    p.suspend();
+    expect(p.input.battery).toBeUndefined();
+    expect(p.input.focus).toBeUndefined();
   });
 });

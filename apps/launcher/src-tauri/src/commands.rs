@@ -138,6 +138,19 @@ pub fn theme_titles_set(
 }
 
 /// The page confirms it received a close request (so the shell does not fall back).
+/// Whether the app starts with Windows, as the system will really treat it.
+#[tauri::command]
+pub fn autostart_get() -> bool {
+    crate::autostart::is_enabled()
+}
+
+/// Turns start with Windows on or off and returns the state read back from the registry.
+#[tauri::command]
+pub fn autostart_set(enabled: bool) -> CmdResult<bool> {
+    crate::autostart::set(enabled)?;
+    Ok(crate::autostart::is_enabled())
+}
+
 #[tauri::command]
 pub fn close_ack(id: u64) {
     lifecycle::close_ack(id);
@@ -269,6 +282,11 @@ pub struct InputSample {
     key_presses: u64,
     /// Smoothed overall PC load 0..1; `null` when the reaction is off or the load is unavailable.
     load: Option<f32>,
+    /// Battery charge 0..1; `null` on a PC without a battery, when the charge is unknown or the
+    /// reaction is off.
+    battery: Option<f32>,
+    /// 0 = the desktop is in front, 1 = some application; `null` while the reaction is off.
+    focus: Option<f32>,
 }
 
 /// Builds one combined sample. `touch` tells the key counter that the page is alive.
@@ -304,7 +322,21 @@ pub fn input_sample(
         // is counted), so switching typing on again continues from there without a burst.
         key_presses: keys.presses(),
         load: if load_on { sysload.level() } else { None },
+        battery: if switches.battery() {
+            battery_level(crate::power::current())
+        } else {
+            None
+        },
+        focus: switches.focus().then(wallpaper::focus_level),
     })
+}
+
+/// The charge as 0..1, only for a PC that has a battery and knows its charge.
+fn battery_level(p: crate::power::PowerState) -> Option<f32> {
+    if !p.has_battery {
+        return None;
+    }
+    p.charge.map(|c| f32::from(c) / 100.0)
 }
 
 #[tauri::command]
@@ -335,6 +367,20 @@ pub async fn audio_peak(
         return Ok(0.0);
     }
     audio::peak()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::power::map_status;
+
+    #[test]
+    fn the_battery_input_needs_a_battery_and_a_known_charge() {
+        assert_eq!(battery_level(map_status(1, 128, 255)), None);
+        assert_eq!(battery_level(map_status(0, 1, 255)), None);
+        assert_eq!(battery_level(map_status(0, 1, 50)), Some(0.5));
+        assert_eq!(battery_level(map_status(1, 9, 100)), Some(1.0));
+    }
 }
 
 #[cfg(feature = "spike")]

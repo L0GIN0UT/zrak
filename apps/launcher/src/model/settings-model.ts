@@ -11,6 +11,8 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
     typing: false,
     time: true,
     load: true,
+    battery: true,
+    focus: false,
     audioSensitivity: 50,
   }),
   typingAllowed: true,
@@ -20,6 +22,8 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   closeAction: 'tray',
   firstRunDone: false,
   frameRate: 60,
+  batteryFps30: true,
+  batteryStopBelow: 20,
 });
 
 /**
@@ -34,6 +38,8 @@ export function gateFromSettings(s: Settings): InputGate {
     typing: s.typingAllowed && s.reactions.typing,
     time: s.reactions.time,
     load: s.reactions.load,
+    battery: s.reactions.battery,
+    focus: s.reactions.focus,
     audioGain: sensitivityToGain(s.reactions.audioSensitivity),
   };
 }
@@ -46,12 +52,15 @@ export const IDLE_GATE: InputGate = Object.freeze({
   typing: false,
   time: false,
   load: false,
+  battery: false,
+  focus: false,
   audioGain: 1,
 });
 
 export { OPEN_GATE };
 
-export type ReactionRow = 'cursor' | 'clicks' | 'audio' | 'typing' | 'time' | 'load';
+export type ReactionRow =
+  'cursor' | 'clicks' | 'audio' | 'typing' | 'time' | 'load' | 'battery' | 'focus';
 
 export interface RowState {
   checked: boolean;
@@ -77,6 +86,10 @@ export function rowState(s: Settings, row: ReactionRow): RowState {
       return { checked: s.reactions.time, disabled: false };
     case 'load':
       return { checked: s.reactions.load, disabled: false };
+    case 'battery':
+      return { checked: s.reactions.battery, disabled: false };
+    case 'focus':
+      return { checked: s.reactions.focus, disabled: false };
   }
 }
 
@@ -133,6 +146,8 @@ export function normalizeSettings(raw: Settings): Settings {
       typing: r.typing ?? d.typing,
       time: r.time ?? d.time,
       load: r.load ?? d.load,
+      battery: r.battery ?? d.battery,
+      focus: r.focus ?? d.focus,
       audioSensitivity: r.audioSensitivity ?? d.audioSensitivity,
     },
   };

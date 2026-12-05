@@ -133,6 +133,10 @@ export interface InputSample {
   keyPresses: number;
   /** Smoothed overall PC load 0..1; null / absent when the reaction is off or it is unavailable. */
   load?: number | null;
+  /** Battery charge 0..1; null / absent on a PC without a battery or while the reaction is off. */
+  battery?: number | null;
+  /** 0 = the desktop is in front, 1 = some application; null / absent while the reaction is off. */
+  focus?: number | null;
 }
 
 /** One sample, shape-checked at runtime: a malformed answer is an error, like a failed request. */
@@ -155,6 +159,9 @@ function isClientRect(v: unknown): boolean {
     isFiniteNumber(c.height)
   );
 }
+
+const isUnitOrAbsent = (v: unknown): boolean =>
+  v == null || (isFiniteNumber(v) && v >= 0 && v <= 1);
 
 /** True for an absent spectrum or exactly `AUDIO_BANDS` integers in 0..=255. */
 export function isBandArray(v: unknown): boolean {
@@ -179,7 +186,9 @@ export function hasInputFields(v: unknown): boolean {
     s.audioPeak >= 0 &&
     s.audioPeak <= 1 &&
     isBandArray(s.audioBands) &&
-    (s.load == null || (isFiniteNumber(s.load) && s.load >= 0 && s.load <= 1)) &&
+    isUnitOrAbsent(s.load) &&
+    isUnitOrAbsent(s.battery) &&
+    isUnitOrAbsent(s.focus) &&
     Number.isInteger(s.keyPresses) &&
     (s.keyPresses as number) >= 0 &&
     typeof s.primary === 'boolean' &&
@@ -202,6 +211,10 @@ export interface Settings {
     time: boolean;
     /** Overall CPU / GPU load percentage. */
     load: boolean;
+    /** Battery charge in percent (a PC without a battery has none). */
+    battery: boolean;
+    /** Whether the desktop or an application is in front: one 0/1 number, never a name. */
+    focus: boolean;
     /** 0..100, 50 = unchanged. */
     audioSensitivity: number;
   };
@@ -215,6 +228,10 @@ export interface Settings {
   firstRunDone: boolean;
   /** Frame rate cap of previews, theme windows and wallpapers: 0 = the display's. */
   frameRate: 0 | 30 | 60;
+  /** On battery, draw at most 30 frames per second. */
+  batteryFps30: boolean;
+  /** On battery below this charge (percent) wallpapers pause; 0 = never. */
+  batteryStopBelow: number;
 }
 
 /** The fields of `Settings` that changed (what `settings_save` takes; see `SettingsPatch` in Rust). */
@@ -228,6 +245,8 @@ export interface SettingsPatch {
   closeAction?: 'tray' | 'quit';
   firstRunDone?: boolean;
   frameRate?: 0 | 30 | 60;
+  batteryFps30?: boolean;
+  batteryStopBelow?: number;
 }
 
 export interface MonitorInfo {
@@ -270,6 +289,11 @@ export const bootstrap = (): Promise<Bootstrap> => invoke<Bootstrap>('bootstrap'
 export const settingsGet = (): Promise<Settings> => invoke<Settings>('settings_get');
 export const settingsSave = (patch: SettingsPatch): Promise<void> =>
   invoke<undefined>('settings_save', { patch });
+/** Whether the app starts with Windows, as the system really treats it (read from the registry). */
+export const autostartGet = (): Promise<boolean> => invoke<boolean>('autostart_get');
+/** Turns start with Windows on or off; answers the state read back. */
+export const autostartSet = (enabled: boolean): Promise<boolean> =>
+  invoke<boolean>('autostart_set', { enabled });
 export const closeAck = (id: number): Promise<void> => invoke<undefined>('close_ack', { id });
 /** Tells the shell each theme's display name (for the tray and dialogs). */
 export const themeTitlesSet = (titles: Record<string, string>): Promise<void> =>
@@ -325,6 +349,35 @@ declare global {
  */
 export function installPause(handler: (paused: boolean) => void): void {
   window.__asciPause = handler;
+}
+
+/** What the battery saver does, as the shell reports it to every page. */
+export interface PowerSaver {
+  /** On battery with the 30 frames limit switched on. */
+  capped: boolean;
+  /** On battery below the user's limit: wallpapers are paused. */
+  stopped: boolean;
+  /** Charge in percent while on battery, else null. */
+  charge: number | null;
+}
+
+declare global {
+  interface Window {
+    /** Called by the Rust side only: the battery saver changed (and once per new window). */
+    __asciPower?: (saver: PowerSaver) => void;
+  }
+}
+
+/** The shell tells each page when the battery saver changes; the shape is checked. */
+export function installPower(handler: (saver: PowerSaver) => void): void {
+  window.__asciPower = (raw: PowerSaver): void => {
+    const c = (raw as Partial<PowerSaver> | null)?.charge;
+    handler({
+      capped: raw?.capped === true,
+      stopped: raw?.stopped === true,
+      charge: typeof c === 'number' && Number.isFinite(c) ? Math.min(100, Math.max(0, c)) : null,
+    });
+  };
 }
 
 // --- own photos and videos as library themes (paths stay in the shell) -------------------------

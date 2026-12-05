@@ -20,6 +20,9 @@ pub struct Cli {
     pub convert_check_spec: Option<PathBuf>,
     /// `--wallpaper`: attach to the desktop as soon as the first frame is drawn.
     pub wallpaper: bool,
+    /// `--autostart`: started by Windows at sign-in: no launcher window, tray only, and the
+    /// wallpapers of the last session come back.
+    pub autostart: bool,
     /// `--debug-marker`: draw a solid marker instead of the test scene (placement checks by eye).
     pub debug_marker: bool,
     /// `--duration <seconds>`: quit by itself after this long (wallpaper demos and measurements).
@@ -71,6 +74,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             }
             "--stats-file" => cli.stats_file = Some(path_arg("--stats-file", &mut it)?),
             "--wallpaper" => cli.wallpaper = true,
+            "--autostart" => cli.autostart = true,
             "--debug-marker" => cli.debug_marker = true,
             "--no-keys" => cli.no_keys = true,
             "--no-audio" => cli.no_audio = true,

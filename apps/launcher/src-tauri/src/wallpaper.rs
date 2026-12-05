@@ -457,7 +457,7 @@ fn foreground_facts(own: HWND) -> Option<Foreground> {
 
 /// True while the session is locked or another secure desktop (UAC prompt, sign-in screen) has the
 /// input: the interactive desktop cannot be opened then.
-fn session_locked() -> bool {
+pub fn session_locked() -> bool {
     // SAFETY: plain call; access to switch desktops is only probed, the handle is closed at once.
     match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_SWITCHDESKTOP) } {
         Ok(desktop) => {
@@ -467,6 +467,26 @@ fn session_locked() -> bool {
         }
         Err(_) => true,
     }
+}
+
+/// The `focus` theme input: 0.0 when the desktop (or nothing) is in front, 1.0 when some
+/// application is. Only the shell classes are ruled out; the class, title and process of the
+/// front window are neither kept nor reported. Pure.
+pub fn focus_value(front_class: Option<&str>) -> f32 {
+    match front_class {
+        Some(c) if !is_shell_class(c) => 1.0,
+        _ => 0.0,
+    }
+}
+
+/// Reads [`focus_value`] for the window in front right now.
+pub fn focus_level() -> f32 {
+    // SAFETY: plain call; a null result means "no foreground window".
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return focus_value(None);
+    }
+    focus_value(Some(&class_of(fg)))
 }
 
 /// True when nobody can see the desktop wallpaper of `own` right now.
@@ -1204,6 +1224,14 @@ mod tests {
         for class in ["", "Chrome_WidgetWin_1", "Notepad", "progman"] {
             assert!(!is_shell_class(class), "{class}");
         }
+    }
+
+    #[test]
+    fn focus_is_one_only_while_an_application_is_in_front() {
+        assert!(focus_value(None).abs() < f32::EPSILON);
+        assert!(focus_value(Some("Progman")).abs() < f32::EPSILON);
+        assert!(focus_value(Some("Shell_TrayWnd")).abs() < f32::EPSILON);
+        assert!((focus_value(Some("Notepad")) - 1.0).abs() < f32::EPSILON);
     }
 
     #[test]

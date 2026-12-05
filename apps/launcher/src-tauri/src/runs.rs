@@ -11,6 +11,7 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::commands::{hwnd_from, on_main};
 use crate::lifecycle;
+use crate::settings::{LastWallpaper, SettingsStore};
 use crate::stats::StatsStore;
 use crate::tray;
 use crate::util::{lock, CmdResult};
@@ -267,6 +268,32 @@ pub fn notify(app: &AppHandle) {
         &serde_json::json!({ "type": "runtime", "snapshot": snapshot }),
     );
     tray::sync(app);
+    remember_wallpapers(app);
+}
+
+/// Keeps which wallpapers run (theme ids and monitors, nothing else) for `--autostart`.
+fn remember_wallpapers(app: &AppHandle) {
+    if lifecycle::restoring() {
+        return;
+    }
+    let mut list: Vec<LastWallpaper> = app
+        .state::<Runs>()
+        .wallpapers()
+        .iter()
+        .filter_map(|r| {
+            r.monitor().map(|monitor| LastWallpaper {
+                theme_id: r.theme_id.clone(),
+                monitor,
+            })
+        })
+        .collect();
+    list.sort_by_key(|w| w.monitor);
+    let store = app.state::<SettingsStore>();
+    if store.get().last_wallpapers != list {
+        if let Err(e) = store.update(|s| s.last_wallpapers = list) {
+            eprintln!("asci-launcher: could not remember the wallpapers: {e}");
+        }
+    }
 }
 
 /// Removes a run and closes its window (a wallpaper window is hidden first so that nothing flashes).

@@ -2,9 +2,12 @@ import { THEMES } from '@asci/themes';
 import { t, themeName, type CopyKey } from './copy';
 import {
   bootstrap,
+  autostartGet,
+  autostartSet,
   closeAck,
   closeDecision,
   installPause,
+  installPower,
   onShellEvent,
   probeCommands,
   reportProbe,
@@ -318,7 +321,24 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   });
   exportDialog.percent = () => converter.exportPercent;
   statusBar.root.append(converter.chip);
-  const settings = new SettingsView({ change: changeSettings });
+  // Start with Windows is not a stored setting: the shell reads the real state from the registry.
+  const readAutostart = (): void => {
+    void autostartGet()
+      .then((on) => settings.setAutostart(on))
+      .catch(() => undefined);
+  };
+  const settings = new SettingsView({
+    change: changeSettings,
+    setAutostart: (on) => {
+      settings.setAutostart(on);
+      void autostartSet(on)
+        .then((real) => settings.setAutostart(real))
+        .catch((err: unknown) => {
+          readAutostart();
+          fail(err);
+        });
+    },
+  });
 
   const win = document.createElement('div');
   win.className = 'win';
@@ -397,6 +417,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     }
   };
   onShellEvent(onEvent);
+  installPower((saver) => dispatch({ type: 'power', saver }));
   installPause((paused) => {
     pagePaused = paused;
     library.setPaused(paused);
@@ -537,8 +558,11 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   const notices = [requested.notice, info.notice].filter((n): n is string => !!n);
   if (notices.length > 0) dispatch({ type: 'notice', text: notices.join(' · ') });
 
+  readAutostart();
   // The last selected theme is remembered (an id, nothing about input).
   store.subscribe((s, p) => {
+    // The user may have switched the entry off in Task Manager meanwhile.
+    if (s.tab !== p.tab && s.tab === 'settings') readAutostart();
     if (s.selectedId !== p.selectedId && s.selectedId !== null) {
       changeSettings((cur) => ({ ...cur, lastTheme: s.selectedId }));
     }
