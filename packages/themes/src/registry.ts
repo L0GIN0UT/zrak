@@ -3,6 +3,8 @@ import { EYE_SCRIPTS, eyeTheme } from './eye';
 import { EYE_PHOTO_SCRIPTS, eyePhotoTheme } from './eye-photo';
 import { RAIN_SCRIPTS, rainTheme } from './rain';
 import { SIGNAL_SCRIPTS, signalTheme } from './signal';
+import { SKULL_SCRIPTS, skullTheme } from './skull';
+import { STATUE_SCRIPTS, statueTheme } from './statue';
 import { SWARM_SCRIPTS, swarmTheme } from './swarm';
 import type { InputScript, ThemeDefinition } from './types';
 
@@ -33,4 +35,6 @@ export const THEMES: Readonly<Record<string, ThemeEntry>> = Object.freeze({
   signal: entry(signalTheme, SIGNAL_SCRIPTS),
   rain: entry(rainTheme, RAIN_SCRIPTS),
   swarm: entry(swarmTheme, SWARM_SCRIPTS),
+  statue: entry(statueTheme, STATUE_SCRIPTS),
+  skull: entry(skullTheme, SKULL_SCRIPTS),
 });

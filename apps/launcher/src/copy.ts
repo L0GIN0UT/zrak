@@ -199,6 +199,8 @@ const THEME_NAMES: Readonly<Record<string, string>> = {
   signal: 'Сигнал',
   rain: 'Дождь',
   swarm: 'Рой',
+  statue: 'Статуя',
+  skull: 'Череп',
 };
 
 /** What each theme is, one sentence. Only what the theme really does; no entry, no sentence. */
@@ -208,6 +210,8 @@ const THEME_DESCRIPTIONS: Readonly<Record<string, string>> = {
   signal: 'Спектр звука из символов: столбцы растут в такт тому, что играет на компьютере.',
   rain: 'Ливень над тёмной водой.',
   swarm: 'Стая частиц: летит за курсором и закручивается вокруг него.',
+  statue: 'Мраморная голова: свет идёт от курсора, при щелчке бегут трещины.',
+  skull: 'Череп во тьме: свет идёт от курсора, челюсть клацает при щелчке.',
 };
 
 export function themeName(id: string, registered: string): string {
@@ -256,6 +260,18 @@ const REACTION_TEXT: Readonly<Record<string, Readonly<Partial<Record<ThemeReacti
       click: 'Взрыв наружу, затем стая собирается',
       audio: 'Стая дышит в такт басам',
       typing: 'Печать тревожит стаю',
+    },
+    statue: {
+      pointer: 'Свет и взгляд идут за курсором',
+      click: 'По мрамору бегут трещины',
+      audio: 'Глаза пульсируют в такт басам',
+      typing: 'Губы дрожат, свет мерцает',
+    },
+    skull: {
+      pointer: 'Свет и огни в глазницах идут за курсором',
+      click: 'Челюсть распахивается и клацает',
+      audio: 'Огни пульсируют в такт басам',
+      typing: 'Зубы стучат в такт печати',
     },
     rain: {
       pointer: 'Зонт: под курсором сухо',
