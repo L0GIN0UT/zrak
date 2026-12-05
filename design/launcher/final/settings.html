@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>asci_render — Настройки</title>
+    <link rel="stylesheet" href="tokens.css?v=13" />
+    <script src="shared.js?v=13" defer></script>
+  </head>
+  <body data-state="idle">
+    <div class="win">
+      <header class="titlebar" data-tab="settings"></header>
+
+      <main class="settings">
+        <div class="col">
+          <h1>Настройки</h1>
+
+          <section aria-labelledby="s-start">
+            <h2 id="s-start">Запуск</h2>
+            <div class="row">
+              <i data-i="power"></i>
+              <div class="lbl">
+                <span>Запускать вместе с Windows</span
+                ><small>Приложение стартует свёрнутым в трей</small>
+              </div>
+              <button
+                role="switch"
+                aria-checked="true"
+                aria-label="Запускать вместе с Windows"
+              ></button>
+            </div>
+            <div class="row child">
+              <i data-i="wallpaper"></i>
+              <div class="lbl">
+                <span>Возвращать обои после входа в Windows</span
+                ><small
+                  >Последняя тема встанет на те же мониторы. Нужен запуск вместе с Windows.</small
+                >
+              </div>
+              <button
+                role="switch"
+                aria-checked="true"
+                aria-label="Возвращать обои после входа в Windows"
+              ></button>
+            </div>
+            <div class="row">
+              <i data-i="close"></i>
+              <div class="lbl">
+                <span>Спрашивать при закрытии окна, если идут обои</span
+                ><small>Выключено: окно сворачивается в трей, обои продолжают идти.</small>
+              </div>
+              <button
+                role="switch"
+                aria-checked="true"
+                aria-label="Спрашивать при закрытии окна, если идут обои"
+              ></button>
+            </div>
+          </section>
+
+          <section aria-labelledby="s-wall">
+            <h2 id="s-wall">Обои</h2>
+            <div class="row">
+              <i data-i="pause"></i>
+              <div class="lbl">
+                <span>Пауза под полноэкранным окном</span
+                ><small>Игры и видео на весь экран не тормозят из-за обоев</small>
+              </div>
+              <button
+                role="switch"
+                aria-checked="true"
+                aria-label="Пауза под полноэкранным окном"
+              ></button>
+            </div>
+            <div class="row">
+              <i data-i="battery"></i>
+              <div class="lbl">
+                <span>Экономить кадры на батарее</span
+                ><small>Обои идут реже, пока ноутбук работает от аккумулятора</small>
+              </div>
+              <button
+                role="switch"
+                aria-checked="true"
+                aria-label="Экономить кадры на батарее"
+              ></button>
+            </div>
+          </section>
+
+          <section aria-labelledby="s-priv">
+            <h2 id="s-priv">Приватность</h2>
+            <div class="row">
+              <i data-i="keys"></i>
+              <div class="lbl">
+                <span>Учитывать скорость набора</span
+                ><small>Темы реагируют на то, как быстро вы печатаете</small>
+              </div>
+              <button
+                role="switch"
+                aria-checked="true"
+                aria-label="Учитывать скорость набора"
+              ></button>
+            </div>
+            <p class="privacy" style="margin-left: 28px">
+              <i data-i="shield"></i>
+              <span
+                >Измеряется только скорость набора. Сами клавиши не читаются, не сохраняются и
+                никуда не отправляются.</span
+              >
+            </p>
+          </section>
+
+          <section aria-labelledby="s-ui">
+            <h2 id="s-ui">Интерфейс</h2>
+            <div class="row">
+              <i data-i="globe"></i>
+              <div class="lbl">
+                <span>Язык</span><small>Применяется после перезапуска окна</small>
+              </div>
+              <select class="field" aria-label="Язык">
+                <option>Как в Windows</option>
+                <option selected>Русский</option>
+                <option>English</option>
+              </select>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <footer class="statusbar">
+        <span class="sp"></span>
+      </footer>
+    </div>
+  </body>
+</html>

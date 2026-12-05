@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Направление B — Тема</title>
+    <link rel="stylesheet" href="tokens.css" />
+    <style>
+      body[data-state='idle'] .seg [data-go='idle'],
+      body[data-state='window'] .seg [data-go='window'],
+      body[data-state='wallpaper'] .seg [data-go='wallpaper'] {
+        background: var(--text);
+        color: var(--bg);
+        font-weight: 700;
+      }
+    </style>
+    <script src="../shared.js" defer></script>
+  </head>
+  <body data-state="window">
+    <div class="win">
+      <header class="titlebar">
+        <div class="brand"><i>▌</i>asci_render</div>
+        <nav class="tabs" aria-label="Разделы">
+          <a class="tab" href="library.html" aria-current="page"
+            ><i data-i="library"></i>Библиотека</a
+          >
+          <a class="tab" href="#"><i data-i="convert"></i>Конвертер</a>
+          <a class="tab" href="#"><i data-i="settings"></i>Настройки</a>
+        </nav>
+        <span class="sp"></span>
+        <div class="tb-act" data-show="wallpaper">
+          <button class="btn stop small hit" data-go="idle">
+            <span class="dot"></span>Обои идут — остановить <kbd>Ctrl Shift W</kbd>
+          </button>
+        </div>
+        <div class="wincontrols">
+          <button aria-label="Свернуть"><i data-i="min"></i></button>
+          <button aria-label="Развернуть"><i data-i="max"></i></button>
+          <button class="close" aria-label="Закрыть"><i data-i="close"></i></button>
+        </div>
+      </header>
+
+      <div class="d-split">
+        <div class="d-left">
+          <div class="crumbs">
+            <a class="btn quiet small hit" href="library.html"><i data-i="back"></i>Темы</a>
+            <h1>Глаз — фото</h1>
+            <span class="sp"></span>
+            <span style="color: var(--text-3); font-size: 12px">168 × 74 символа</span>
+          </div>
+          <section class="stage" aria-label="Предпросмотр">
+            <div class="canvas">
+              <div class="shot" data-hide="idle">
+                <img src="../../../.playwright-mcp/eyep-hover.png" alt="Глаз из символов" />
+              </div>
+              <div class="shot" data-show="idle" style="filter: saturate(0.2) brightness(0.4)">
+                <img src="../../../.playwright-mcp/eyep-hover.png" alt="" />
+              </div>
+              <span class="tag" data-show="window"><span class="dot"></span>идёт в окне</span>
+              <span class="tag" data-show="wallpaper"
+                ><span class="dot"></span>на обоях, монитор 1 — здесь копия</span
+              >
+              <div class="veil" data-show="idle">
+                <span class="tag"><span class="dot off"></span>остановлено</span>
+                <button class="btn primary" data-go="window">
+                  <i data-i="play"></i>Запустить в окне
+                </button>
+              </div>
+            </div>
+          </section>
+          <div class="transport">
+            <div class="seg" role="group" aria-label="Состояние">
+              <button data-go="idle" aria-label="Остановлено">
+                <i data-i="stop"></i>Остановлено
+              </button>
+              <button data-go="window"><i data-i="window"></i>В окне</button>
+              <button data-go="wallpaper"><i data-i="wallpaper"></i>На обоях</button>
+            </div>
+            <p class="state" data-show="idle">Ничего не запущено. Рабочий стол как обычно.</p>
+            <p class="state" data-show="window">Тема идёт в этом окне. Обои не тронуты.</p>
+            <p class="state" data-show="wallpaper">
+              Тема на обоях монитора 1. Остановить: <kbd>Ctrl Shift W</kbd> или значок в трее.
+            </p>
+          </div>
+        </div>
+
+        <aside class="side" aria-label="Настройки темы">
+          <section class="sec">
+            <h2>Реакции <span>что тема слышит</span></h2>
+            <div class="row">
+              <i data-i="cursor"></i>
+              <div class="lbl"><span>Курсор</span><small>Зрачок следит за указателем</small></div>
+              <button role="switch" aria-checked="true" aria-label="Курсор"></button>
+            </div>
+            <div class="row">
+              <i data-i="click"></i>
+              <div class="lbl"><span>Клики</span><small>Помехи при щелчке</small></div>
+              <button role="switch" aria-checked="true" aria-label="Клики"></button>
+            </div>
+            <div class="row">
+              <i data-i="sound"></i>
+              <div class="lbl"><span>Звук</span><small>Громкость системного звука</small></div>
+              <button role="switch" aria-checked="true" aria-label="Звук"></button>
+            </div>
+            <div class="param">
+              <label for="sens">Чувствительность к звуку</label>
+              <input id="sens" type="range" min="0" max="100" value="60" /><input
+                type="number"
+                min="0"
+                max="100"
+                value="60"
+                aria-label="Чувствительность, число"
+              />
+            </div>
+            <div class="row">
+              <i data-i="keys"></i>
+              <div class="lbl">
+                <span>Скорость набора</span><small>Моргание чаще, пока вы печатаете</small>
+              </div>
+              <button role="switch" aria-checked="false" aria-label="Скорость набора"></button>
+            </div>
+            <p class="privacy">
+              <i data-i="shield"></i
+              ><span
+                >Измеряется только скорость набора. Сами клавиши не читаются и не сохраняются.</span
+              >
+            </p>
+          </section>
+          <section class="sec">
+            <h2>Обои <span>монитор и экономия</span></h2>
+            <div class="row">
+              <i data-i="monitor"></i>
+              <div class="lbl">
+                <select aria-label="Монитор">
+                  <option>Монитор 1 — 2560 × 1600 (основной)</option>
+                  <option>Монитор 2 — 1920 × 1080</option>
+                  <option>Все мониторы</option>
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <i data-i="pause"></i>
+              <div class="lbl">
+                <span>Пауза под полноэкранным окном</span><small>Игры и видео не тормозят</small>
+              </div>
+              <button
+                role="switch"
+                aria-checked="true"
+                aria-label="Пауза под полноэкранным окном"
+              ></button>
+            </div>
+            <div class="row">
+              <i data-i="battery"></i>
+              <div class="lbl">
+                <span>Экономия на батарее</span
+                ><small>Меньше кадров при питании от аккумулятора</small>
+              </div>
+              <button role="switch" aria-checked="true" aria-label="Экономия на батарее"></button>
+            </div>
+          </section>
+        </aside>
+      </div>
+
+      <footer class="statusbar">
+        <span class="live" data-show="wallpaper"
+          ><span class="dot"></span>Обои идут: Глаз — фото, монитор 1</span
+        >
+        <span class="live" data-show="window idle"
+          ><span class="dot off"></span>Обои выключены</span
+        >
+        <span class="sp"></span>
+        <span>Изменения видны сразу, кнопки «Применить» нет</span>
+      </footer>
+    </div>
+  </body>
+</html>

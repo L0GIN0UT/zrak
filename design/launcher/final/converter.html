@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>asci_render — Конвертер</title>
+    <link rel="stylesheet" href="tokens.css?v=13" />
+    <script src="shared.js?v=13" defer></script>
+  </head>
+  <body data-state="idle" data-cv="ready">
+    <div class="win">
+      <header class="titlebar" data-tab="converter"></header>
+
+      <div class="c-split">
+        <div class="d-left">
+          <div class="cv-top" data-when="cv!=empty|badfile">
+            <i data-i="file"></i>
+            <span class="name mid-trunc" id="cv-name"
+              ><span id="nm-h"></span><span id="nm-t"></span
+            ></span>
+            <span class="meta num" id="cv-meta"></span>
+            <button class="btn small" data-cv-go="empty">
+              <i data-i="folder"></i>Другой файл <kbd>Ctrl O</kbd>
+            </button>
+          </div>
+          <div class="cv-top" data-when="cv=empty|badfile">
+            <span class="dim">Файл не выбран</span>
+          </div>
+
+          <section class="stage" aria-label="Предпросмотр">
+            <div class="canvas out" id="out" data-fit="fill" data-when="cv!=empty|badfile">
+              <div class="shot">
+                <img src="../../../.playwright-mcp/eyep-calm.png" alt="Предпросмотр результата" />
+              </div>
+              <span class="tag" id="out-tag">предпросмотр</span>
+              <span class="meta num" id="out-meta">168 × 74</span>
+            </div>
+            <div
+              class="drop"
+              data-when="cv=empty"
+              tabindex="0"
+              role="button"
+              aria-label="Выбрать файл"
+            >
+              <pre aria-hidden="true">
+. : * + * : .
+: + # % # + :
+. : * + * : .</pre>
+              <h2>Бросьте видео или фото сюда</h2>
+              <p>Результат появится сразу, настраивать ничего не нужно.</p>
+              <button class="btn lg"><i data-i="folder"></i>Выбрать файл <kbd>Ctrl O</kbd></button>
+            </div>
+            <div class="drop" data-when="cv=badfile" role="alert" style="border-color: var(--warn)">
+              <i data-i="alert" style="color: var(--warn); width: 24px; height: 24px"></i>
+              <h2 style="max-width: 36ch">Не удалось открыть «презентация_финал_v3.mkv»</h2>
+              <p style="max-width: 48ch">
+                Файл повреждён или в формате, который приложение не читает. Попробуйте другой файл.
+              </p>
+              <div style="display: flex; gap: var(--sp-2)">
+                <button class="btn lg" data-cv-go="empty">
+                  <i data-i="folder"></i>Выбрать другой файл
+                </button>
+                <button class="btn lg quiet">Подробности</button>
+              </div>
+            </div>
+            <div class="alert float" data-when="cv=failed" role="alert">
+              <i data-i="alert"></i>
+              <div class="msg">
+                <b>Экспорт не удался на 37 %</b>
+                <span>ffmpeg завершился с ошибкой. Файл не создан, исходник не тронут.</span>
+              </div>
+              <div class="btns">
+                <button class="btn small warn" data-cv-go="exporting">
+                  <i data-i="refresh"></i>Повторить
+                </button>
+                <button class="btn small">Копировать журнал</button>
+              </div>
+            </div>
+          </section>
+
+          <div class="transport" data-when="cv!=empty|badfile case!=photo">
+            <div class="scrub">
+              <button class="btn" aria-label="Пауза"><i data-i="pause"></i></button>
+              <span class="num dim" style="font-size: 12px">0:04</span>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value="27"
+                aria-label="Позиция"
+                style="--fill: 27%"
+              />
+              <span class="num dim" style="font-size: 12px" id="cv-dur"></span>
+            </div>
+          </div>
+          <div class="transport" data-when="cv=empty|badfile">
+            <p class="state">
+              Поддерживаются видео и фото. Файл остаётся на диске, копия не делается.
+            </p>
+          </div>
+          <div class="transport" data-when="cv!=empty|badfile case=photo">
+            <p class="state">Фото: один кадр, без ползунка времени и звука.</p>
+          </div>
+        </div>
+
+        <aside class="c-side" aria-label="Параметры">
+          <div class="scroll">
+            <p class="style-note" data-when="cv=empty">Сначала выберите файл.</p>
+            <p class="style-note" data-when="cv=exporting">Стиль закреплён до конца экспорта.</p>
+            <div class="style-scroll">
+              <section class="sec">
+                <h2>Стиль</h2>
+                <h3>Палитра</h3>
+                <div class="swatches" role="radiogroup" aria-label="Палитра">
+                  <button
+                    class="sw"
+                    role="radio"
+                    aria-checked="true"
+                    data-group="pal"
+                    style="
+                      --pal: linear-gradient(
+                        90deg,
+                        #14070a 0 25%,
+                        #b81f38 25% 50%,
+                        #ff5468 50% 75%,
+                        #f6e9e6 75%
+                      );
+                    "
+                  >
+                    <i></i>Кармин
+                  </button>
+                  <button
+                    class="sw"
+                    role="radio"
+                    aria-checked="false"
+                    data-group="pal"
+                    style="
+                      --pal: linear-gradient(
+                        90deg,
+                        #000 0 25%,
+                        #555 25% 50%,
+                        #aaa 50% 75%,
+                        #fff 75%
+                      );
+                    "
+                  >
+                    <i></i>Моно
+                  </button>
+                  <button
+                    class="sw"
+                    role="radio"
+                    aria-checked="false"
+                    data-group="pal"
+                    style="
+                      --pal: linear-gradient(
+                        90deg,
+                        #120a02 0 25%,
+                        #8a4b05 25% 50%,
+                        #ffb454 50% 75%,
+                        #fff1d6 75%
+                      );
+                    "
+                  >
+                    <i></i>Янтарь
+                  </button>
+                  <button
+                    class="sw"
+                    role="radio"
+                    aria-checked="false"
+                    data-group="pal"
+                    style="
+                      --pal: linear-gradient(
+                        90deg,
+                        #3a6ea5 0 25%,
+                        #c4563a 25% 50%,
+                        #e8c547 50% 75%,
+                        #5aa469 75%
+                      );
+                    "
+                  >
+                    <i></i>Цвета файла
+                  </button>
+                </div>
+                <h3>Детализация</h3>
+                <div
+                  class="seg sm"
+                  id="detseg"
+                  role="radiogroup"
+                  aria-label="Детализация"
+                  style="width: 100%; grid-auto-columns: 1fr"
+                >
+                  <button role="radio" aria-checked="false" data-det="112">Низкая</button>
+                  <button role="radio" aria-checked="true" data-det="168">Средняя</button>
+                  <button role="radio" aria-checked="false" data-det="224">Высокая</button>
+                </div>
+                <div class="param" style="margin-top: var(--sp-2)">
+                  <label for="cols"
+                    >Столбцов <span class="num" id="cols-lbl">168 × 74 символа</span></label
+                  >
+                  <input id="cols" type="range" min="80" max="240" value="168" />
+                  <input
+                    type="number"
+                    min="80"
+                    max="240"
+                    value="168"
+                    aria-label="Столбцов, число"
+                  />
+                </div>
+                <h3>Символы</h3>
+                <div
+                  class="seg sm"
+                  role="radiogroup"
+                  aria-label="Набор символов"
+                  style="width: 100%; grid-auto-columns: 1fr"
+                >
+                  <button role="radio" aria-checked="true" data-group="cs">Символы</button>
+                  <button role="radio" aria-checked="false" data-group="cs">Расширенный</button>
+                  <button role="radio" aria-checked="false" data-group="cs">Весь ASCII</button>
+                </div>
+                <h3>Помехи</h3>
+                <div class="param">
+                  <label for="fx">Сила помех <span>0 — чисто</span></label>
+                  <input id="fx" type="range" min="0" max="100" value="25" />
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value="25"
+                    aria-label="Сила помех, число"
+                  />
+                </div>
+                <button class="disc" aria-expanded="false" data-toggle="adv">
+                  <i data-i="chevron"></i>Ещё: контраст деталей, блики, растр
+                </button>
+                <div id="adv" hidden>
+                  <div class="param">
+                    <label for="det">Контраст деталей</label>
+                    <input id="det" type="range" min="0" max="100" value="50" />
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value="50"
+                      aria-label="Контраст деталей, число"
+                    />
+                  </div>
+                  <div class="param">
+                    <label for="sh">Мягкие блики</label>
+                    <input id="sh" type="range" min="0" max="100" value="30" />
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value="30"
+                      aria-label="Мягкие блики, число"
+                    />
+                  </div>
+                  <div class="param">
+                    <label for="di">Растр</label>
+                    <input id="di" type="range" min="0" max="100" value="0" />
+                    <input type="number" min="0" max="100" value="0" aria-label="Растр, число" />
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <div class="exportbox" aria-label="Экспорт">
+            <h2>Экспорт</h2>
+
+            <div data-when="cv=ready|empty|badfile|failed" style="display: contents">
+              <div class="presets" role="radiogroup" aria-label="Для чего экспорт">
+                <button class="preset" role="radio" aria-checked="true" data-preset="0">
+                  <b></b><small></small>
+                </button>
+                <button class="preset" role="radio" aria-checked="false" data-preset="1">
+                  <b></b><small></small>
+                </button>
+              </div>
+              <select class="preset-select" id="preset-sel" aria-label="Для чего экспорт">
+                <option></option>
+                <option></option>
+              </select>
+              <div class="fields2">
+                <label
+                  ><span class="lbl">Размер</span>
+                  <select id="size" aria-label="Размер кадра">
+                    <option value="16/9">1920×1080</option>
+                    <option value="9/16">1080×1920</option>
+                    <option value="16/9b">1280×720</option>
+                    <option value="src">Как у файла</option>
+                  </select>
+                </label>
+                <div class="fitwrap">
+                  <span class="lbl">Кадр</span>
+                  <div class="seg sm tight" role="radiogroup" aria-label="Как поместить в кадр">
+                    <button role="radio" aria-checked="false" data-group="fit" data-fit="fit">
+                      Вписать
+                    </button>
+                    <button role="radio" aria-checked="true" data-group="fit" data-fit="fill">
+                      Заполнить
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div class="fields2" data-when="case!=photo">
+                <label
+                  ><span class="lbl">Кадров в секунду</span>
+                  <select aria-label="Кадров в секунду">
+                    <option>24</option>
+                    <option selected>30</option>
+                    <option>60</option>
+                  </select>
+                </label>
+                <div class="rangebox" id="audiorow">
+                  <span id="audio-lbl">Звук из файла</span>
+                  <button
+                    role="switch"
+                    id="audio-sw"
+                    aria-checked="true"
+                    aria-label="Оставить звук"
+                  ></button>
+                </div>
+              </div>
+              <p class="sumline" id="sumline"></p>
+              <p class="sumline path" id="pathline"></p>
+              <button
+                class="btn primary two"
+                id="exp-btn"
+                data-cv-go="exporting"
+                data-when="cv=ready|failed"
+              >
+                <span id="exp-t">Экспортировать MP4</span><small class="num" id="exp-s"></small>
+              </button>
+              <button class="btn primary two" aria-disabled="true" data-when="cv=empty|badfile">
+                Экспортировать<small>выберите файл</small>
+              </button>
+            </div>
+
+            <div data-when="cv=exporting" style="display: grid; gap: var(--sp-3)">
+              <div
+                class="bar"
+                role="progressbar"
+                aria-valuenow="37"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-label="Экспорт"
+              >
+                <i style="--p: 37%"></i>
+              </div>
+              <p class="sumline num">
+                <b style="color: var(--text)">37 %</b> · осталось ≈ 12 с · кадр 167 из 450
+              </p>
+              <p class="sumline path" id="pathline2"></p>
+              <button class="btn lg" id="cancel-btn" style="width: 100%">
+                <i data-i="close"></i>Отменить экспорт <kbd>Esc</kbd>
+              </button>
+            </div>
+
+            <div data-when="cv=done" style="display: grid; gap: var(--sp-3)">
+              <div class="alert done">
+                <i data-i="check"></i>
+                <div class="msg">
+                  <b id="done-name">Готово</b><span class="num" id="done-meta"></span>
+                </div>
+              </div>
+              <button class="btn primary" style="width: 100%">
+                <i data-i="folder"></i>Показать в папке
+              </button>
+              <div style="display: flex; gap: var(--sp-2)">
+                <button class="btn" style="flex: 1">В библиотеку</button>
+                <button class="btn" style="flex: 1" data-cv-go="ready">Ещё раз</button>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <footer class="statusbar">
+        <span class="sp"></span>
+        <span class="hints"><kbd>Ctrl O</kbd> выбрать файл · <kbd>Ctrl E</kbd> экспорт</span>
+      </footer>
+    </div>
+  </body>
+</html>

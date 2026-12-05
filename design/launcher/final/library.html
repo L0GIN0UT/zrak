@@ -1,0 +1,539 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>asci_render — Библиотека</title>
+    <link rel="stylesheet" href="tokens.css?v=13" />
+    <script src="shared.js?v=13" defer></script>
+  </head>
+  <body data-state="idle" data-lib="default" data-run="wallpaper">
+    <div class="win">
+      <header class="titlebar" data-tab="library"></header>
+
+      <div class="split">
+        <section class="list" aria-label="Библиотека">
+          <div class="list-head">
+            <span>Библиотека · <span id="count" class="num">5</span></span>
+          </div>
+          <div class="list-tools" id="searchrow" hidden>
+            <div class="search">
+              <i data-i="search"></i>
+              <input
+                id="q"
+                type="search"
+                placeholder="Найти в библиотеке"
+                aria-label="Найти в библиотеке"
+                autocomplete="off"
+              />
+              <kbd>Ctrl F</kbd>
+            </div>
+            <div
+              class="seg sm"
+              id="kindrow"
+              role="radiogroup"
+              aria-label="Показать"
+              style="width: 100%; grid-auto-columns: 1fr"
+              data-when="lib=many"
+            >
+              <button role="radio" aria-checked="true" data-kf="all">
+                Все <span class="num" id="kc-all"></span>
+              </button>
+              <button role="radio" aria-checked="false" data-kf="theme">
+                Темы <span class="num" id="kc-theme"></span>
+              </button>
+              <button role="radio" aria-checked="false" data-kf="file">
+                Файлы <span class="num" id="kc-file"></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="list-scroll" role="listbox" aria-label="Библиотека">
+            <div class="empty" data-when="lib=empty">
+              <pre aria-hidden="true">
+. : . : .
+: . + . :
+. : . : .</pre>
+              <h2>В библиотеке пусто</h2>
+              <p>
+                Здесь будут темы, которые реагируют на курсор, звук и набор, и ваши файлы из
+                Конвертера. Начните с фото или видео.
+              </p>
+              <a class="btn" href="converter.html"><i data-i="convert"></i>Открыть Конвертер</a>
+            </div>
+
+            <div data-when="lib!=empty">
+              <button
+                class="item"
+                role="option"
+                aria-selected="true"
+                tabindex="0"
+                data-kind="theme"
+                data-name="Глаз — фото"
+                data-peek="frames:eyep-calm,eyep-hover,eyep-blink,eyep-click02"
+                data-rx="cursor+ click+ sound+ keys-"
+                data-desc="Красный глаз из фотографии следит за курсором, слушает звук системы и рвётся помехами при щелчке."
+              >
+                <span class="th"
+                  ><span class="shot"
+                    ><img src="../../../.playwright-mcp/eyep-hover.png" alt="" /></span
+                ></span>
+                <span class="t"
+                  ><strong>Глаз — фото</strong
+                  ><span class="sub"><span class="rxhost" style="display: contents"></span></span
+                ></span>
+              </button>
+              <button
+                class="item"
+                role="option"
+                aria-selected="false"
+                tabindex="-1"
+                data-kind="theme"
+                data-name="Глаз — классика"
+                data-peek="frames:eye3-sweep-t03,eye3-sweep-t06,eye3-sweep-t09,eye3-sweep-t13"
+                data-rx="cursor+ click+ sound- keys-"
+                data-desc="Глаз, нарисованный символами: зрачок идёт за курсором, веко падает при быстром движении."
+              >
+                <span class="th"
+                  ><span class="shot"
+                    ><img src="../../../.playwright-mcp/eye3-pose-calm-t15.png" alt="" /></span
+                ></span>
+                <span class="t"
+                  ><strong>Глаз — классика</strong
+                  ><span class="sub"><span class="rxhost" style="display: contents"></span></span
+                ></span>
+              </button>
+              <button
+                class="item"
+                role="option"
+                aria-selected="false"
+                tabindex="-1"
+                data-kind="theme"
+                data-name="Сигнал"
+                data-peek="glyph:signal"
+                data-rx="cursor- click- sound+ keys-"
+                data-desc="Столбцы из символов растут и падают в такт тому, что играет на компьютере."
+              >
+                <span class="th">
+                  <pre
+                    class="ph"
+                    data-glyphs
+                    data-cols="32"
+                    data-rows="12"
+                    data-seed="4"
+                    data-ramp=" .:-=+*#%@"
+                  ></pre>
+                </span>
+                <span class="t"
+                  ><strong>Сигнал</strong
+                  ><span class="sub"><span class="rxhost" style="display: contents"></span></span
+                ></span>
+              </button>
+              <button
+                class="item"
+                role="option"
+                aria-selected="false"
+                tabindex="-1"
+                data-kind="theme"
+                data-name="Ночной город с неоновыми вывесками, дождём и отражениями в лужах (широкий формат)"
+                data-peek="none"
+                data-rx="cursor+ click+ sound+ keys+"
+                data-desc="Тема без готового превью: оно появится после первого запуска."
+              >
+                <span class="th">
+                  <pre
+                    class="ph"
+                    data-glyphs
+                    data-cols="32"
+                    data-rows="12"
+                    data-mode="noise"
+                    data-seed="9"
+                  ></pre>
+                </span>
+                <span class="t"
+                  ><strong
+                    title="Ночной город с неоновыми вывесками, дождём и отражениями в лужах (широкий формат)"
+                    >Ночной город с неоновыми вывесками, дождём и отражениями в лужах (широкий
+                    формат)</strong
+                  ><span class="sub"><span class="rxhost" style="display: contents"></span></span
+                ></span>
+              </button>
+              <button
+                class="item static"
+                role="option"
+                aria-selected="false"
+                tabindex="-1"
+                data-kind="file"
+                data-name="Портрет.jpg"
+                data-peek="still:eye3-pose-threat-t15.png"
+                data-rx=""
+                data-desc="Фото из Конвертера. На обоях показывается как картинка, без реакций."
+              >
+                <span class="th"
+                  ><span class="shot"
+                    ><img src="../../../.playwright-mcp/eye3-pose-threat-t15.png" alt="" /></span
+                ></span>
+                <span class="t"
+                  ><strong>Портрет.jpg</strong
+                  ><span class="sub"><span class="cut">файл · фото</span></span></span
+                >
+              </button>
+              <span id="more-items" data-when="lib=many" style="display: contents"></span>
+              <div class="empty" id="noresults" hidden style="padding: var(--sp-5) var(--sp-4)">
+                <h2>Ничего не найдено</h2>
+                <p>В библиотеке нет «<span id="nr-q"></span>».</p>
+                <button class="btn small" id="nr-clear">Сбросить поиск</button>
+              </div>
+
+              <button class="group-btn" id="soon-btn" aria-expanded="false" data-toggle="soon">
+                <i data-i="chevron"></i>Скоро · 3
+              </button>
+              <div id="soon" hidden>
+                <button
+                  class="item soon"
+                  role="option"
+                  aria-selected="false"
+                  aria-disabled="true"
+                  tabindex="-1"
+                  data-kind="theme"
+                  data-name="Ливень"
+                  data-rx="sound+ keys+"
+                >
+                  <span class="th">
+                    <pre
+                      class="ph"
+                      data-glyphs
+                      data-cols="32"
+                      data-rows="12"
+                      data-mode="noise"
+                      data-seed="3"
+                      data-ramp=" .'`,:;|!1"
+                    ></pre>
+                  </span>
+                  <span class="t"
+                    ><strong>Ливень</strong
+                    ><span class="sub"
+                      ><span class="rxhost" style="display: contents"></span
+                      ><span class="tag run">скоро</span></span
+                    ></span
+                  >
+                </button>
+                <button
+                  class="item soon"
+                  role="option"
+                  aria-selected="false"
+                  aria-disabled="true"
+                  tabindex="-1"
+                  data-kind="theme"
+                  data-name="Рой"
+                  data-rx="cursor+ click+"
+                >
+                  <span class="th">
+                    <pre
+                      class="ph"
+                      data-glyphs
+                      data-cols="32"
+                      data-rows="12"
+                      data-mode="noise"
+                      data-seed="5"
+                      data-ramp=" -=+*"
+                    ></pre>
+                  </span>
+                  <span class="t"
+                    ><strong>Рой</strong
+                    ><span class="sub"
+                      ><span class="rxhost" style="display: contents"></span
+                      ><span class="tag run">скоро</span></span
+                    ></span
+                  >
+                </button>
+                <button
+                  class="item soon"
+                  role="option"
+                  aria-selected="false"
+                  aria-disabled="true"
+                  tabindex="-1"
+                  data-kind="theme"
+                  data-name="Лицо"
+                  data-rx="cursor+ click- sound- keys- time~"
+                >
+                  <span class="th">
+                    <pre class="ph" data-glyphs data-cols="32" data-rows="12" data-seed="11"></pre>
+                  </span>
+                  <span class="t"
+                    ><strong>Лицо</strong
+                    ><span class="sub"
+                      ><span class="rxhost" style="display: contents"></span
+                      ><span class="tag run">скоро</span></span
+                    ></span
+                  >
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="list-foot">
+            <div class="dropbar" role="button" tabindex="0">
+              <i data-i="upload"></i>
+              <span><b>Файл → ASCII</b>Бросьте видео или фото сюда или <kbd>Ctrl O</kbd></span>
+            </div>
+          </div>
+        </section>
+
+        <div class="stage-col">
+          <section class="stage" aria-label="Предпросмотр">
+            <div class="canvas">
+              <div class="shot" id="big-shot" data-when="lib!=empty">
+                <img
+                  id="big-img"
+                  src="../../../.playwright-mcp/eyep-hover.png"
+                  alt="Живой предпросмотр темы"
+                />
+              </div>
+              <pre
+                class="ph"
+                id="big-ph"
+                data-glyphs
+                data-cols="90"
+                data-rows="30"
+                data-mode="noise"
+                data-seed="9"
+                style="font-size: 9px; line-height: 9px; color: #4d6672"
+                hidden
+              ></pre>
+              <span class="tag" data-when="lib!=empty"><span class="dot"></span>предпросмотр</span>
+              <span class="meta" data-when="lib!=empty">168 × 74</span>
+              <div class="veil" data-when="lib=empty">
+                <pre class="ph" style="position: static; font-size: 12px; line-height: 12px">
+. : . : . : .
+: . + * + . :
+. : . : . : .</pre>
+                <p>В библиотеке пусто. Выберите файл в Конвертере.</p>
+              </div>
+            </div>
+            <div class="alert float" data-show="failed" role="alert">
+              <i data-i="alert"></i>
+              <div class="msg">
+                <b>Не удалось поставить на обои</b>
+                <span
+                  >Windows не позволил показать обои под значками. Рабочий стол не изменён.</span
+                >
+              </div>
+              <div class="btns">
+                <button class="btn small warn" data-go="wallpaper">
+                  <i data-i="refresh"></i>Повторить
+                </button>
+                <button class="btn small" data-go="window">В окне</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="info" data-when="lib!=empty" aria-label="Выбранная тема">
+            <div class="info-top">
+              <h1 id="info-name">Глаз — фото</h1>
+              <span class="tag" id="info-kind">тема</span>
+              <span class="sp"></span>
+              <button
+                class="btn small"
+                id="clean-toggle"
+                aria-pressed="false"
+                title="Чистый режим: только картинка (F)"
+              >
+                <i data-i="expand"></i><span class="lbl-long">Чистый режим</span> <kbd>F</kbd>
+              </button>
+              <button
+                class="btn small"
+                id="drawer-toggle"
+                aria-pressed="true"
+                aria-expanded="true"
+                aria-controls="drawer"
+                title="Реакции и обои (Ctrl ])"
+              >
+                <i data-i="panel"></i>Реакции <kbd>Ctrl ]</kbd>
+              </button>
+            </div>
+            <p id="info-desc">
+              Красный глаз из фотографии следит за курсором, слушает звук системы и рвётся помехами
+              при щелчке.
+            </p>
+            <div id="rxwrap"><div class="rxlist" id="rxlist" aria-label="Реагирует на"></div></div>
+            <div class="runctl">
+              <div class="seg" role="radiogroup" aria-label="Где идёт тема">
+                <button
+                  role="radio"
+                  aria-checked="false"
+                  tabindex="-1"
+                  data-go="idle"
+                  title="Остановить тему"
+                >
+                  <i data-i="stop"></i>Остановлено
+                </button>
+                <button
+                  role="radio"
+                  aria-checked="false"
+                  tabindex="-1"
+                  data-go="window"
+                  title="Запустить в отдельном окне (Enter)"
+                >
+                  <i data-i="window"></i>В окне
+                </button>
+                <button
+                  role="radio"
+                  aria-checked="false"
+                  tabindex="-1"
+                  data-go="wallpaper"
+                  title="Поставить на обои (Shift Enter)"
+                >
+                  <i data-i="wallpaper"></i><span id="wp-label">На обоях</span
+                  ><span class="mon"> · монитор 1</span>
+                </button>
+              </div>
+              <label class="monsel"
+                ><i data-i="monitor"></i>
+                <select id="monsel" aria-label="Монитор для обоев">
+                  <option value="1">Монитор 1 (основной)</option>
+                  <option value="2">Монитор 2</option>
+                  <option value="all">Все мониторы</option>
+                </select>
+              </label>
+              <span class="sr" id="runstate-sr" aria-live="polite"></span>
+            </div>
+            <p class="state" id="runhint"></p>
+          </section>
+        </div>
+
+        <aside class="side" id="drawer" aria-label="Реакции и обои">
+          <section class="sec">
+            <h2>Реакции</h2>
+            <div id="rx-sections">
+              <h3>Указатель</h3>
+              <div class="row">
+                <i data-i="cursor"></i>
+                <div class="lbl"><span>Курсор</span><small>Зрачок следит за указателем</small></div>
+                <button
+                  role="switch"
+                  data-rxs="cursor"
+                  aria-checked="true"
+                  aria-label="Курсор"
+                ></button>
+              </div>
+              <div class="row">
+                <i data-i="click"></i>
+                <div class="lbl"><span>Клики</span><small>Помехи при щелчке</small></div>
+                <button
+                  role="switch"
+                  data-rxs="click"
+                  aria-checked="true"
+                  aria-label="Клики"
+                ></button>
+              </div>
+              <h3>Звук и ввод</h3>
+              <div class="row">
+                <i data-i="sound"></i>
+                <div class="lbl"><span>Звук</span><small>Громкость системного звука</small></div>
+                <button
+                  role="switch"
+                  data-rxs="sound"
+                  aria-checked="true"
+                  aria-label="Звук"
+                ></button>
+              </div>
+              <div class="param indent">
+                <label for="sens">Чувствительность <span class="num">60</span></label>
+                <input id="sens" type="range" min="0" max="100" value="60" />
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  value="60"
+                  aria-label="Чувствительность, число"
+                />
+              </div>
+              <div class="row" id="keys-row">
+                <i data-i="keys"></i>
+                <div class="lbl">
+                  <span>Набор</span><small id="keys-hint">Скорость печати: моргание чаще</small>
+                </div>
+                <button
+                  role="switch"
+                  data-rxs="keys"
+                  aria-checked="false"
+                  aria-label="Набор"
+                ></button>
+              </div>
+              <p class="privacy">
+                <i data-i="shield"></i>
+                <span
+                  >Измеряется только скорость набора. Сами клавиши не читаются и не сохраняются.
+                  <a href="settings.html">Настройки</a></span
+                >
+              </p>
+              <button class="disc" aria-expanded="false" data-toggle="soon-rx">
+                <i data-i="chevron"></i>Скоро · 2
+              </button>
+              <div id="soon-rx" hidden>
+                <div class="row na">
+                  <i data-i="time"></i>
+                  <div class="lbl">
+                    <span>Время суток</span><small>Тема меняется от утра к ночи</small>
+                  </div>
+                  <button
+                    role="switch"
+                    aria-checked="false"
+                    aria-disabled="true"
+                    aria-label="Время суток, скоро"
+                  ></button>
+                </div>
+                <div class="row na">
+                  <i data-i="load"></i>
+                  <div class="lbl">
+                    <span>Нагрузка ПК</span><small>Процессор и видеокарта влияют на картинку</small>
+                  </div>
+                  <button
+                    role="switch"
+                    aria-checked="false"
+                    aria-disabled="true"
+                    aria-label="Нагрузка ПК, скоро"
+                  ></button>
+                </div>
+              </div>
+            </div>
+            <p class="dim" id="rx-none" hidden style="font-size: 12px; line-height: 16px">
+              У файла нет реакций: он идёт как картинка.
+            </p>
+          </section>
+          <section class="sec" style="border-bottom: 0">
+            <h2>Обои <span>для всех тем</span></h2>
+            <div class="row">
+              <i data-i="pause"></i>
+              <div class="lbl">
+                <span>Пауза под полноэкранным окном</span><small>Игры и видео не тормозят</small>
+              </div>
+              <button
+                role="switch"
+                aria-checked="true"
+                aria-label="Пауза под полноэкранным окном"
+              ></button>
+            </div>
+            <div class="row">
+              <i data-i="battery"></i>
+              <div class="lbl">
+                <span>Экономить кадры на батарее</span><small>Обои идут реже без розетки</small>
+              </div>
+              <button
+                role="switch"
+                aria-checked="true"
+                aria-label="Экономить кадры на батарее"
+              ></button>
+            </div>
+          </section>
+        </aside>
+      </div>
+
+      <footer class="statusbar">
+        <span class="sp"></span>
+        <span class="hints"><kbd>Enter</kbd> В окне · <kbd>Shift Enter</kbd> На обоях</span>
+      </footer>
+    </div>
+    <span class="cleanchip"><kbd>Esc</kbd> выйти из чистого режима</span>
+  </body>
+</html>

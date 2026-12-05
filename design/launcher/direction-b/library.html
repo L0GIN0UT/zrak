@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Направление B — Библиотека</title>
+    <link rel="stylesheet" href="tokens.css" />
+    <script src="../shared.js" defer></script>
+  </head>
+  <body data-state="wallpaper">
+    <div class="win">
+      <header class="titlebar">
+        <div class="brand"><i>▌</i>asci_render</div>
+        <nav class="tabs" aria-label="Разделы">
+          <a class="tab" href="library.html" aria-current="page"
+            ><i data-i="library"></i>Библиотека</a
+          >
+          <a class="tab" href="#"><i data-i="convert"></i>Конвертер</a>
+          <a class="tab" href="#"><i data-i="settings"></i>Настройки</a>
+        </nav>
+        <span class="sp"></span>
+        <div class="tb-act" data-show="wallpaper">
+          <button class="btn stop small hit" data-go="idle">
+            <span class="dot"></span>Обои идут — остановить <kbd>Ctrl Shift W</kbd>
+          </button>
+        </div>
+        <div class="wincontrols">
+          <button aria-label="Свернуть"><i data-i="min"></i></button>
+          <button aria-label="Развернуть"><i data-i="max"></i></button>
+          <button class="close" aria-label="Закрыть"><i data-i="close"></i></button>
+        </div>
+      </header>
+
+      <div class="split">
+        <section class="list" aria-label="Темы">
+          <div class="list-head">
+            <span>Темы — 5</span><span style="font-size: 12px; color: var(--text-3)">3 готовы</span>
+          </div>
+          <div class="list-scroll" role="listbox" aria-label="Список тем">
+            <div class="dropbar" role="button" tabindex="0">
+              <i data-i="upload"></i>
+              <span><b>Файл → ASCII</b>Бросьте видео или фото сюда или <kbd>Ctrl O</kbd></span>
+            </div>
+
+            <button class="item" role="option" aria-selected="true">
+              <span class="th"
+                ><span class="shot" style="position: absolute; inset: 0"
+                  ><img src="../../../.playwright-mcp/eyep-hover.png" alt="" /></span
+              ></span>
+              <span class="t">
+                <strong>Глаз — фото</strong>
+                <span class="sub"
+                  ><span class="reacts" title="Курсор, клики, звук"
+                    ><span class="rx on"><i data-i="cursor"></i></span
+                    ><span class="rx on"><i data-i="click"></i></span
+                    ><span class="rx on"><i data-i="sound"></i></span
+                    ><span class="rx off"><i data-i="keys"></i></span
+                  ></span>
+                  <span class="tag" data-show="wallpaper"
+                    ><span class="dot"></span>на обоях</span
+                  ></span
+                >
+              </span>
+            </button>
+            <button class="item" role="option" aria-selected="false">
+              <span class="th"
+                ><span class="shot" style="position: absolute; inset: 0"
+                  ><img src="../../../.playwright-mcp/eye3-pose-calm-t15.png" alt="" /></span
+              ></span>
+              <span class="t">
+                <strong>Глаз — классика</strong>
+                <span class="sub"
+                  ><span class="reacts" title="Курсор, клики"
+                    ><span class="rx on"><i data-i="cursor"></i></span
+                    ><span class="rx on"><i data-i="click"></i></span
+                    ><span class="rx off"><i data-i="sound"></i></span
+                    ><span class="rx off"><i data-i="keys"></i></span></span
+                ></span>
+              </span>
+            </button>
+            <button class="item" role="option" aria-selected="false">
+              <span class="th">
+                <pre
+                  data-glyphs
+                  data-cols="32"
+                  data-rows="12"
+                  data-mode="noise"
+                  data-seed="9"
+                ></pre>
+              </span>
+              <span class="t">
+                <strong
+                  title="Ночной город с неоновыми вывесками, дождём и отражениями в лужах (широкий формат)"
+                  >Ночной город с неоновыми вывесками, дождём и отражениями в лужах (широкий
+                  формат)</strong
+                >
+                <span class="sub"
+                  ><span class="reacts" title="Курсор, клики, звук, набор"
+                    ><span class="rx on"><i data-i="cursor"></i></span
+                    ><span class="rx on"><i data-i="click"></i></span
+                    ><span class="rx on"><i data-i="sound"></i></span
+                    ><span class="rx on"><i data-i="keys"></i></span></span
+                  >нет превью</span
+                >
+              </span>
+            </button>
+            <button class="item soon" role="option" aria-selected="false" aria-disabled="true">
+              <span class="th">
+                <pre
+                  data-glyphs
+                  data-cols="32"
+                  data-rows="12"
+                  data-ramp=" .'`,:;|!1"
+                  data-seed="3"
+                ></pre>
+              </span>
+              <span class="t">
+                <strong>Дождь из символов</strong>
+                <span class="sub"
+                  ><span class="reacts" title="Звук, набор"
+                    ><span class="rx off"><i data-i="cursor"></i></span
+                    ><span class="rx off"><i data-i="click"></i></span
+                    ><span class="rx on"><i data-i="sound"></i></span
+                    ><span class="rx on"><i data-i="keys"></i></span></span
+                  >готовится</span
+                >
+              </span>
+            </button>
+            <button class="item soon" role="option" aria-selected="false" aria-disabled="true">
+              <span class="th">
+                <pre
+                  data-glyphs
+                  data-cols="32"
+                  data-rows="12"
+                  data-ramp=" -=+*"
+                  data-seed="5"
+                ></pre>
+              </span>
+              <span class="t">
+                <strong>Пульс</strong>
+                <span class="sub"
+                  ><span class="reacts" title="Звук"
+                    ><span class="rx off"><i data-i="cursor"></i></span
+                    ><span class="rx off"><i data-i="click"></i></span
+                    ><span class="rx on"><i data-i="sound"></i></span
+                    ><span class="rx off"><i data-i="keys"></i></span></span
+                  >готовится</span
+                >
+              </span>
+            </button>
+          </div>
+        </section>
+
+        <div class="stage-col">
+          <section class="stage" aria-label="Предпросмотр">
+            <div class="canvas">
+              <div class="shot">
+                <img src="../../../.playwright-mcp/eyep-hover.png" alt="Глаз из символов" />
+              </div>
+              <span class="tag" data-show="wallpaper"
+                ><span class="dot"></span>на обоях — здесь копия</span
+              >
+              <span class="tag" data-show="idle">предпросмотр</span>
+              <span class="meta">168 × 74</span>
+            </div>
+          </section>
+          <section class="info">
+            <h1>Глаз — фото</h1>
+            <p>Красный глаз из фотографии следит за курсором и рвётся помехами при щелчке.</p>
+            <div class="rxlist" aria-label="Реагирует на">
+              <span class="it"><i data-i="cursor"></i>курсор</span>
+              <span class="it"><i data-i="click"></i>клики</span>
+              <span class="it"><i data-i="sound"></i>звук</span>
+              <span class="it off" title="Эта тема не использует набор текста"
+                ><i data-i="keys"></i>набор</span
+              >
+            </div>
+            <div class="acts">
+              <span data-hide="wallpaper" style="display: contents">
+                <button class="btn"><i data-i="play"></i>Запустить в окне</button>
+                <button class="btn primary" data-go="wallpaper">
+                  <i data-i="wallpaper"></i>Поставить на обои
+                </button>
+              </span>
+              <span data-show="wallpaper" style="display: contents">
+                <button class="btn"><i data-i="play"></i>Показать в окне</button>
+                <button class="btn stop" data-go="idle">
+                  <i data-i="stop"></i>Остановить обои
+                </button>
+              </span>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <footer class="statusbar">
+        <span class="live" data-show="wallpaper"
+          ><span class="dot"></span>Обои идут: Глаз — фото, монитор 1</span
+        >
+        <span class="live" data-show="idle"><span class="dot off"></span>Обои выключены</span>
+        <span>Пауза под полноэкранным окном: вкл</span>
+        <span class="sp"></span>
+        <span>Enter — в окне · Shift Enter — на обои</span>
+      </footer>
+    </div>
+  </body>
+</html>

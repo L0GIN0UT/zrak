@@ -3,7 +3,7 @@ import { defineConfig } from 'eslint/config';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  { ignores: ['**/dist/**', '**/node_modules/**', 'refs/**', 'docs/**'] },
+  { ignores: ['**/dist/**', '**/node_modules/**', 'refs/**', 'docs/**', 'design/**'] },
   js.configs.recommended,
   {
     files: ['**/*.ts'],

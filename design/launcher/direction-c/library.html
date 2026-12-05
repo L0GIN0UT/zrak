@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Направление C — Темы</title>
+    <link rel="stylesheet" href="tokens.css" />
+    <script src="../shared.js" defer></script>
+  </head>
+  <body data-state="wallpaper">
+    <div class="win">
+      <header class="titlebar">
+        <div class="brand">asci_render</div>
+        <nav class="pilltabs" aria-label="Разделы">
+          <a href="library.html" aria-current="page"><i data-i="library"></i>Темы</a>
+          <a href="#"><i data-i="convert"></i>Конвертер</a>
+        </nav>
+        <div class="tb-right">
+          <button
+            class="btn round gear"
+            style="background: transparent; box-shadow: none"
+            aria-label="Настройки"
+          >
+            <i data-i="settings"></i>
+          </button>
+          <div class="wincontrols">
+            <button aria-label="Свернуть"><i data-i="min"></i></button>
+            <button aria-label="Развернуть"><i data-i="max"></i></button>
+            <button class="close" aria-label="Закрыть"><i data-i="close"></i></button>
+          </div>
+        </div>
+      </header>
+
+      <main class="scroll">
+        <section class="hero" aria-label="Выбранная тема">
+          <div class="shot">
+            <img
+              src="../../../.playwright-mcp/eyep-hover.png"
+              alt="Глаз из символов смотрит на курсор"
+            />
+          </div>
+          <span class="pill glass live" data-show="wallpaper"
+            ><i class="dot"></i>Сейчас на обоях</span
+          >
+          <div class="hero-body">
+            <h1>Глаз — фото</h1>
+            <p>Красный глаз из фотографии следит за курсором и рвётся помехами при щелчке.</p>
+            <div class="rxs" aria-label="Реагирует на">
+              <span class="pill glass"><i data-i="cursor"></i>Курсор</span>
+              <span class="pill glass"><i data-i="click"></i>Клики</span>
+              <span class="pill glass"><i data-i="sound"></i>Звук</span>
+            </div>
+            <div class="acts">
+              <span data-hide="wallpaper" style="display: contents">
+                <button class="btn big primary"><i data-i="play"></i>Запустить в окне</button>
+                <button class="btn big glass" data-go="wallpaper">
+                  <i data-i="wallpaper"></i>На обои
+                </button>
+              </span>
+              <span data-show="wallpaper" style="display: contents">
+                <button class="btn big primary"><i data-i="window"></i>Показать в окне</button>
+                <button class="btn big stop" data-go="idle">
+                  <i data-i="stop"></i>Остановить обои
+                </button>
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <div class="shelf-head">
+          <h2>Все темы</h2>
+          <button class="btn"><i data-i="upload"></i>Файл в ASCII <kbd>Ctrl O</kbd></button>
+        </div>
+
+        <div class="shelf">
+          <article class="tile">
+            <div class="shot">
+              <img
+                src="../../../.playwright-mcp/eye3-pose-calm-t15.png"
+                alt="Глаз из крупных символов"
+              />
+            </div>
+            <div class="tb">
+              <h3>Глаз — классика</h3>
+              <p class="rl">Курсор, клики</p>
+              <div class="btns">
+                <button class="btn glass"><i data-i="play"></i>В окне</button
+                ><button class="btn primary"><i data-i="wallpaper"></i>На обои</button>
+              </div>
+            </div>
+          </article>
+          <article class="tile">
+            <pre data-glyphs data-cols="40" data-rows="20" data-mode="noise" data-seed="21"></pre>
+            <div class="top">
+              <span class="pill glass"><i data-i="file"></i>Нет превью</span>
+            </div>
+            <div class="tb">
+              <h3
+                title="Ночной город с неоновыми вывесками, дождём и отражениями в лужах (широкий формат)"
+              >
+                Ночной город с неоновыми вывесками, дождём и отражениями в лужах (широкий формат)
+              </h3>
+              <p class="rl">Курсор, клики, звук, набор</p>
+              <div class="btns">
+                <button class="btn glass"><i data-i="play"></i>В окне</button
+                ><button class="btn primary"><i data-i="wallpaper"></i>На обои</button>
+              </div>
+            </div>
+          </article>
+          <article class="tile soon">
+            <pre
+              data-glyphs
+              data-cols="40"
+              data-rows="20"
+              data-ramp=" .'`,:;|!1"
+              data-seed="4"
+            ></pre>
+            <div class="top"><span class="pill glass">Готовится</span></div>
+            <div class="tb">
+              <h3>Дождь из символов</h3>
+              <p class="rl">Звук, набор</p>
+              <div class="btns">
+                <button class="btn glass" aria-disabled="true"><i data-i="play"></i>В окне</button
+                ><button class="btn glass" aria-disabled="true">
+                  <i data-i="wallpaper"></i>На обои
+                </button>
+              </div>
+            </div>
+          </article>
+          <article class="tile soon">
+            <pre data-glyphs data-cols="40" data-rows="20" data-ramp=" -=+*" data-seed="8"></pre>
+            <div class="top"><span class="pill glass">Готовится</span></div>
+            <div class="tb">
+              <h3>Пульс</h3>
+              <p class="rl">Звук</p>
+              <div class="btns">
+                <button class="btn glass" aria-disabled="true"><i data-i="play"></i>В окне</button
+                ><button class="btn glass" aria-disabled="true">
+                  <i data-i="wallpaper"></i>На обои
+                </button>
+              </div>
+            </div>
+          </article>
+        </div>
+      </main>
+
+      <div class="dock glass" data-show="wallpaper" role="status">
+        <span class="tx"><i class="dot"></i>Обои идут: Глаз — фото, монитор 1</span>
+        <button class="btn stop" data-go="idle">
+          <i data-i="stop"></i>Остановить <kbd>Ctrl Shift W</kbd>
+        </button>
+      </div>
+    </div>
+  </body>
+</html>

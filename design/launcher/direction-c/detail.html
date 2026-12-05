@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Направление C — Тема</title>
+    <link rel="stylesheet" href="tokens.css" />
+    <script src="../shared.js" defer></script>
+  </head>
+  <body data-state="window">
+    <div class="win">
+      <header class="titlebar">
+        <div class="brand">asci_render</div>
+        <nav class="pilltabs" aria-label="Разделы">
+          <a href="library.html" aria-current="page"><i data-i="library"></i>Темы</a>
+          <a href="#"><i data-i="convert"></i>Конвертер</a>
+        </nav>
+        <div class="tb-right">
+          <button
+            class="btn round gear"
+            style="background: transparent; box-shadow: none"
+            aria-label="Настройки"
+          >
+            <i data-i="settings"></i>
+          </button>
+          <div class="wincontrols">
+            <button aria-label="Свернуть"><i data-i="min"></i></button>
+            <button aria-label="Развернуть"><i data-i="max"></i></button>
+            <button class="close" aria-label="Закрыть"><i data-i="close"></i></button>
+          </div>
+        </div>
+      </header>
+
+      <section class="stage" aria-label="Предпросмотр">
+        <div class="shot" data-hide="idle">
+          <img src="../../../.playwright-mcp/eyep-hover.png" alt="Глаз из символов" />
+        </div>
+        <div class="shot" data-show="idle" style="filter: saturate(0.2) brightness(0.4)">
+          <img src="../../../.playwright-mcp/eyep-hover.png" alt="" />
+        </div>
+
+        <div class="topbar">
+          <a class="glass back" href="library.html" aria-label="Назад к темам"
+            ><i data-i="back"></i
+          ></a>
+          <span class="glass"><h1>Глаз — фото</h1></span>
+          <span class="glass" data-show="window"><i class="dot"></i>Идёт в окне</span>
+          <span class="glass" data-show="wallpaper"
+            ><i class="dot"></i>На обоях, монитор 1 — здесь копия</span
+          >
+          <span class="glass" data-show="idle"><i class="dot off"></i>Остановлено</span>
+          <span class="sp"></span>
+          <button class="btn glass" data-toggle="panel" aria-expanded="true" aria-controls="panel">
+            <i data-i="panel"></i>Настройки темы
+          </button>
+        </div>
+
+        <div class="veil" data-show="idle">
+          <button class="btn big primary" data-go="window">
+            <i data-i="play"></i>Запустить в окне
+          </button>
+        </div>
+
+        <aside class="panel glass" id="panel" aria-label="Настройки темы">
+          <section class="sec">
+            <h2>На что реагирует</h2>
+            <div class="row">
+              <i data-i="cursor"></i>
+              <div class="lbl"><span>Курсор</span><small>Зрачок следит за указателем</small></div>
+              <button role="switch" aria-checked="true" aria-label="Курсор"></button>
+            </div>
+            <div class="row">
+              <i data-i="click"></i>
+              <div class="lbl"><span>Клики</span><small>Помехи при щелчке</small></div>
+              <button role="switch" aria-checked="true" aria-label="Клики"></button>
+            </div>
+            <div class="row">
+              <i data-i="sound"></i>
+              <div class="lbl"><span>Звук</span><small>Громкость системного звука</small></div>
+              <button role="switch" aria-checked="true" aria-label="Звук"></button>
+            </div>
+            <div class="param">
+              <label for="sens">Чувствительность к звуку</label>
+              <input id="sens" type="range" min="0" max="100" value="60" /><input
+                type="number"
+                min="0"
+                max="100"
+                value="60"
+                aria-label="Чувствительность, число"
+              />
+            </div>
+            <div class="row">
+              <i data-i="keys"></i>
+              <div class="lbl">
+                <span>Скорость набора</span><small>Моргание чаще, пока вы печатаете</small>
+              </div>
+              <button role="switch" aria-checked="false" aria-label="Скорость набора"></button>
+            </div>
+            <p class="privacy">
+              <i data-i="shield"></i
+              ><span
+                >Измеряется только скорость набора. Сами клавиши не читаются и не сохраняются.</span
+              >
+            </p>
+          </section>
+          <section class="sec">
+            <h2>Обои</h2>
+            <div class="row">
+              <i data-i="monitor"></i>
+              <div class="lbl">
+                <select aria-label="Монитор">
+                  <option>Монитор 1 — 2560 × 1600 (основной)</option>
+                  <option>Монитор 2 — 1920 × 1080</option>
+                  <option>Все мониторы</option>
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <i data-i="pause"></i>
+              <div class="lbl">
+                <span>Пауза под полноэкранным окном</span><small>Игры и видео не тормозят</small>
+              </div>
+              <button
+                role="switch"
+                aria-checked="true"
+                aria-label="Пауза под полноэкранным окном"
+              ></button>
+            </div>
+            <div class="row">
+              <i data-i="battery"></i>
+              <div class="lbl">
+                <span>Экономия на батарее</span
+                ><small>Меньше кадров при питании от аккумулятора</small>
+              </div>
+              <button role="switch" aria-checked="true" aria-label="Экономия на батарее"></button>
+            </div>
+          </section>
+        </aside>
+
+        <div class="bottombar glass">
+          <span class="tx" data-show="window"><i data-i="window"></i>Тема идёт в окне</span>
+          <span class="tx" data-show="wallpaper"
+            ><i data-i="wallpaper"></i>Остановить: Ctrl Shift W или значок в трее</span
+          >
+          <span class="tx" data-show="idle"><i data-i="stop"></i>Ничего не запущено</span>
+          <span data-show="window" style="display: contents">
+            <button class="btn primary" data-go="wallpaper">
+              <i data-i="wallpaper"></i>Поставить на обои
+            </button>
+            <button class="btn stop" data-go="idle"><i data-i="stop"></i>Остановить</button>
+          </span>
+          <span data-show="wallpaper" style="display: contents">
+            <button class="btn" data-go="window"><i data-i="window"></i>В окне</button>
+            <button class="btn stop" data-go="idle"><i data-i="stop"></i>Остановить обои</button>
+          </span>
+          <span data-show="idle" style="display: contents">
+            <button class="btn primary" data-go="window"><i data-i="play"></i>В окне</button>
+            <button class="btn" data-go="wallpaper"><i data-i="wallpaper"></i>На обои</button>
+          </span>
+        </div>
+      </section>
+    </div>
+  </body>
+</html>
