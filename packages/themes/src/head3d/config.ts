@@ -19,10 +19,25 @@ export interface HeadConfig {
   /** Tone curve exponent (above 1 darkens the mid tones) and the model scale (1 = as generated). */
   readonly gamma: number;
   readonly scale: number;
+  /** How much baked occlusion darkens (0 = none, 1 = full): the statue keeps soft eye sockets. */
+  readonly aoStrength: number;
+  /** Shift of the model on screen in design rows (positive = up). */
+  readonly offsetY: number;
   /** Fixed camera tilt (radians, positive looks down on the head). */
   readonly tilt: number;
-  /** Sockets of the skull: ember centres in model space (rows); empty for the statue. */
+  /** Eye light anchors in model space (rows): the skull's sockets or the statue's eyeballs. */
   readonly embers: readonly (readonly [number, number, number])[];
+  /** Largest turn toward the cursor (radians), spring rate (rad/s), sway amplitudes when the cursor is away. */
+  readonly yawMax: number;
+  readonly pitchMax: number;
+  readonly omega: number;
+  readonly swayYaw: number;
+  readonly swayPitch: number;
+  /** Eye lights: largest offset inside the eye (model rows, x / y), size and strength factors, slow blink. */
+  readonly eyeReach: readonly [number, number];
+  readonly eyeScale: number;
+  readonly eyeGlow: number;
+  readonly blink: boolean;
   /** Largest jaw opening, radians. */
   readonly jawMax: number;
 }

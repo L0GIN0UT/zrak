@@ -10,7 +10,7 @@
 
 Why this one: the earlier bust (Limerick3D) was dominated by a headband and hair mass with a small face. This head has a clear classical face, so the eyes, nose and lips survive at 168 x 74 and at 360 px.
 
-Preparation (in `scripts/gen-head.py`, config `statue`): the cast bows forward, so the head is pitched back by `HEAD_LEAN` (default -19 degrees) about the neck until it stands upright, the neck is cut level at z = 60 (below the chin, above the collarbone), and the axis of rotation runs through the middle of the head. `assets.generated.ts` (14,997 points, about 180 KB) holds position, normal and baked ambient occlusion per point. Do not edit by hand. Regenerate:
+Preparation (in `scripts/gen-head.py`, config `statue`): the cast bows forward, so the head is pitched back by `HEAD_LEAN` (default -19 degrees) about the neck until it stands upright, the neck is cut level at z = 60 (below the chin, above the collarbone), and the axis of rotation runs through the middle of the head. Only the front +-45 degrees is ever shown, so the points are pooled twice: 72 % of them on surfaces facing the viewer, the rest on the back. Eye light anchors (model rows, in `statue/index.ts`) were found by mapping cells of a rest-pose frame back to model points: left (-7.7, 2.7, 23.2), right (10.3, 2.6, 22.0). `assets.generated.ts` (14,995 points, about 180 KB) holds position, normal and baked ambient occlusion per point. Do not edit by hand. Regenerate:
 
     uv run --with numpy==2.5.5 --with scipy --with pillow==13.0.0 python -I packages/themes/scripts/gen-head.py statue <hera.stl> packages/themes/src/statue/assets.generated.ts
 

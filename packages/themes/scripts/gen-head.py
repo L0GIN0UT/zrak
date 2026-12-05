@@ -28,6 +28,7 @@ CONFIGS = {
         front=(0.0, -1.0, 0.0),
         keep=lambda p: p[:, 2] > 52.0,
         lean=LEAN,
+        front_share=0.72,  # only the front +-45 degrees is ever shown: spend the points there
         cut=60.0,
         points=15000,
         height=70.0,
@@ -257,7 +258,14 @@ def main():
     pts_d = pts.copy()
     nrm_d = nrm.copy()
     radius = float(np.linalg.norm(pts, axis=1).max()) * 1.02
-    p, nm, pt = pool(pts, nrm, part, cfg["points"])
+    if cfg.get("front_share"):
+        front = nrm[:, 2] > 0.35
+        n_front = int(cfg["points"] * cfg["front_share"])
+        pf, nf, tf = pool(pts[front], nrm[front], part[front], n_front)
+        pb, nb, tb = pool(pts[~front], nrm[~front], part[~front], cfg["points"] - n_front)
+        p, nm, pt = np.concatenate([pf, pb]), np.concatenate([nf, nb]), np.concatenate([tf, tb])
+    else:
+        p, nm, pt = pool(pts, nrm, part, cfg["points"])
     ao = ambient_occlusion(pts_d, p, nm, radius)
     ao = np.clip(ao ** (1.4 * cfg["ao_gain"]), 0, 1)
     print("points", len(p), "radius", round(radius, 1))

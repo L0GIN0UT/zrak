@@ -340,7 +340,7 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
   const vs = (rows / DESIGN_ROWS) * cfg.scale;
   const hs = vs / asp;
   const cx = cols / 2;
-  const cy = rows / 2;
+  const cy = rows / 2 - (cfg.offsetY * rows) / DESIGN_ROWS;
   const md = s.model;
   const n = md.n;
 
@@ -467,7 +467,7 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
         lit *= open * 0.25;
       }
       const sky = 0.55 + 0.45 * (ny * 0.5 + 0.5);
-      const ao2 = ao * ao;
+      const ao2 = 1 - cfg.aoStrength * (1 - ao * ao);
       // key (bone white): shadowed Lambert, specular lobe on top
       let spec = 0;
       if (cfg.spec > 0 && lit > 0) {
@@ -590,7 +590,9 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
   // --- embers in the sockets (skull): glow from inside the 3D hollows ---------------------------------
   if (cfg.embers.length > 0) drawEmbers(s, c, hs, vs, cx, cy, glowPulse);
 
-  drawBackground(s, c, hs, vs, cx, cy);
+  // the background belongs to the frame, not to the (scaled, shifted) head
+  const bvs = rows / DESIGN_ROWS;
+  drawBackground(s, c, bvs / asp, bvs, cx, rows / 2);
   if (cfg.kind === 'statue' && s.crack.live) drawDust(s, c, hs, vs, cx, cy);
 
   // --- emit the glyphs ---------------------------------------------------------------------------------
@@ -642,11 +644,15 @@ function drawEmbers(
   emb.fill(0);
   hal.fill(0);
   tmp.fill(0);
-  const glow = clamp(
-    (0.78 + 0.22 * s.breath) * glowPulse * (1 + 0.14 * s.flicker + 0.06 * (s.breath - 0.5)),
-    0,
-    1.5,
-  );
+  const glow =
+    clamp(
+      (0.78 + 0.22 * s.breath) * glowPulse * (1 + 0.14 * s.flicker + 0.06 * (s.breath - 0.5)),
+      0,
+      1.5,
+    ) *
+    (1 - 0.95 * s.blink);
+  const irisK = s.cfg.eyeGlow;
+  const esc = s.cfg.eyeScale;
   const m = s.m;
   const list = s.cfg.embers;
   const size = s.eyeSize;
@@ -665,8 +671,10 @@ function drawEmbers(
       const ecx = cx + ex * hs - 0.5;
       const ecy = cy - ey * vs - 0.5;
       // iris: wide crimson glow; pupil: a 1-2 cell hot core
-      const sx = (layer === 0 ? 2.1 : 0.62 * size) * (layer === 0 ? 0.9 + 0.2 * size : 1) * hs;
-      const sy = (layer === 0 ? 1.55 : 0.5 * size) * (layer === 0 ? 0.9 + 0.2 * size : 1) * vs;
+      const sx =
+        (layer === 0 ? 2.1 : 0.62 * size) * (layer === 0 ? (0.9 + 0.2 * size) * esc : 1) * hs;
+      const sy =
+        (layer === 0 ? 1.55 : 0.5 * size) * (layer === 0 ? (0.9 + 0.2 * size) * esc : 1) * vs;
       const wx = sx * 3.4;
       const wy = sy * 3.4;
       const c0 = Math.max(0, Math.floor(ecx - wx));
@@ -682,7 +690,7 @@ function drawEmbers(
           const surf = zb[cell] as number;
           // the glow is hidden by anything nearer to the viewer than itself
           const vis = clamp01((ez + 1.2 - surf) / 2.2);
-          const core = Math.exp(-g2 * 0.5) * vis * glow;
+          const core = Math.exp(-g2 * 0.5) * vis * glow * (layer === 0 ? irisK : 1);
           if (layer === 0) {
             if (core * 0.8 > (emb[cell] as number)) emb[cell] = core * 0.8;
             const near = surf > -1e8 ? Math.exp(-(((surf - ez) / 9) ** 2)) : 0;
@@ -747,7 +755,7 @@ function drawBackground(
       const count = ring === 0 ? 40 : 24;
       const radius = ring === 0 ? 47 : 33;
       for (let k = 0; k < count; k++) {
-        const a = (k / count) * TAU + s.yaw * (ring === 0 ? 1 : -1.4);
+        const a = (k / count) * TAU + t * (ring === 0 ? 0.1 : -0.14);
         const x = radius * Math.cos(a);
         const z0 = radius * Math.sin(a);
         const y0 = -33;

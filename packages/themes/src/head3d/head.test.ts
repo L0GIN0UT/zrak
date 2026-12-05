@@ -7,15 +7,7 @@ import { decodeBase64 } from './model';
 import { BG_CAP } from './render';
 import { HEAD_SCRIPT_NAMES } from './scripts';
 import { MAX_IMPACTS } from './crack';
-import {
-  BURST_LEN,
-  CRACK_HEAL,
-  CRACK_HOLD,
-  EYE_REACH_X,
-  TURN_FRONT,
-  TURN_RATE,
-  type HeadState,
-} from './state';
+import { BURST_LEN, CRACK_HEAL, CRACK_HOLD, type HeadState } from './state';
 import { skullTheme, SKULL_SCRIPTS } from '../skull';
 import { statueTheme, STATUE_SCRIPTS } from '../statue';
 
@@ -218,50 +210,94 @@ describe.each([
   });
 });
 
-describe('statue (turntable)', () => {
+describe('statue (follows the cursor)', () => {
   const run = (script: string, t: number): Runner =>
     runScript(statueTheme, 1, STATUE_SCRIPTS[script] as InputScript, t);
+  const reach = statueTheme.reacts;
 
-  it('reacts to clicks, sound and typing, not to the cursor', () => {
-    expect(statueTheme.reacts).toEqual(['click', 'audio', 'typing']);
-    const a = drawn(statueTheme, runScript(statueTheme, 1, STATUE_SCRIPTS.left as InputScript, 4));
-    const b = drawn(statueTheme, runScript(statueTheme, 1, STATUE_SCRIPTS.right as InputScript, 4));
-    expect(a.surface.glyphs).toEqual(b.surface.glyphs);
+  it('reacts to the pointer, clicks, sound and typing', () => {
+    expect(reach).toEqual(['pointer', 'click', 'audio', 'typing']);
   });
 
-  it('turns about the vertical axis, slower through the front, and the silhouette width changes', () => {
-    const widths: number[] = [];
-    for (let k = 0; k < 10; k++) {
-      const r = run('idle', k * 1.6);
-      widths.push(headBox(drawn(statueTheme, r).surface, r).width);
+  it('is frontal at rest and turns toward the pointer side within about 30 degrees', () => {
+    expect(Math.abs(run('rest', 3).state.yaw)).toBeLessThan(0.12);
+    const l = run('left', 3).state;
+    const r = run('right', 3).state;
+    const u = run('up', 3).state;
+    const d = run('down', 3).state;
+    expect(l.yaw).toBeLessThan(-0.3);
+    expect(r.yaw).toBeGreaterThan(0.3);
+    expect(Math.abs(l.yaw)).toBeLessThan(0.62);
+    expect(u.pitch).toBeLessThan(-0.1);
+    expect(d.pitch).toBeGreaterThan(0.1);
+    expect(Math.abs(d.pitch)).toBeLessThan(0.35);
+    expect(drawn(statueTheme, run('left', 3)).surface.glyphs).not.toEqual(
+      drawn(statueTheme, run('right', 3)).surface.glyphs,
+    );
+  });
+
+  it('settles without visible lag and without overshoot', () => {
+    const h = createThemeRunner(statueTheme, 1);
+    h.advance(1, { ...NEUTRAL_INPUT });
+    let peak = 0;
+    for (let k = 1; k <= 60; k++) {
+      h.advance(1 + k / 60, { ...NEUTRAL_INPUT, pointerX: 0.9 });
+      peak = Math.max(peak, h.state.yaw);
+      if (k === 12) expect(h.state.yaw).toBeGreaterThan(0.9 * 0.52 * 0.8);
     }
-    expect(Math.max(...widths) / Math.min(...widths)).toBeGreaterThan(1.05);
-    // starts facing the viewer, and the front rate is a fraction of the back rate
-    expect(Math.abs(run('idle', 0).state.yaw)).toBeLessThan(0.2);
-    const front = run('idle', 2).state.yaw - run('idle', 1).state.yaw;
-    expect(front).toBeGreaterThan(TURN_RATE * TURN_FRONT * 0.7);
-    expect(front).toBeLessThan(TURN_RATE * TURN_FRONT * 1.4);
+    expect(peak).toBeLessThan(0.9 * 0.52 + 0.08);
   });
 
-  it('turns faster while typing and gets a kick from a sound onset', () => {
-    const idle = run('idle', 6).state.yaw - run('idle', 3).state.yaw;
-    const typing = run('typing', 6).state.yaw - run('typing', 3).state.yaw;
-    expect(typing).toBeGreaterThan(idle * 1.4);
-    const m = run('music', 3);
-    expect(m.state.env).toBeGreaterThan(0.1);
+  it('does not turntable: the yaw stays bounded for a minute, and sways a little when the cursor is away', () => {
+    const far = () => ({ ...NEUTRAL_INPUT, pointerX: 3, pointerY: -3 });
+    const lo: number[] = [];
+    for (const t of [5, 11, 17, 29, 41, 59]) lo.push(runScript(statueTheme, 1, far, t).state.yaw);
+    expect(Math.max(...lo.map(Math.abs))).toBeLessThan(0.25);
+    expect(Math.max(...lo) - Math.min(...lo)).toBeGreaterThan(0.03);
   });
 
-  it('stops and shakes on a hit, then resumes', () => {
-    const before = run('click', 0.95).state.yaw;
-    const stopped = run('click', 1.06).state;
-    expect(Math.abs(stopped.yaw - before)).toBeLessThan(0.02);
-    expect(Math.abs(stopped.joltV)).toBeGreaterThan(0.5);
-    const later = run('click', 2.5).state.yaw;
-    expect(later - before).toBeGreaterThan(0.08);
+  it('typing does not change the pose, a sound pulse lifts the eye glow', () => {
+    expect(Math.abs(run('typing', 4).state.yaw - run('rest', 4).state.yaw)).toBeLessThan(0.03);
+    expect(run('music', 3).state.env).toBeGreaterThan(0.1);
+  });
+
+  it('keeps the eye lights inside the eyes across the whole pose range, and blinks the glow', () => {
+    const [rx, ry] = createThemeRunner(statueTheme, 1).state.cfg.eyeReach;
+    const poses: [number, number][] = [
+      [-1.2, 0],
+      [1.2, 0],
+      [0, -1.2],
+      [0, 1.2],
+      [1.2, 1.2],
+      [-1.2, -1.2],
+    ];
+    for (const [px, py] of poses) {
+      const h = createThemeRunner(statueTheme, 2);
+      for (let k = 1; k <= 240; k++) {
+        h.advance(k / 60, { ...NEUTRAL_INPUT, pointerX: px, pointerY: py });
+        expect(Math.abs(h.state.eyeX)).toBeLessThanOrEqual(rx + 1e-6);
+        expect(Math.abs(h.state.eyeY)).toBeLessThanOrEqual(ry + 1e-6);
+      }
+    }
+    let blink = 0;
+    for (let t = 0; t < 12; t += 0.1) blink = Math.max(blink, run('idle', t).state.blink);
+    expect(blink).toBeGreaterThan(0.9);
+  });
+
+  it('eyes lead the head: the pupil is further along than the head right after a jump', () => {
+    const r = run('right', 0.06).state;
+    expect(r.eyeX).toBeGreaterThan(0.3);
+    expect(r.eyeX / r.cfg.eyeReach[0]).toBeGreaterThan(r.yaw / (0.9 * 0.52) + 0.1);
   });
 
   it('fractures live on the surface: stored in model coordinates, unchanged while the statue turns', () => {
-    const a = run('click', 2.5).state;
+    const turning: InputScript = (t) => ({
+      ...NEUTRAL_INPUT,
+      pointerX: t < 1.6 ? 0 : 0.9,
+      pointerY: 0.1,
+      clicks: t >= 1 ? 1 : 0,
+    });
+    const a = runScript(statueTheme, 1, turning, 1.55).state;
     expect(a.crack.live).toBe(true);
     let reached = 0;
     let lines = 0;
@@ -278,8 +314,8 @@ describe('statue (turntable)', () => {
     expect(reached).toBeLessThan(a.model.n * 0.5); // part of the head, not all of it
     expect(lines).toBeGreaterThan(30);
     const snapshot = Float32Array.from(a.crack.e);
-    const b = run('click', 3.2).state;
-    expect(b.yaw).not.toBeCloseTo(a.yaw, 2);
+    const b = runScript(statueTheme, 1, turning, 2.6).state;
+    expect(Math.abs(b.yaw - a.yaw)).toBeGreaterThan(0.1);
     expect(Float32Array.from(b.crack.e)).toEqual(snapshot);
   });
 
@@ -321,6 +357,7 @@ describe('statue (turntable)', () => {
 });
 
 describe('skull (looks at the cursor)', () => {
+  const SKULL_REACH_X = 4.4;
   const run = (script: string, t: number): Runner =>
     runScript(skullTheme, 1, SKULL_SCRIPTS[script] as InputScript, t);
 
@@ -360,11 +397,11 @@ describe('skull (looks at the cursor)', () => {
     const r = run('right', 0.06).state;
     expect(l.eyeX).toBeLessThan(-1);
     expect(r.eyeX).toBeGreaterThan(1);
-    expect(Math.abs(r.eyeX)).toBeLessThanOrEqual(EYE_REACH_X + 1e-6);
+    expect(Math.abs(r.eyeX)).toBeLessThanOrEqual(SKULL_REACH_X + 1e-6);
     // the eyes are further along toward their goal than the head is toward its own
-    expect(r.eyeX / EYE_REACH_X).toBeGreaterThan(r.yaw / (0.9 * 0.61) + 0.1);
+    expect(r.eyeX / SKULL_REACH_X).toBeGreaterThan(r.yaw / (0.9 * 0.61) + 0.1);
     // the eyes keep looking a little past where the head has turned, and stay in the socket
-    expect(run('right', 6).state.eyeX).toBeLessThanOrEqual(EYE_REACH_X + 1e-6);
+    expect(run('right', 6).state.eyeX).toBeLessThanOrEqual(SKULL_REACH_X + 1e-6);
   });
 
   it('lights the embers inside the sockets and changes the picture with the head', () => {

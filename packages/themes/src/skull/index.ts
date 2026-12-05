@@ -20,11 +20,22 @@ const config: HeadConfig = {
   contrast: 0.7,
   gamma: 1.6,
   scale: 0.95,
+  aoStrength: 1,
+  offsetY: 0,
   tilt: 0.06,
   embers: [
     [-10, 0.5, 18.5],
     [11.5, 0.5, 18.5],
   ],
+  yawMax: 0.61,
+  pitchMax: 0.35,
+  omega: 28,
+  swayYaw: 0.32,
+  swayPitch: 0.09,
+  eyeReach: [4.4, 3],
+  eyeScale: 1,
+  eyeGlow: 1,
+  blink: false,
   jawMax: 0.42,
 };
 
