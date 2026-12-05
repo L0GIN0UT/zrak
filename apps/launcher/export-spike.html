@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>export spike</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #111;
+        color: #ccc;
+        font: 12px monospace;
+      }
+      canvas {
+        width: 160px;
+        height: 90px;
+        display: block;
+      }
+      pre {
+        margin: 4px;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="c" width="16" height="16"></canvas>
+    <pre id="log">starting</pre>
+    <script type="module" src="/src/spike/export-spike.ts"></script>
+  </body>
+</html>

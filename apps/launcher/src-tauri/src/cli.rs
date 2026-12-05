@@ -10,6 +10,10 @@ pub struct Cli {
     pub selftest: Option<PathBuf>,
     /// `--spawn-and-hang <json>`: start a long ffmpeg, write both PIDs there, keep running.
     pub spawn_and_hang: Option<PathBuf>,
+    /// `--export-spike <json>` with `--export-spike-spec <json>`: the export transport spike (spike
+    /// builds only): its own small window runs the scenario in the spec and writes the result.
+    pub export_spike: Option<PathBuf>,
+    pub export_spike_spec: Option<PathBuf>,
     /// `--wallpaper`: attach to the desktop as soon as the first frame is drawn.
     pub wallpaper: bool,
     /// `--debug-marker`: draw a solid marker instead of the test scene (placement checks by eye).
@@ -52,6 +56,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             "--selftest" => cli.selftest = Some(path_arg("--selftest", &mut it)?),
             "--spawn-and-hang" => {
                 cli.spawn_and_hang = Some(path_arg("--spawn-and-hang", &mut it)?);
+            }
+            "--export-spike" => cli.export_spike = Some(path_arg("--export-spike", &mut it)?),
+            "--export-spike-spec" => {
+                cli.export_spike_spec = Some(path_arg("--export-spike-spec", &mut it)?);
             }
             "--stats-file" => cli.stats_file = Some(path_arg("--stats-file", &mut it)?),
             "--wallpaper" => cli.wallpaper = true,

@@ -16,6 +16,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Spike only: shared-memory buffers between Rust and the page (same version Tauri already uses).
+webview2-com = { version = "0.39", optional = true }
 # Same major as the version tao/wry/tauri already pull in, so there is one copy in the tree.
 windows = { version = "0.62", features = [
   "Win32_Foundation",
@@ -40,7 +42,7 @@ windows = { version = "0.62", features = [
 default = []
 # Diagnostics and measurement surface of the Phase 0 spike: --selftest, --spawn-and-hang,
 # --stats-file, --debug-marker and the ffmpeg_start_test command. Never part of a release build.
-spike = []
+spike = ["dep:webview2-com"]
 
 [profile.release]
 lto = "thin"

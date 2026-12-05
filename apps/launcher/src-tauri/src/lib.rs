@@ -8,6 +8,8 @@ mod audio;
 mod cli;
 mod commands;
 mod diag;
+#[cfg(feature = "spike")]
+mod export_spike;
 mod ffmpeg;
 mod keys;
 mod lifecycle;
@@ -79,6 +81,10 @@ pub fn run() {
         .manage(ffmpeg)
         .manage(flags);
     #[cfg(feature = "spike")]
+    let builder = builder.manage(export_spike::ExportSpike::default());
+    #[cfg(feature = "spike")]
+    let builder = export_spike::install(builder);
+    #[cfg(feature = "spike")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::launch_info,
         commands::bootstrap,
@@ -103,6 +109,26 @@ pub fn run() {
         commands::ffmpeg_start_test,
         commands::ffmpeg_cancel,
         commands::ffmpeg_status,
+        export_spike::espike_spec,
+        export_spike::espike_sink_raw,
+        export_spike::espike_source,
+        export_spike::espike_source_channel,
+        export_spike::espike_main_lag_start,
+        export_spike::espike_main_lag_stop,
+        export_spike::espike_start,
+        export_spike::espike_pull,
+        export_spike::espike_push,
+        export_spike::espike_finish,
+        export_spike::espike_cancel,
+        export_spike::espike_session_facts,
+        export_spike::espike_report,
+        export_spike::espike_exit_now,
+        export_spike::espike_shm_init,
+        export_spike::espike_shm_pull,
+        export_spike::espike_shm_push,
+        export_spike::espike_shm_sink,
+        export_spike::espike_shm_fill,
+        export_spike::espike_http_start,
     ]);
     #[cfg(not(feature = "spike"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -209,7 +235,13 @@ pub fn run() {
         })
         .build(tauri::generate_context!());
     match built {
-        Ok(app) => app.run(|app, event| lifecycle::on_run_event(app, &event)),
+        Ok(app) => app.run(|app, event| {
+            #[cfg(feature = "spike")]
+            if matches!(event, tauri::RunEvent::Exit) {
+                export_spike::cleanup(app);
+            }
+            lifecycle::on_run_event(app, &event);
+        }),
         Err(e) => fail(1, &format!("could not start: {e}")),
     }
 }

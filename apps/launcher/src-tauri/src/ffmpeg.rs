@@ -297,6 +297,32 @@ impl FfmpegManager {
         Ok(slot.commit(shared))
     }
 
+    /// Starts `ffmpeg` with caller-chosen stdin/stdout (frame pipes) and stderr piped, already inside
+    /// the kill-on-close job. The caller owns the child: it must drain stderr and reap it. Used by
+    /// the export pipeline, which does not go through the job table (it has its own lifecycle).
+    pub fn spawn_piped(&self, args: &[String], stdin: Stdio, stdout: Stdio) -> CmdResult<Child> {
+        let mut child = Command::new("ffmpeg")
+            .args(args)
+            .stdin(stdin)
+            .stdout(stdout)
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    "ffmpeg was not found on PATH".to_owned()
+                } else {
+                    format!("could not start ffmpeg: {e}")
+                }
+            })?;
+        if let Err(e) = self.job.assign(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+        Ok(child)
+    }
+
     fn get(&self, id: u32) -> CmdResult<Arc<Shared>> {
         lock(&self.registry)
             .jobs

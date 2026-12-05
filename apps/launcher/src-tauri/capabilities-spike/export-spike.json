@@ -1,0 +1,28 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "export-spike",
+  "description": "Export transport spike (cargo feature `spike`): the spike's own window may call the espike_* commands and nothing else.",
+  "windows": ["export-spike"],
+  "permissions": [
+    "allow-espike-spec",
+    "allow-espike-sink-raw",
+    "allow-espike-source",
+    "allow-espike-source-channel",
+    "allow-espike-main-lag-start",
+    "allow-espike-main-lag-stop",
+    "allow-espike-start",
+    "allow-espike-pull",
+    "allow-espike-push",
+    "allow-espike-finish",
+    "allow-espike-cancel",
+    "allow-espike-session-facts",
+    "allow-espike-report",
+    "allow-espike-exit-now",
+    "allow-espike-shm-init",
+    "allow-espike-shm-pull",
+    "allow-espike-shm-push",
+    "allow-espike-shm-sink",
+    "allow-espike-shm-fill",
+    "allow-espike-http-start"
+  ]
+}
