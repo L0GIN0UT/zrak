@@ -1,6 +1,7 @@
 import type { MutableEffects } from '@asci/engine';
 import type { ThemeSurface } from '../types';
-import { INV255, TAU, clamp, clamp01, lerp, rand4, smoothstep } from '../math';
+import { clamp, lerp, rand4 } from '../math';
+import { gradeCells } from '../common/mood';
 import { CH } from './channels';
 import * as K from './constants';
 import {
@@ -17,9 +18,11 @@ import {
   G_EQ,
   LUT_N,
   buildTables,
+  copySpokes,
   ensureLut,
   resolveGlyphsInto,
   type EyeTables,
+  type FrameConsts,
 } from './tables';
 
 export { EYE_CHARSET };
@@ -32,10 +35,75 @@ const RING_C = K.IRIS_R - K.RING_W / 2;
 const TEAR_DASH_SHARE = 0.55;
 const TEAR_DASH_BRIGHT = 0.75;
 
+// The cell loops use these module-local copies of the tiny shared helpers (the same values and
+// code as `../math`): a function or constant imported from another module is reached through an
+// accessor under the test transform, which keeps it from being inlined and boxes its numbers.
+const W_LUM = 0;
+const W_Q = 1;
+const W_ANG = 2;
+const W_RI = 3;
+const INV255 = 1 / 255;
+const TAU = Math.PI * 2;
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+
+// Constants of the cell loops, copied out of the namespaces once so that the loops read plain
+// module constants (the same doubles, folded exactly as the original expressions were).
+const EMPTY_L = K.EMPTY_L;
+const COLOR_K = K.COLOR_K;
+const COLOR_K_SPAN = K.COLOR_K_SPAN;
+const LUT_TOP = LUT_N - 1;
+const BALL_FROM = K.BALL_FROM;
+const BALL_SPAN = K.BALL_TO - K.BALL_FROM;
+const BALL_DIM = K.BALL_DIM;
+const SHADE_UP_MIN = K.SHADE_UP_MIN;
+const SHADE_UP_REST = 1 - K.SHADE_UP_MIN;
+const SHADE_UP_SPAN = K.SHADE_UP_ROWS - 0;
+const SHADE_LO_MIN = K.SHADE_LO_MIN;
+const SHADE_LO_REST = 1 - K.SHADE_LO_MIN;
+const SHADE_LO_SPAN = K.SHADE_LO_ROWS - 0;
+const LID_SOFT_SPAN = K.LID_SOFT - 0;
+const RING_CORE = K.RING_CORE;
+const RING_SPAN = K.RING_CORE + K.RING_SOFT - K.RING_CORE;
+const SCLERA_L = K.SCLERA_L;
+const SCLERA_NOISE = K.SCLERA_NOISE;
+const SCLERA_NOISE_DARK = K.SCLERA_NOISE_DARK;
+const SCLERA_BAND = K.SCLERA_BAND;
+const SCLERA_TINT = K.SCLERA_TINT;
+const SCLERA_TINT_FROM = K.SCLERA_TINT_FROM;
+const SCLERA_TINT_SPAN = 1 - K.SCLERA_TINT_FROM;
+const SCLERA_TINT_RIGHT = K.SCLERA_TINT_RIGHT;
+const SHADOW_LO = 0.5;
+const SHADOW_SPAN = 1.15 - 0.5;
+const LID_LINE_LO = K.LID_LINE_LO;
+const LID_LINE_SPAN = K.LID_LINE_HI - K.LID_LINE_LO;
+const FADE_SPAN = 3 - 0;
+const FADE_EDGE_SPAN = 1 - 0.7;
+const PUPIL_RAGGED = K.PUPIL_RAGGED;
+const PUPIL_EDGE_SPAN = K.PUPIL_EDGE - 0;
+const GLINT_R = K.GLINT_R;
+const GLINT_L = K.GLINT_L;
+const FIBRE_N = K.FIBRE_N;
+const FIBRE_DEPTH = K.FIBRE_DEPTH;
+const IRIS_L = K.IRIS_L;
+const SPOKE_BOOST = K.SPOKE_L_BOOST - 1;
+const SPOKE_SOLID_Q = K.SPOKE_SOLID_Q;
+const SKIN_Q = K.SKIN_Q;
+const SPOKE_R_IN = K.SPOKE_R_IN;
+const SPOKES = K.SPOKES;
+const SPOKES_PER_TURN = K.SPOKES / TAU;
+const MOTTLE = K.MOTTLE;
+const WIDEN_IN = K.SPOKE_WIDEN_IN;
+const WIDEN = K.SPOKE_WIDEN;
+const TIP_FADE = K.SPOKE_TIP_FADE;
+const SPOKE_EDGE_SPAN = 1.1 - 0.55;
+const WASH_SPAN = 1 - 0.85;
+const FLUSH_SPAN = 1 - 0.92;
+
 /**
  * The tables for this surface: built once per (cols, rows, seed, ramp length). The glyph slots and
- * the brightness lookup are refreshed on every call by value, so a host that hands over fresh
- * `chars` and `coverage` arrays each frame costs a few comparisons and no rebuild.
+ * the brightness lookup follow the surface `chars` and `coverage`: the same arrays as last time cost
+ * two comparisons, a pair with other identities is compared by value (a few comparisons, no rebuild
+ * when nothing changed).
  */
 export function ensureTables(s: EyeState, surface: ThemeSurface): EyeTables {
   let t = s.tables;
@@ -47,36 +115,39 @@ export function ensureTables(s: EyeState, surface: ThemeSurface): EyeTables {
     t.lutCoverage.length !== surface.coverage.length
   ) {
     t = buildTables(s.seed, surface.cols, surface.rows, surface.coverage.length);
+    copySpokes(t, s);
     s.tables = t;
   }
-  resolveGlyphsInto(t.glyph, surface.chars);
-  ensureLut(t, surface.coverage, surface.chars);
+  if (t.charsRef !== surface.chars || t.covRef !== surface.coverage) {
+    resolveGlyphsInto(t.glyph, surface.chars);
+    ensureLut(t, surface.coverage, surface.chars);
+    t.charsRef = surface.chars;
+    t.covRef = surface.coverage;
+  }
   return t;
 }
 
 // --- colour ----------------------------------------------------------------------------------
 
-let tr = 0;
-let tg = 0;
-let tb = 0;
-
-/** Palette coordinate 0 (white) .. 1 (crimson core) through the evenly spaced stops of `K.PALETTE`. */
-function tone(q: number): void {
-  const P = K.PALETTE;
-  const last = P.length - 1;
-  const x = q <= 0 ? 0 : q >= 1 ? last : q * last;
-  const i = x >= last ? last - 1 : Math.floor(x);
-  const m = x - i;
-  const a = P[i] as readonly [number, number, number];
-  const b = P[i + 1] as readonly [number, number, number];
-  tr = a[0] + (b[0] - a[0]) * m;
-  tg = a[1] + (b[1] - a[1]) * m;
-  tb = a[2] + (b[2] - a[2]) * m;
+/** The palette as flat red, green, blue triples, and the step from each stop to the next. */
+const PAL_LAST = K.PALETTE.length - 1;
+const PAL = new Float64Array(K.PALETTE.length * 3);
+const PAL_STEP = new Float64Array(K.PALETTE.length * 3);
+for (let k = 0; k < K.PALETTE.length; k++) {
+  const a = K.PALETTE[k] as readonly [number, number, number];
+  const b = K.PALETTE[k + 1] ?? a;
+  for (let j = 0; j < 3; j++) {
+    PAL[k * 3 + j] = a[j] as number;
+    PAL_STEP[k * 3 + j] = (b[j] as number) - (a[j] as number);
+  }
 }
 
 const byte = (v: number): number => (v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v));
 
-/** Writes glyph `g` in palette tone `q` (0..1) scaled by brightness `k`. */
+/**
+ * Writes glyph `g` in palette tone `q` (0..1, 0 white .. 1 crimson core, evenly spaced stops of
+ * `K.PALETTE`) scaled by brightness `k`.
+ */
 export function put(
   glyphs: Uint16Array,
   colors: Uint8Array,
@@ -86,18 +157,73 @@ export function put(
   k: number,
 ): void {
   glyphs[i] = g;
-  tone(q);
+  const x = q <= 0 ? 0 : q >= 1 ? PAL_LAST : q * PAL_LAST;
+  const p = (x >= PAL_LAST ? PAL_LAST - 1 : Math.floor(x)) | 0;
+  const m = x - p;
   const o = i * 3;
-  colors[o] = byte(tr * k);
-  colors[o + 1] = byte(tg * k);
-  colors[o + 2] = byte(tb * k);
+  const b = p * 3;
+  colors[o] = byte(((PAL[b] as number) + (PAL_STEP[b] as number) * m) * k);
+  colors[o + 1] = byte(((PAL[b + 1] as number) + (PAL_STEP[b + 1] as number) * m) * k);
+  colors[o + 2] = byte(((PAL[b + 2] as number) + (PAL_STEP[b + 2] as number) * m) * k);
 }
 
 /**
- * The second stage: brightness `lum` (0..1) to a glyph through the density ramp, with the static
- * per-cell dither (+-half of `DITHER_STEPS` ramp steps), in tone `q`. Darker than `EMPTY_L` stays
- * an empty cell.
+ * The colour `put` writes for tone `q` at brightness `k`, as three bytes: for glyphs that are drawn
+ * in the same colour many times (tear streaks, full-width lines), so that the cells then cost no
+ * boxed numbers.
  */
+export function inkOf(q: number, k: number): Uint8Array {
+  const out = new Uint8Array(3);
+  put(new Uint16Array(1), out, 0, 1, q, k);
+  return out;
+}
+
+/** `put` of a colour made by `inkOf`. */
+export function putInk(
+  glyphs: Uint16Array,
+  colors: Uint8Array,
+  i: number,
+  g: number,
+  ink: Uint8Array,
+): void {
+  glyphs[i] = g;
+  const o = i * 3;
+  colors[o] = ink[0] as number;
+  colors[o + 1] = ink[1] as number;
+  colors[o + 2] = ink[2] as number;
+}
+
+/** Full-width red lines (the scramble of a hard click, the chroma line of an ambient glitch). */
+export const LINE_INK = inkOf(1, 1);
+const DASH_INK = inkOf(0, TEAR_DASH_BRIGHT);
+
+/**
+ * The second stage: the brightness in register `W_LUM` (0..1) to a glyph through the density ramp,
+ * with the static per-cell dither (+-half of `DITHER_STEPS` ramp steps), in the tone of register
+ * `W_Q`. Darker than `EMPTY_L` stays an empty cell. Values travel in registers, so that the call
+ * boxes no doubles.
+ */
+export function emit(t: EyeTables, glyphs: Uint16Array, colors: Uint8Array, i: number): void {
+  const w = t.w;
+  const lum = w[W_LUM] as number;
+  if (!(lum >= EMPTY_L)) return;
+  const v = lum + (t.dither[i] as number);
+  const idx = v <= 0 ? 0 : v >= 1 ? LUT_TOP : Math.round(v * LUT_TOP);
+  const g = t.lut[idx] as number;
+  glyphs[i] = g === 0 ? 1 : g;
+  const q = w[W_Q] as number;
+  const x = q <= 0 ? 0 : q >= 1 ? PAL_LAST : q * PAL_LAST;
+  const p = (x >= PAL_LAST ? PAL_LAST - 1 : Math.floor(x)) | 0;
+  const m = x - p;
+  const k = COLOR_K + COLOR_K_SPAN * (lum > 1 ? 1 : lum);
+  const o = i * 3;
+  const b = p * 3;
+  colors[o] = byte(((PAL[b] as number) + (PAL_STEP[b] as number) * m) * k);
+  colors[o + 1] = byte(((PAL[b + 1] as number) + (PAL_STEP[b + 1] as number) * m) * k);
+  colors[o + 2] = byte(((PAL[b + 2] as number) + (PAL_STEP[b + 2] as number) * m) * k);
+}
+
+/** `emit` for callers outside the hot loops: brightness `lum` in tone `q`. */
 export function shadeCell(
   t: EyeTables,
   glyphs: Uint16Array,
@@ -106,11 +232,9 @@ export function shadeCell(
   lum: number,
   q: number,
 ): void {
-  if (!(lum >= K.EMPTY_L)) return;
-  const v = lum + ((t.nzB[i] as number) * INV255 - 0.5) * K.DITHER_STEPS * t.lutStep;
-  const idx = v <= 0 ? 0 : v >= 1 ? LUT_N - 1 : Math.round(v * (LUT_N - 1));
-  const g = t.lut[idx] as number;
-  put(glyphs, colors, i, g === 0 ? 1 : g, q, K.COLOR_K + K.COLOR_K_SPAN * (lum > 1 ? 1 : lum));
+  t.w[W_LUM] = lum;
+  t.w[W_Q] = q;
+  emit(t, glyphs, colors, i);
 }
 
 // --- cell-level glitch -----------------------------------------------------------------------
@@ -207,7 +331,7 @@ export function burstTears(
         glyphs[i] === 0 &&
         rand4(c + fi * cols, r + 1000 * j, seed, CH.TEAR_DASH) < TEAR_DASH_SHARE
       ) {
-        put(glyphs, colors, i, t.glyph[G_DASH] as number, 0, TEAR_DASH_BRIGHT);
+        putInk(glyphs, colors, i, t.glyph[G_DASH] as number, DASH_INK);
       }
     }
   }
@@ -243,7 +367,7 @@ export function scramble(
     const r = Math.floor(rand4(lineFrame, j, seed, CH.OD_LINE_ROW) * rows);
     for (let c = 0; c < cols; c++) {
       if (rand4(c, r + 1000 * j, seed, CH.OD_LINE_GAPS) < 0.1) continue;
-      put(glyphs, colors, r * cols + c, eq, 1, 1);
+      putInk(glyphs, colors, r * cols + c, eq, LINE_INK);
     }
   }
 }
@@ -313,41 +437,6 @@ function smearBands(t: EyeTables, glyphs: Uint16Array, colors: Uint8Array, seed:
 
 // --- the eye ---------------------------------------------------------------------------------
 
-/** Per-frame constants shared by the cell helpers (one module object: nothing is allocated). */
-export const F = {
-  asp: 0,
-  ik: 0,
-  kk: 0,
-  cx: 0,
-  cyD: 0,
-  /** Pupil centre, rows from the eye centre. */
-  pcx: 0,
-  pcy: 0,
-  /** Pupil centre relative to the iris centre in the normalised (un-foreshortened) iris frame. */
-  dxn: 0,
-  dyn: 0,
-  d2: 0,
-  isx: 1,
-  isy: 1,
-  ix: 0,
-  iy: 0,
-  pupilR: 0,
-  pupilR2: 0,
-  ringInner: 0,
-  glintU: 0,
-  glintV: 0,
-  /** Strength of the spokes' tone and the lattice wash for this threat. */
-  sat: 0,
-  wash: 0,
-  flushQ: 0,
-  /** Spoke-only tone of the last iris cell (0 when no spoke covers it). */
-  spoke: 0,
-  open: false,
-  /** 1 - lid opening. */
-  closure: 0,
-};
-const IRIS: IrisFrame = { ix: 0, iy: 0, sx: 1, sy: 1 };
-
 /** Writes every effect level (all zero, and the default split width, outside the events). */
 export function setEffects(s: EyeState, fx: MutableEffects, fi: number): void {
   fx.tear = 0;
@@ -379,284 +468,378 @@ export function setEffects(s: EyeState, fx: MutableEffects, fi: number): void {
 }
 
 /**
- * Frame constants shared by both eyes (gaze, pupil, iris frame, spoke reach and width for this
- * threat). The caller fills the lid curves.
+ * Copies what the frame reads of the state into the frame constants. It is the only place that
+ * reads the state object (host-visible, so it may be extended or replaced), so the code that does
+ * the arithmetic never depends on the state's shape.
  */
+function captureState(s: EyeState, F: FrameConsts): void {
+  F.yaw = s.yaw;
+  F.pitch = s.pitch;
+  F.pupil = s.pupil;
+  F.threat = s.threat;
+  F.flush = s.flush;
+  F.lidOpen = s.lidOpen;
+  F.lidDrop = s.lidDrop;
+  F.phase = s.spokePhase;
+  F.load = s.mood.load;
+  F.tremor = s.tremorT;
+  F.squint = 0;
+  F.flash = 0;
+}
+
+/**
+ * Frame constants shared by both eyes (gaze, pupil, iris frame, spoke reach and width for this
+ * threat) in `t.f`, and the geometry of the columns and rows that the cell loops share (the lit
+ * sphere's and the iris frame's coordinates per column and per row, squared where they are summed).
+ * The caller fills the lid curves.
+ */
+/** Extra flush share at full load (the crimson eye's hover tint is about 0.33 at full flush). */
+export const LOAD_FLUSH_Q = 0.06;
+
 export function prepareCommon(s: EyeState, surface: ThemeSurface, t: EyeTables): void {
   const { cols, rows } = surface;
+  const F = t.f;
+  const iris: IrisFrame = F.iris;
+  captureState(s, F);
   F.asp = surface.cellAspect;
   F.ik = K.GRID.rows / rows;
   F.kk = 1 / F.ik;
   F.cx = cols / 2;
   F.cyD = K.GRID.rows * K.CENTRE_ROW;
-  F.pcx = pupilOffsetX(s.yaw, s.pitch);
-  F.pcy = pupilOffsetY(s.pitch);
-  irisFrameInto(IRIS, s.yaw, s.pitch);
-  F.ix = IRIS.ix;
-  F.iy = IRIS.iy;
-  F.isx = IRIS.sx;
-  F.isy = IRIS.sy;
-  F.dxn = (F.pcx - IRIS.ix) / IRIS.sx;
-  F.dyn = (F.pcy - IRIS.iy) / IRIS.sy;
+  F.pcx = pupilOffsetX(F.yaw, F.pitch);
+  F.pcy = pupilOffsetY(F.pitch);
+  irisFrameInto(iris, F.yaw, F.pitch);
+  F.ix = iris.ix;
+  F.iy = iris.iy;
+  F.isx = iris.sx;
+  F.isy = iris.sy;
+  F.dxn = (F.pcx - iris.ix) / iris.sx;
+  F.dyn = (F.pcy - iris.iy) / iris.sy;
   F.d2 = F.dxn * F.dxn + F.dyn * F.dyn;
-  F.pupilR = K.PUPIL_R * s.pupil;
+  F.pupilR = K.PUPIL_R * F.pupil;
+  if (F.load > K.TREMOR_FROM) {
+    // a faint tremor of the pupil under a high load (the radius only, never the position)
+    const k = (F.load - K.TREMOR_FROM) * (1 / (1 - K.TREMOR_FROM));
+    F.pupilR *= 1 + K.TREMOR_DEPTH * k * Math.sin(F.tremor * (K.TREMOR_HZ * 2 * Math.PI));
+  }
   F.pupilR2 = F.pupilR * F.pupilR;
   F.ringInner = K.IRIS_R - K.RING_W;
   // The glint is a reflection on the ball: fixed to it, carried along only part of the way.
   F.glintU = K.GLINT_BASE[0] + K.GLINT_FOLLOW * F.pcx;
   F.glintV = K.GLINT_BASE[1] + K.GLINT_FOLLOW * F.pcy;
-  F.open = s.lidOpen > K.LID_OPEN_MIN;
-  F.closure = 1 - s.lidOpen;
+  F.open = F.lidOpen > K.LID_OPEN_MIN;
+  F.closure = 1 - F.lidOpen;
 
-  const thr = s.threat;
+  const thr = F.threat;
   F.sat = lerp(K.SPOKE_Q_REST, K.SPOKE_Q_MAX, thr);
   F.wash = K.WASH_Q * thr;
-  F.flushQ = K.FLUSH_Q * s.flush;
-  const hw = lerp(K.SPOKE_HW_REST, K.SPOKE_HW_THREAT, thr);
-  for (let k = 0; k < K.SPOKES; k++) {
-    t.spokeReach[k] = lerp(s.spokeLength[k] as number, s.spokeTip[k] as number, thr);
-    t.spokeHalf[k] = hw * (s.spokeWidth[k] as number);
-  }
+  F.flushQ = K.FLUSH_Q * F.flush;
+  // a loaded machine: the veins and the hover tint run a little redder
+  if (F.load > 0) F.flushQ += LOAD_FLUSH_Q * F.load;
+  F.spokeHw = lerp(K.SPOKE_HW_REST, K.SPOKE_HW_THREAT, thr);
+  for (let k = 0; k < K.SPOKES; k++) prepareSpoke(t, k);
+  for (let c = 0; c < cols; c++) prepareColumn(t, c);
+  for (let r = 0; r < rows; r++) prepareRow(t, r);
+}
+
+// The per-column and per-row steps are functions of their own on purpose: a function that is called
+// hundreds of times a frame reaches its optimised tier at once, a long loop in a function that is
+// called once a frame can run in a slow tier (which boxes every number) for a long time.
+
+/** Reach and width of one spoke for the current threat. */
+function prepareSpoke(t: EyeTables, k: number): void {
+  t.spokeReach[k] = lerp(t.spokeLength[k] as number, t.spokeTip[k] as number, t.f.threat);
+  t.spokeHalf[k] = t.f.spokeHw * (t.spokeWidth[k] as number);
+}
+
+/** Horizontal geometry of column `c`: position, the lit sphere's and the iris frame's coordinates. */
+function prepareColumn(t: EyeTables, c: number): void {
+  const F = t.f;
+  const ud = (c + 0.5 - F.cx) * F.asp * F.ik;
+  const gx = (ud - K.BALL_FOLLOW * F.pcx) / K.HALF_WIDTH_RIGHT;
+  const px = (ud - F.ix) / F.isx;
+  t.colUd[c] = ud;
+  t.colGx2[c] = gx * gx;
+  t.colPx[c] = px;
+  t.colPx2[c] = px * px;
+}
+
+/** Vertical geometry of row `r`, like `prepareColumn`. */
+function prepareRow(t: EyeTables, r: number): void {
+  const F = t.f;
+  const yd = (r + 0.5) * F.ik;
+  const v = yd - F.cyD;
+  const gy = (v - K.BALL_FOLLOW * F.pcy) / K.BALL_HALF_HEIGHT;
+  const py = (v - F.iy) / F.isy;
+  t.rowYd[r] = yd;
+  t.rowV[r] = v;
+  t.rowGy2[r] = gy * gy;
+  t.rowPy[r] = py;
+  t.rowPy2[r] = py * py;
 }
 
 /** Lid curves per column. */
-function prepareLids(s: EyeState, surface: ThemeSurface, t: EyeTables): void {
-  const { cols } = surface;
-  const lensShift = K.LENS_FOLLOW * F.pcx;
-  const upShift = F.pcy < 0 ? K.LID_UP_FOLLOW * F.pcy : 0;
-  const loShift = F.pcy > 0 ? K.LID_DOWN_FOLLOW * F.pcy : 0;
-  const lidK = s.lidOpen;
-  for (let c = 0; c < cols; c++) {
-    const lu = (c + 0.5 - F.cx) * F.asp * F.ik - lensShift;
-    const sc = lu / (lu < 0 ? K.HALF_WIDTH_LEFT : K.HALF_WIDTH_RIGHT);
-    const f = Math.abs(sc) < 1 ? Math.pow(1 - sc * sc, K.LENS_EXP) : 0;
-    t.colS[c] = sc;
-    const yc = K.LENS_CENTRE_ROW + K.LENS_TILT * lu;
-    const ur = yc - K.LID_UP * f + upShift * f;
-    const lr = yc + K.LID_DOWN * f + loShift * f;
-    const gap = lr - ur;
-    t.upRest[c] = ur;
-    t.loRest[c] = lr;
-    t.upNow[c] = ur + (1 - lidK) * 0.8 * gap + s.lidDrop * f;
-    t.loNow[c] = lr - (1 - lidK) * 0.2 * gap;
-    t.shadowUp[c] = 1.2 + (K.SHADOW_UP - 1.2) * f;
-    t.shadowLo[c] = 1 + (K.SHADOW_DOWN - 1) * f;
-  }
+function prepareLids(surface: ThemeSurface, t: EyeTables): void {
+  const F = t.f;
+  F.lensShift = K.LENS_FOLLOW * F.pcx;
+  F.upShift = F.pcy < 0 ? K.LID_UP_FOLLOW * F.pcy : 0;
+  F.loShift = F.pcy > 0 ? K.LID_DOWN_FOLLOW * F.pcy : 0;
+  for (let c = 0; c < surface.cols; c++) prepareLidColumn(t, c);
+}
+
+function prepareLidColumn(t: EyeTables, c: number): void {
+  const F = t.f;
+  const lidK = F.lidOpen;
+  const lu = (c + 0.5 - F.cx) * F.asp * F.ik - F.lensShift;
+  const sc = lu / (lu < 0 ? K.HALF_WIDTH_LEFT : K.HALF_WIDTH_RIGHT);
+  const f = Math.abs(sc) < 1 ? Math.pow(1 - sc * sc, K.LENS_EXP) : 0;
+  t.colS[c] = sc;
+  const yc = K.LENS_CENTRE_ROW + K.LENS_TILT * lu;
+  const ur = yc - K.LID_UP * f + F.upShift * f;
+  const lr = yc + K.LID_DOWN * f + F.loShift * f;
+  const gap = lr - ur;
+  t.upRest[c] = ur;
+  t.loRest[c] = lr;
+  t.upNow[c] = ur + (1 - lidK) * 0.8 * gap + F.lidDrop * f;
+  t.loNow[c] = lr - (1 - lidK) * 0.2 * gap;
+  t.shadowUp[c] = 1.2 + (K.SHADOW_UP - 1.2) * f;
+  t.shadowLo[c] = 1 + (K.SHADOW_DOWN - 1) * f;
 }
 
 /**
- * Skin outside the opening: the static bright texture, cut by the dark crease around the lids.
- * Inside the almond (lid skin) a closing lid shows its own fine speckle with a dark line along the
- * lid margin; a shut eye shows it with a dark seam where the lids meet.
+ * Tone of the iris cell `i` (palette coordinate) from the angle in `W_ANG` and the radius in `W_RI`,
+ * written to `W_Q`: red spokes, the pink wash between them, the pink of a click. Also sets
+ * `t.f.spoke`, the spoke-only tone (0 when no spoke covers the cell). Only the sector's own spoke
+ * and its two neighbours can reach this far (the half width, the jitter and the curvature are
+ * bounded by the constants); each spoke is a crimson core fading to white at the wedge edge and at
+ * the tip.
  */
-function skinCell(
-  t: EyeTables,
-  glyphs: Uint16Array,
-  colors: Uint8Array,
-  i: number,
-  c: number,
-  yd: number,
-  inLens: boolean,
-): void {
-  const ur = t.upRest[c] as number;
-  const lr = t.loRest[c] as number;
-  if (inLens && yd >= ur && yd <= lr) {
-    const ll = t.lidL[i] as number;
-    if (ll === 0) return;
-    const un = t.upNow[c] as number;
-    const d = F.open ? (yd <= un ? un - yd : yd - (t.loNow[c] as number)) : Math.abs(yd - un);
-    const edge = smoothstep(
-      K.LID_LINE_LO,
-      K.LID_LINE_HI,
-      d + ((t.nzA[i] as number) * INV255 - 0.5),
-    );
-    const fade =
-      smoothstep(0, 3, Math.min(yd - ur, lr - yd)) *
-      (1 - smoothstep(0.7, 1, Math.abs(t.colS[c] as number)));
-    shadeCell(t, glyphs, colors, i, ll * INV255 * edge * fade, K.SKIN_Q);
-    return;
-  }
-  const sl = t.skinL[i] as number;
-  if (sl === 0) return;
-  let lum = sl * INV255;
-  const rag = 0.7 + 0.6 * ((t.nzB[i] as number) * INV255);
-  if (yd < ur) lum *= smoothstep(0.5, 1.15, (ur - yd) / ((t.shadowUp[c] as number) * rag));
-  else if (yd > lr) lum *= smoothstep(0.5, 1.15, (yd - lr) / ((t.shadowLo[c] as number) * rag));
-  else lum *= smoothstep(0.5, 1.15, 0.5 / ((t.shadowUp[c] as number) * rag));
-  shadeCell(t, glyphs, colors, i, lum, K.SKIN_Q);
-}
-
-/**
- * Tone of one spoke at sector position `frac` (angle from its nominal centre, in sectors) and
- * radial coordinate `x` (0 inner radius .. 1 ring): a crimson core fading to white at the wedge
- * edge and at the tip. 0 off the spoke.
- */
-export function spokeQ(s: EyeState, t: EyeTables, k: number, frac: number, x: number): number {
-  const reach = t.spokeReach[k] as number;
-  if (x >= reach || x < (s.spokeStart[k] as number)) return 0;
-  const hw = (t.spokeHalf[k] as number) * (K.SPOKE_WIDEN_IN + K.SPOKE_WIDEN * x);
-  const centre = (s.spokeJitter[k] as number) + (s.spokeCurve[k] as number) * (x - 0.5);
-  const u = Math.abs(frac - centre) / hw;
-  if (u >= 1.1) return 0;
-  const edge = 1 - smoothstep(0.55, 1.1, u);
-  const tip = 1 - smoothstep(reach - K.SPOKE_TIP_FADE, reach, x);
-  return F.sat * (s.spokeTone[k] as number) * edge * tip;
-}
-
-/** Palette coordinate of an iris cell: red spokes, the pink wash between them, the pink of a click. */
-export function irisTone(s: EyeState, t: EyeTables, i: number, ang: number, ri: number): number {
+export function irisTone(t: EyeTables, i: number): void {
+  const w = t.w;
+  const F = t.f;
+  const ang = w[W_ANG] as number;
+  const ri = w[W_RI] as number;
   const nC = (t.nzC[i] as number) * INV255;
-  const xr = (ri - K.SPOKE_R_IN) / (F.ringInner - K.SPOKE_R_IN);
+  const xr = (ri - SPOKE_R_IN) / (F.ringInner - SPOKE_R_IN);
   const x = (xr < 0 ? 0 : xr > 1 ? 1 : xr) + (nC - 0.5) * 0.06;
-  const n = K.SPOKES;
-  const ph = ang * (n / TAU) + s.spokePhase;
+  const n = SPOKES;
+  const ph = ang * SPOKES_PER_TURN + F.phase;
   const kf = Math.floor(ph);
   const frac = ph - kf - 0.5;
-  const k0 = kf - n * Math.floor(kf / n);
+  const k0 = (kf - n * Math.floor(kf / n)) | 0;
   const kPrev = k0 === 0 ? n - 1 : k0 - 1;
   const kNext = k0 === n - 1 ? 0 : k0 + 1;
-  // Only the sector's own spoke and its two neighbours can reach this far (the half width, the
-  // jitter and the curvature are bounded by the constants).
-  let q = Math.max(
-    spokeQ(s, t, k0, frac, x),
-    spokeQ(s, t, kPrev, frac + 1, x),
-    spokeQ(s, t, kNext, frac - 1, x),
-  );
-  F.spoke = q;
-  const floor = Math.max(
-    F.wash * (1 - smoothstep(0.85, 1, x)),
-    F.flushQ * (1 - smoothstep(0.92, 1, x)),
-  );
-  if (floor > q) q = floor;
-  if (q > 0.04) q = clamp01(q + (nC - 0.5) * K.MOTTLE);
-  return q;
-}
-
-/**
- * Lit sphere: brightest around the pupil, falling smoothly toward the corners and the lids; the
- * lighting turns with the gaze like a rotating ball.
- */
-function ballLit(ud: number, v: number): number {
-  const gx = (ud - K.BALL_FOLLOW * F.pcx) / K.HALF_WIDTH_RIGHT;
-  const gy = (v - K.BALL_FOLLOW * F.pcy) / K.BALL_HALF_HEIGHT;
-  const e = Math.sqrt(gx * gx + gy * gy);
-  return 1 - K.BALL_DIM * smoothstep(K.BALL_FROM, K.BALL_TO, e);
-}
-
-/** Broad shadow under the upper lid and a short one above the lower, by distance to each lid. */
-function lidShade(dUp: number, dLo: number): number {
-  return (
-    (K.SHADE_UP_MIN + (1 - K.SHADE_UP_MIN) * smoothstep(0, K.SHADE_UP_ROWS, dUp)) *
-    (K.SHADE_LO_MIN + (1 - K.SHADE_LO_MIN) * smoothstep(0, K.SHADE_LO_ROWS, dLo))
-  );
-}
-
-/**
- * Sclera: shaded white with static noise and row banding (grainier as it darkens), pinker toward
- * the corners and more so on the left.
- */
-function scleraCell(
-  t: EyeTables,
-  glyphs: Uint16Array,
-  colors: Uint8Array,
-  i: number,
-  c: number,
-  r: number,
-  ud: number,
-  lit: number,
-  base: number,
-  ring: number,
-  nA: number,
-): void {
-  const nC = (t.nzC[i] as number) * INV255;
-  const band = (t.rowBand[r] as number) - 0.5;
-  const grain = K.SCLERA_NOISE + K.SCLERA_NOISE_DARK * (1 - lit);
-  const lum = K.SCLERA_L * base * ring * (1 + (nC - 0.5) * grain + band * K.SCLERA_BAND);
-  const sa = Math.abs(t.colS[c] as number);
-  const corner = smoothstep(K.SCLERA_TINT_FROM, 1, sa) * (ud < 0 ? 1 : K.SCLERA_TINT_RIGHT);
-  shadeCell(t, glyphs, colors, i, lum, 0.04 + K.SCLERA_TINT * corner * (0.5 + 0.5 * nA));
-}
-
-/** Pupil (black, with the dim glint) and the fibrous iris around it, in tone `irisTone`. */
-function irisCell(
-  s: EyeState,
-  t: EyeTables,
-  glyphs: Uint16Array,
-  colors: Uint8Array,
-  i: number,
-  ud: number,
-  v: number,
-  px: number,
-  py: number,
-  ri: number,
-  nA: number,
-  base: number,
-  ring: number,
-): void {
-  // Pupil rim along this ray from the iris centre (the pupil sits off-centre in the iris).
-  const ux = ri > 1e-6 ? px / ri : 1;
-  const uy = ri > 1e-6 ? py / ri : 0;
-  const proj = ux * F.dxn + uy * F.dyn;
-  const rim = proj + Math.sqrt(Math.max(0, proj * proj - F.d2 + F.pupilR2));
-  const dRim = ri - rim + (nA - 0.5) * K.PUPIL_RAGGED;
-  if (dRim < 0) {
-    const gu = (ud - F.glintU) / K.GLINT_R;
-    const gv = (v - F.glintV) / K.GLINT_R;
-    const q2 = gu * gu + gv * gv;
-    if (q2 < 1) shadeCell(t, glyphs, colors, i, K.GLINT_L * (1 - q2), 0);
-    return;
+  let q = 0;
+  for (let j = 0; j < 3; j++) {
+    const k = j === 0 ? k0 : j === 1 ? kPrev : kNext;
+    const fr = j === 0 ? frac : j === 1 ? frac + 1 : frac - 1;
+    const reach = t.spokeReach[k] as number;
+    if (x >= reach || x < (t.spokeStart[k] as number)) continue;
+    const hw = (t.spokeHalf[k] as number) * (WIDEN_IN + WIDEN * x);
+    const centre = (t.spokeJitter[k] as number) + (t.spokeCurve[k] as number) * (x - 0.5);
+    const u = Math.abs(fr - centre) / hw;
+    if (u >= 1.1) continue;
+    let e = (u - 0.55) / SPOKE_EDGE_SPAN;
+    e = Math.min(1, Math.max(0, e));
+    const edge = 1 - e * e * (3 - 2 * e);
+    let g = (x - (reach - TIP_FADE)) / (reach - (reach - TIP_FADE));
+    g = Math.min(1, Math.max(0, g));
+    const tip = 1 - g * g * (3 - 2 * g);
+    const sq = F.sat * (t.spokeTone[k] as number) * edge * tip;
+    if (sq > q) q = sq;
   }
-  // Iris: slightly brighter than the sclera, radial fibres modulate it.
-  const ang = Math.atan2(py, px);
-  const fa = (ang / TAU + 0.5) * K.FIBRE_N;
-  const fk = Math.floor(fa);
-  const ff = fa - fk;
-  const f0 = t.fibre[fk % K.FIBRE_N] as number;
-  const f1 = t.fibre[(fk + 1) % K.FIBRE_N] as number;
-  const fibre = f0 + (f1 - f0) * ff;
-  const q = irisTone(s, t, i, ang, ri);
-  // A spoke is solid: full ink, no fibre modulation.
-  const solid = clamp01(F.spoke / K.SPOKE_SOLID_Q);
-  const lum =
-    K.IRIS_L *
-    (1 - K.FIBRE_DEPTH * (1 - fibre) * (1 - solid)) *
-    (1 + (K.SPOKE_L_BOOST - 1) * solid) *
-    base *
-    ring *
-    smoothstep(0, K.PUPIL_EDGE, dRim);
-  shadeCell(t, glyphs, colors, i, lum, q);
+  F.spoke = q;
+  let a = (x - 0.85) / WASH_SPAN;
+  a = Math.min(1, Math.max(0, a));
+  const wash = F.wash * (1 - a * a * (3 - 2 * a));
+  let b = (x - 0.92) / FLUSH_SPAN;
+  b = Math.min(1, Math.max(0, b));
+  const flush = F.flushQ * (1 - b * b * (3 - 2 * b));
+  const floor = wash > flush ? wash : flush;
+  if (floor > q) q = floor;
+  if (q > 0.04) {
+    const m = q + (nC - 0.5) * MOTTLE;
+    q = m < 0 ? 0 : m > 1 ? 1 : m;
+  }
+  w[W_Q] = q;
 }
 
-/** Inside the eye opening: brightness and tone of one cell, then the glyph through the ramp. */
-function eyeCell(
-  s: EyeState,
+/** The cells of the picture: skin outside the opening, the lit ball and its iris inside it. */
+function drawRow(
   t: EyeTables,
   glyphs: Uint16Array,
   colors: Uint8Array,
-  i: number,
-  c: number,
+  cols: number,
   r: number,
-  yd: number,
 ): void {
-  const v = yd - F.cyD;
-  const ud = (c + 0.5 - F.cx) * F.asp * F.ik;
-  const dUp = yd - (t.upNow[c] as number);
-  const dLo = (t.loNow[c] as number) - yd;
-  const nA = (t.nzA[i] as number) * INV255;
-  const lit = ballLit(ud, v);
-  const base =
-    lit * lidShade(dUp, dLo) * smoothstep(0, K.LID_SOFT, Math.min(dUp, dLo) + (nA - 0.5) * 0.8);
+  const F = t.f;
+  const w = t.w;
+  const { upRest, loRest, upNow, loNow, shadowUp, shadowLo, colS, skinL, lidL } = t;
+  const { nzA, nzB, nzC, rowBand, fibre } = t;
+  const { colUd, colGx2, colPx, colPx2, rowYd, rowV, rowGy2, rowPy, rowPy2 } = t;
+  const open = F.open;
+  const dxn = F.dxn;
+  const dyn = F.dyn;
+  const d2 = F.d2;
+  const pupilR2 = F.pupilR2;
+  const glintU = F.glintU;
+  const glintV = F.glintV;
+  const yd = rowYd[r] as number;
+  const v = rowV[r] as number;
+  const gy2 = rowGy2[r] as number;
+  const py = rowPy[r] as number;
+  const py2 = rowPy2[r] as number;
+  const band = (rowBand[r] as number) - 0.5;
+  const rowBase = r * cols;
+  for (let c = 0; c < cols; c++) {
+    const i = rowBase + c;
+    const ur = upRest[c] as number;
+    const lr = loRest[c] as number;
+    const inLens = ur < lr;
+    const un = upNow[c] as number;
+    const ln = loNow[c] as number;
+    if (!(inLens && open && yd > un && yd < ln)) {
+      // Skin outside the opening: the static bright texture, cut by the dark crease around the
+      // lids. Inside the almond (lid skin) a closing lid shows its own fine speckle with a dark
+      // line along the lid margin; a shut eye shows it with a dark seam where the lids meet.
+      if (inLens && yd >= ur && yd <= lr) {
+        const ll = lidL[i] as number;
+        if (ll === 0) continue;
+        const d = open ? (yd <= un ? un - yd : yd - ln) : Math.abs(yd - un);
+        let u = (d + ((nzA[i] as number) * INV255 - 0.5) - LID_LINE_LO) / LID_LINE_SPAN;
+        u = Math.min(1, Math.max(0, u));
+        const edge = u * u * (3 - 2 * u);
+        let f1 = (Math.min(yd - ur, lr - yd) - 0) / FADE_SPAN;
+        f1 = Math.min(1, Math.max(0, f1));
+        let f2 = (Math.abs(colS[c] as number) - 0.7) / FADE_EDGE_SPAN;
+        f2 = Math.min(1, Math.max(0, f2));
+        const fade = f1 * f1 * (3 - 2 * f1) * (1 - f2 * f2 * (3 - 2 * f2));
+        w[W_LUM] = ll * INV255 * edge * fade;
+        w[W_Q] = SKIN_Q;
+        emit(t, glyphs, colors, i);
+        continue;
+      }
+      const sl = skinL[i] as number;
+      if (sl === 0) continue;
+      let lum = sl * INV255;
+      const rag = 0.7 + 0.6 * ((nzB[i] as number) * INV255);
+      let u =
+        yd < ur
+          ? (ur - yd) / ((shadowUp[c] as number) * rag)
+          : yd > lr
+            ? (yd - lr) / ((shadowLo[c] as number) * rag)
+            : 0.5 / ((shadowUp[c] as number) * rag);
+      u = (u - SHADOW_LO) / SHADOW_SPAN;
+      u = Math.min(1, Math.max(0, u));
+      lum *= u * u * (3 - 2 * u);
+      w[W_LUM] = lum;
+      w[W_Q] = SKIN_Q;
+      emit(t, glyphs, colors, i);
+      continue;
+    }
 
-  const px = (ud - F.ix) / F.isx;
-  const py = (v - F.iy) / F.isy;
-  const ri = Math.sqrt(px * px + py * py);
-  // Dark limbal ring with soft edges over about one cell on each side.
-  const ring = smoothstep(K.RING_CORE, K.RING_CORE + K.RING_SOFT, Math.abs(ri - RING_C));
-  if (ri >= RING_C) scleraCell(t, glyphs, colors, i, c, r, ud, lit, base, ring, nA);
-  else irisCell(s, t, glyphs, colors, i, ud, v, px, py, ri, nA, base, ring);
+    // Inside the eye opening: brightness and tone of one cell, then the glyph through the ramp.
+    const ud = colUd[c] as number;
+    const dUp = yd - un;
+    const dLo = ln - yd;
+    const nA = (nzA[i] as number) * INV255;
+    // Lit sphere: brightest around the pupil, falling smoothly toward the corners and the lids;
+    // the lighting turns with the gaze like a rotating ball.
+    let u = (Math.sqrt((colGx2[c] as number) + gy2) - BALL_FROM) / BALL_SPAN;
+    u = Math.min(1, Math.max(0, u));
+    const lit = 1 - BALL_DIM * (u * u * (3 - 2 * u));
+    // Broad shadow under the upper lid and a short one above the lower, by distance to each lid.
+    let a = (dUp - 0) / SHADE_UP_SPAN;
+    a = Math.min(1, Math.max(0, a));
+    let b = (dLo - 0) / SHADE_LO_SPAN;
+    b = Math.min(1, Math.max(0, b));
+    const shade =
+      (SHADE_UP_MIN + SHADE_UP_REST * (a * a * (3 - 2 * a))) *
+      (SHADE_LO_MIN + SHADE_LO_REST * (b * b * (3 - 2 * b)));
+    let soft = (Math.min(dUp, dLo) + (nA - 0.5) * 0.8 - 0) / LID_SOFT_SPAN;
+    soft = Math.min(1, Math.max(0, soft));
+    const base = lit * shade * (soft * soft * (3 - 2 * soft));
+
+    const px = colPx[c] as number;
+    const ri = Math.sqrt((colPx2[c] as number) + py2);
+    // Dark limbal ring with soft edges over about one cell on each side.
+    let rg = (Math.abs(ri - RING_C) - RING_CORE) / RING_SPAN;
+    rg = Math.min(1, Math.max(0, rg));
+    const ring = rg * rg * (3 - 2 * rg);
+    if (ri >= RING_C) {
+      // Sclera: shaded white with static noise and row banding (grainier as it darkens), pinker
+      // toward the corners and more so on the left.
+      const nC = (nzC[i] as number) * INV255;
+      const grain = SCLERA_NOISE + SCLERA_NOISE_DARK * (1 - lit);
+      w[W_LUM] = SCLERA_L * base * ring * (1 + (nC - 0.5) * grain + band * SCLERA_BAND);
+      const sa = Math.abs(colS[c] as number);
+      let cn = (sa - SCLERA_TINT_FROM) / SCLERA_TINT_SPAN;
+      cn = Math.min(1, Math.max(0, cn));
+      const corner = cn * cn * (3 - 2 * cn) * (ud < 0 ? 1 : SCLERA_TINT_RIGHT);
+      w[W_Q] = 0.04 + SCLERA_TINT * corner * (0.5 + 0.5 * nA);
+      emit(t, glyphs, colors, i);
+      continue;
+    }
+    // Pupil rim along this ray from the iris centre (the pupil sits off-centre in the iris).
+    const ux = ri > 1e-6 ? px / ri : 1;
+    const uy = ri > 1e-6 ? py / ri : 0;
+    const proj = ux * dxn + uy * dyn;
+    const rim = proj + Math.sqrt(Math.max(0, proj * proj - d2 + pupilR2));
+    const dRim = ri - rim + (nA - 0.5) * PUPIL_RAGGED;
+    if (dRim < 0) {
+      // Pupil: black, with the dim glint.
+      const gu = (ud - glintU) / GLINT_R;
+      const gv = (v - glintV) / GLINT_R;
+      const q2 = gu * gu + gv * gv;
+      if (q2 < 1) {
+        w[W_LUM] = GLINT_L * (1 - q2);
+        w[W_Q] = 0;
+        emit(t, glyphs, colors, i);
+      }
+      continue;
+    }
+    // Iris: slightly brighter than the sclera, radial fibres modulate it.
+    const ang = Math.atan2(py, px);
+    const fa = (ang / TAU + 0.5) * FIBRE_N;
+    const fk = Math.floor(fa);
+    const ff = fa - fk;
+    const f0 = fibre[(fk % FIBRE_N) | 0] as number;
+    const f1 = fibre[((fk + 1) % FIBRE_N) | 0] as number;
+    const fib = f0 + (f1 - f0) * ff;
+    w[W_ANG] = ang;
+    w[W_RI] = ri;
+    irisTone(t, i);
+    // A spoke is solid: full ink, no fibre modulation.
+    let solid = F.spoke / SPOKE_SOLID_Q;
+    solid = Math.min(1, Math.max(0, solid));
+    let pe = (dRim - 0) / PUPIL_EDGE_SPAN;
+    pe = Math.min(1, Math.max(0, pe));
+    w[W_LUM] =
+      IRIS_L *
+      (1 - FIBRE_DEPTH * (1 - fib) * (1 - solid)) *
+      (1 + SPOKE_BOOST * solid) *
+      base *
+      ring *
+      (pe * pe * (3 - 2 * pe));
+    emit(t, glyphs, colors, i);
+  }
 }
 
-/** `burstTears` with the pupil of the current frame (taken from `F`) as the aim. */
+/**
+ * The cells of the picture, one row per call: a function that is called often reaches its
+ * optimised tier within a few frames, one big loop nest called once per frame does not.
+ */
+function drawCells(
+  t: EyeTables,
+  glyphs: Uint16Array,
+  colors: Uint8Array,
+  cols: number,
+  rows: number,
+): void {
+  for (let r = 0; r < rows; r++) drawRow(t, glyphs, colors, cols, r);
+}
+
+/** `burstTears` with the pupil of the current frame (taken from `t.f`) as the aim. */
 export function pupilTears(
   t: EyeTables,
   glyphs: Uint16Array,
@@ -666,6 +849,7 @@ export function pupilTears(
   countMin: number,
   countSpan: number,
 ): void {
+  const F = t.f;
   const pupilCol = F.cx + (F.pcx * F.kk) / F.asp;
   const pupilRow = (F.cyD + F.pcy) * F.kk - 0.5;
   burstTears(t, glyphs, colors, fi, seed, pupilCol, pupilRow, F.pupilR * F.kk, countMin, countSpan);
@@ -705,20 +889,8 @@ export function renderEye(s: EyeState, surface: ThemeSurface, fx: MutableEffects
   const fi = frameOf(s.phaseTime);
   setEffects(s, fx, fi);
   prepareCommon(s, surface, t);
-  prepareLids(s, surface, t);
-
-  const { upRest, loRest, upNow, loNow } = t;
-  for (let r = 0; r < rows; r++) {
-    const yd = (r + 0.5) * F.ik;
-    for (let c = 0; c < cols; c++) {
-      const i = r * cols + c;
-      const inLens = (upRest[c] as number) < (loRest[c] as number);
-      if (inLens && F.open && yd > (upNow[c] as number) && yd < (loNow[c] as number)) {
-        eyeCell(s, t, glyphs, colors, i, c, r, yd);
-      } else {
-        skinCell(t, glyphs, colors, i, c, yd, inLens);
-      }
-    }
-  }
+  prepareLids(surface, t);
+  drawCells(t, glyphs, colors, cols, rows);
   drawGlitch(s, t, glyphs, colors, fi);
+  gradeCells(glyphs, colors, glyphs.length, s.mood.day, s.mood.warm);
 }

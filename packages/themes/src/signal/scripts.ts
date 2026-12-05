@@ -1,4 +1,5 @@
 import { through } from '../common/ease';
+import { moodScripts } from '../common/mood';
 import { clamp01, rand4 } from '../math';
 import { AUDIO_BANDS, type InputScript, type ThemeInput } from '../types';
 import { bandsLevel } from './audio';
@@ -101,6 +102,8 @@ function click(t: number): ThemeInput {
 }
 
 export const SIGNAL_SCRIPTS: Readonly<Record<string, InputScript>> = Object.freeze({
+  /** `night` (00:00), `dusk` (19:12) and `load-high` (load 1) on the resting input. */
+  ...moodScripts(() => parked(0)),
   /** The pointer parked mid-surface, no sound: what the host feeds before the mouse moves. */
   rest: () => parked(0),
   /** No sound, no input, 12 s of idle life (drift, twinkles, an ambient glitch). */

@@ -4,6 +4,7 @@ import { clamp, clamp01, hash4, lerp, rand4, smoothstep as smooth01, TAU } from 
 import * as K from '../eye/constants';
 import { EYE_CHARSET, LUT_N, RAMP_CHARS } from '../eye/tables';
 import { CRACK_REACH, MAX_IMPACTS } from './crack';
+import { gradeCells, nightOf } from '../common/mood';
 import { lightInModel, transformPoints, viewNormal } from './pose';
 import { BURST_LEN, CRACK_HEAL, CRACK_HOLD, CRACK_SPEED, type HeadState } from './state';
 
@@ -34,6 +35,18 @@ const BG_DOTS = 0.2;
 /** Background particles: motes (statue) or rising embers (skull), and constants stored for each. */
 const BG_PARTICLES = 40;
 const BG_STRIDE = 5;
+/**
+ * Mood. PC load 1 raises, per kind (skull / statue): the eye glow, the rim light and the haze behind
+ * the head. Night enriches the haze and the background dots. All are zero-neutral.
+ */
+const LOAD_GLOW_SKULL = 0.3;
+const LOAD_GLOW_STATUE = 0.15;
+const LOAD_RIM_SKULL = 0.12;
+const LOAD_RIM_STATUE = 0.3;
+const LOAD_HAZE_SKULL = 0.35;
+const LOAD_HAZE_STATUE = 0.1;
+const NIGHT_HAZE = 0.4;
+const NIGHT_DOTS = 0.5;
 /** Resolution of the tone curve table (steps per unit of brightness). */
 const GAMMA_SCALE = 512;
 /** Cells dimmer than this get a static scatter of this width around the empty threshold. */
@@ -446,7 +459,13 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
 
   // --- shade the visible surface -------------------------------------------------------------------
   const gain = 1 + 0.05 * s.flicker + 0.04 * (s.breath - 0.5) + 0.08 * s.typing * s.flicker;
-  const rimK = cfg.rim * (1 + 1.8 * s.env + 1.0 * s.flash);
+  const ld = s.mood.load;
+  const night = nightOf(s.mood);
+  const skull = cfg.kind === 'skull';
+  const rimK =
+    cfg.rim *
+    (1 + 1.8 * s.env + 1.0 * s.flash) *
+    (1 + (skull ? LOAD_RIM_SKULL : LOAD_RIM_STATUE) * ld);
   // fill from the opposite side (toward the viewer), back light behind the shadow side
   const fi = 1 / Math.hypot(l0, 0.1, 0.75);
   const f0 = -l0 * fi;
@@ -462,13 +481,18 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
   const hvz = l2 + 1;
   const ih = 1 / Math.hypot(hvx, hvy, hvz);
   const crackLive = cfg.kind === 'statue' && s.crack.live;
-  const glowPulse = 1 + 0.7 * s.env + 0.9 * s.flash;
+  const glowPulse =
+    (1 + 0.7 * s.env + 0.9 * s.flash) * (1 + (skull ? LOAD_GLOW_SKULL : LOAD_GLOW_STATUE) * ld);
   const fadeFrom = rows * 0.83;
   const fadeTo = rows * 0.985;
-  const t = s.time;
+  const t = s.bgTime;
   const breath = 0.5 + 0.5 * Math.sin((t / 8.5) * TAU + rand4(0, 0, s.seed, 70) * TAU);
   const pulse = 1 + 0.5 * s.env + 0.5 * s.flash;
-  const hg = BG_HAZE * (0.72 + 0.28 * breath) * pulse;
+  const hg =
+    BG_HAZE *
+    (0.72 + 0.28 * breath) *
+    pulse *
+    (1 + (skull ? LOAD_HAZE_SKULL : LOAD_HAZE_STATUE) * ld + NIGHT_HAZE * night);
   const gamTop = gammaLut.length - 1;
   for (let r = 0; r < rows; r++) {
     let fade = 1;
@@ -684,6 +708,7 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
       colors[o + 2] = b8 >= 255 ? 255 : b8 | 0;
     }
   }
+  gradeCells(glyphs, colors, cols * rows, s.mood.day, s.mood.warm);
 }
 
 function drawEmbers(
@@ -798,9 +823,9 @@ function drawBackground(
   cx: number,
   cy: number,
 ): void {
-  const t = s.time;
+  const t = s.bgTime;
   const pulse = 1 + 0.5 * s.env + 0.5 * s.flash;
-  const dotB = BG_DOTS * pulse;
+  const dotB = BG_DOTS * pulse * (1 + NIGHT_DOTS * nightOf(s.mood));
   const tilt = s.cfg.tilt;
   const ct = Math.cos(tilt);
   const st = Math.sin(tilt);

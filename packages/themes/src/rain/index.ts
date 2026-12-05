@@ -21,7 +21,7 @@ export * as RainConstants from './constants';
 export const rainTheme: ThemeDefinition<RainState> = {
   id: 'rain',
   name: 'Rain',
-  reacts: ['typing', 'pointer', 'click', 'audio'],
+  reacts: ['typing', 'pointer', 'click', 'audio', 'time', 'load'],
   grid: C.GRID,
   charset: RAIN_CHARSET,
   fontWeight: C.FONT_WEIGHT,

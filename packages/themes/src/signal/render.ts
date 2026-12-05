@@ -3,6 +3,7 @@ import { TAU, rand4, smoothstep } from '../math';
 import type { ThemeSurface } from '../types';
 import * as C from './constants';
 import { CH, G_CHROMA, G_CLICK, G_NONE, type SignalState } from './state';
+import { gradeCells, nightOf } from '../common/mood';
 import { ensureLut, ensureTables, type Layout, type SignalTables } from './tables';
 
 const byte = (v: number): number => (v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v));
@@ -155,6 +156,8 @@ function drawEmbers(
   sy: number,
 ): void {
   const flow = s.flow;
+  const chance =
+    C.EMBER_CHANCE + C.LOAD_EMBER_CHANCE * s.mood.load + C.NIGHT_EMBER_CHANCE * nightOf(s.mood);
   for (let b = 0; b < C.BANDS; b++) {
     const c0 = t.bandC0[b] as number;
     if (c0 < 0) continue;
@@ -163,7 +166,7 @@ function drawEmbers(
     const slot = Math.floor(x);
     const local = (x - slot) * period;
     if (local >= C.EMBER_LIFE) continue;
-    if (rand4(slot, b, s.seed, CH.EMBER_HIT) >= C.EMBER_CHANCE) continue;
+    if (rand4(slot, b, s.seed, CH.EMBER_HIT) >= chance) continue;
     const u = local / C.EMBER_LIFE;
     const rise = (2 + (C.EMBER_RISE - 2) * rand4(slot, b, s.seed, CH.EMBER_POS)) * sy;
     const steps = Math.floor(rise * (1 - (1 - u) * (1 - u)));
@@ -678,4 +681,5 @@ export function renderSignal(s: SignalState, surface: ThemeSurface, fx: MutableE
   drawField(s, t, glyphs, colors, cols, rows, surface.cellAspect, sy);
   drawHud(s, t, glyphs, colors, cols, rows);
   applyGlitch(s, t, glyphs, colors, cols, rows, sx, sy, fx);
+  gradeCells(glyphs, colors, cols * rows, s.mood.day, s.mood.warm);
 }

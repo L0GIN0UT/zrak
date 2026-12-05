@@ -1,7 +1,7 @@
 import type { MutableEffects } from '@asci/engine';
 import { clamp, lerp, rand4 } from '../math';
 import * as K from '../eye/constants';
-import { put, shiftSegment } from '../eye/render';
+import { LINE_INK, putInk, shiftSegment } from '../eye/render';
 import { G_EQ, type EyeTables } from '../eye/tables';
 import type { EyeState } from '../eye/state';
 
@@ -19,6 +19,8 @@ export type AmbientKind = 0 | 1 | 2;
 /** Seconds between events when calm (a rising threat shortens them, see `THREAT_RATE`). */
 export const GAP: readonly [number, number] = [0.9, 2.6];
 /** Threat 1 counts time 1 / 0.55 times as fast (gaps x 0.55). */
+/** Countdown speed-up at full PC load (1.6 times the events; the quiet gaps stay). */
+const LOAD_RATE = 0.6;
 const THREAT_RATE = 1 / 0.55 - 1;
 /** Kind shares: slip below the first, dropout below the second, chroma above. */
 const SHARE_SLIP = 0.55;
@@ -212,7 +214,7 @@ export function updateAmbient(s: EyeState, a: AmbientState, dt: number): void {
     return;
   }
   // The eye gets nervous when the pointer is on the pupil: the countdown runs faster.
-  a.timer -= dt * (1 + THREAT_RATE * s.threat + LOUD_RATE * a.loud);
+  a.timer -= dt * (1 + THREAT_RATE * s.threat + LOUD_RATE * a.loud + LOAD_RATE * s.mood.load);
   if (a.timer > 0 || a.time < a.quietUntil - EPS) return;
   if (blinkSoon(s)) return;
   startEvent(s, a);
@@ -413,7 +415,7 @@ function drawChromaLine(
   const eq = t.glyph[G_EQ] as number;
   for (let c = 0; c < cols; c++) {
     if (rand4(c, r, seed, AC.LINE_GAP) < LINE_GAP_SHARE) continue;
-    put(glyphs, colors, r * cols + c, eq, 1, 1);
+    putInk(glyphs, colors, r * cols + c, eq, LINE_INK);
   }
 }
 

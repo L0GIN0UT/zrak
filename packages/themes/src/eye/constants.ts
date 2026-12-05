@@ -236,3 +236,8 @@ export const PALETTE: readonly (readonly [number, number, number])[] = [
 export const SACCADE_YAW = 0.018;
 export const SACCADE_PITCH = 0.026;
 export const SACCADE_GAP = [0.6, 1.4] as const;
+
+/** PC load above which the pupil trembles, the tremor's frequency (Hz) and depth (share of the radius). */
+export const TREMOR_FROM = 0.8;
+export const TREMOR_HZ = 9;
+export const TREMOR_DEPTH = 0.03;

@@ -3,6 +3,7 @@ import type { ThemeInput } from '../types';
 import { bandsLevel, createAudio, stepAudio, type AudioState } from './audio';
 import * as C from './constants';
 import { buildLattice } from '../common/noise';
+import { createMood, stepMood, type Mood } from '../common/mood';
 import { synthBands } from './spectrum';
 import type { SignalTables } from './tables';
 
@@ -41,6 +42,8 @@ export interface SignalState {
   readonly seed: number;
   time: number;
   readonly audio: AudioState;
+  /** Eased time of day and PC load (neutral when the host gives neither). */
+  readonly mood: Mood;
 
   /** Seeded noise lattice. */
   readonly lat: Float32Array;
@@ -108,6 +111,7 @@ export function createSignal(seed: number): SignalState {
     seed: sd,
     time: 0,
     audio: createAudio(),
+    mood: createMood(),
     lat,
     raw: new Float32Array(C.BANDS),
     snd: new Float32Array(C.BANDS),
@@ -174,6 +178,7 @@ function stepBars(s: SignalState, dt: number, bands: ArrayLike<number> | undefin
   const kr = 1 - Math.exp(-dt / C.BAR_RELEASE_TC);
   s.idle = 1 - clamp01(a.env * 3.2 + a.fast);
   const breath = 0.85 + 0.15 * Math.sin(s.time * 0.6);
+  const ld = s.mood.load;
   for (let b = 0; b < B; b++) {
     const target = s.raw[b] as number;
     const cur = s.snd[b] as number;
@@ -185,7 +190,12 @@ function stepBars(s: SignalState, dt: number, bands: ArrayLike<number> | undefin
     const fine = 0.5 + 0.5 * Math.sin(u * 29 + s.time * 0.8 + 1.3);
     const idleLevel =
       s.idle * breath * (C.IDLE_MEAN + C.IDLE_SWING * Math.pow(wave * (0.55 + 0.45 * fine), 1.8));
-    const bar = v > idleLevel ? v : idleLevel;
+    // PC load: a faint hiss over the bars (zero without load)
+    const hiss =
+      ld *
+      C.LOAD_HISS *
+      (0.5 + 0.5 * Math.sin(b * 2.7 + s.time * 9.1 + 2 * Math.sin(b * 5.3 + s.time * 3.7)));
+    const bar = (v > idleLevel ? v : idleLevel) + hiss;
     s.bar[b] = bar > 1 ? 1 : bar;
     // Peak cap: follows the bar up at once, holds, then falls. At rest it hovers above its bar.
     const hover = s.idle * C.IDLE_HOVER * (0.55 + 0.45 * Math.sin(s.time * 1.7 + b * 0.9));
@@ -237,6 +247,7 @@ function startGlitch(s: SignalState, kind: number, frames: number): void {
 export function updateSignal(s: SignalState, input: ThemeInput, dt: number): void {
   if (!(dt > 0)) return;
   s.time += dt;
+  stepMood(s.mood, input, dt);
   const a = s.audio;
   const bands = input.audioBands;
   const level =
@@ -283,7 +294,7 @@ export function updateSignal(s: SignalState, input: ThemeInput, dt: number): voi
     (rate - s.typing) *
     (1 - Math.exp(-dt / (rate > s.typing ? C.TYPING_RISE_TC : C.TYPING_FALL_TC)));
   if (s.typing < 1e-4 && rate === 0) s.typing = 0;
-  s.flow += (1 + C.EMBER_TYPE_GAIN * s.typing) * dt;
+  s.flow += (1 + C.EMBER_TYPE_GAIN * s.typing + C.LOAD_FLOW * s.mood.load) * dt;
 
   // --- glitch: an event in progress, a beat accent, the rare ambient one -------------------------
   s.gSince += dt;

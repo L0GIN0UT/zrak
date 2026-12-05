@@ -3,6 +3,7 @@ import type { ThemeInput } from '../types';
 import { createAudio, stepAudio, type AudioState } from './audio';
 import * as C from './constants';
 import { buildLattice, lattice } from '../common/noise';
+import { createMood, stepMood, type Mood } from '../common/mood';
 import type { SwarmTables } from './tables';
 
 /** Hash channels (the fourth argument of `rand4`): every use has its own stream. */
@@ -51,6 +52,8 @@ export interface SwarmState {
   time: number;
   stepNo: number;
   readonly audio: AudioState;
+  /** Eased time of day and PC load (neutral when the host gives neither). */
+  readonly mood: Mood;
   readonly lat: Float32Array;
   /** +1 / -1: which way the vortex turns (seeded). */
   readonly dir: number;
@@ -161,6 +164,7 @@ export function createSwarm(seed: number): SwarmState {
     time: 0,
     stepNo: 0,
     audio: createAudio(),
+    mood: createMood(),
     lat: buildLattice(sd, CH.LATTICE, C.LAT),
     dir,
     px: new Float32Array(n),
@@ -348,7 +352,7 @@ function buildCoarse(s: SwarmState): void {
   const flow = s.flow;
   const sm = s.cSm;
   const t = s.time;
-  const turb = C.TURB * (1 + C.TYPING_TURB * s.typing);
+  const turb = C.TURB * (1 + C.TYPING_TURB * s.typing + C.LOAD_TURB * s.mood.load);
   const u0 = t * C.TURB_DRIFT[0];
   const v0 = t * C.TURB_DRIFT[1];
   const e = 0.3;
@@ -423,13 +427,16 @@ function stepParticles(s: SwarmState, dt: number, bin: boolean, splat: boolean):
   const bass = s.audio.bass;
   const R = s.rScale;
   const m = 1 - (1 - C.SCATTER_FLOOR) * scatter;
+  const ld = s.mood.load;
   const omega = C.OMEGA * (1 + C.TYPING_OMEGA * s.typing);
   const omega2m = omega * omega * m;
   const cdamp = 2 * C.ZETA * omega * (0.3 + 0.7 * (1 - scatter));
   const time = s.time;
   // typing makes the whole pattern spin faster
-  const spin = (1 + C.TYPING_SPIN * s.typing) * (dt / C.STEP);
-  const wobble = C.WOBBLE * (1 + 0.8 * s.typing);
+  const spin = (1 + C.TYPING_SPIN * s.typing + C.LOAD_SPIN * ld) * (dt / C.STEP);
+  const wobble = C.WOBBLE * (1 + 0.8 * s.typing + C.LOAD_WOBBLE * ld);
+  // load: loose scouts hold on to the flock less (zero load leaves the spring untouched)
+  const scoutHold = 1 - C.LOAD_SCOUT * ld;
   // tilt of the pattern plane: axis angle and slope, flat while the button holds the ring
   const phi = C.TILT_AXIS_RATE * time + s.tiltPhase;
   const beta =
@@ -540,7 +547,8 @@ function stepParticles(s: SwarmState, dt: number, bin: boolean, splat: boolean):
     const kp = kap[i] as number;
     const wx = vxi - kp * tvx - vpx;
     const wy = vyi - kp * tvy - vpy;
-    const k2 = omega2m * (spk[i] as number);
+    const spki = spk[i] as number;
+    const k2 = omega2m * (spki < 1 ? spki * scoutHold : spki);
     const cc = cdamp * (0.4 + 0.6 * (spk[i] as number));
     let ax = k2 * (px0 - x) - cc * wx;
     let ay = k2 * (py0 - y) - cc * wy;
@@ -753,6 +761,7 @@ export function updateSwarm(s: SwarmState, input: ThemeInput, dt: number): void 
   const W = C.WORLD_W;
   const H = C.WORLD_H;
 
+  stepMood(s.mood, input, dt);
   stepAudio(s.audio, input, dt);
   const a = s.audio;
 

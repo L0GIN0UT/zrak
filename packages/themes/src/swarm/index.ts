@@ -22,7 +22,7 @@ export * as SwarmConstants from './constants';
 export const swarmTheme: ThemeDefinition<SwarmState> = {
   id: 'swarm',
   name: 'Рой',
-  reacts: ['pointer', 'click', 'audio', 'typing'],
+  reacts: ['pointer', 'click', 'audio', 'typing', 'time', 'load'],
   grid: C.GRID,
   charset: SWARM_CHARSET,
   fontWeight: C.FONT_WEIGHT,

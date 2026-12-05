@@ -1,8 +1,21 @@
 import type { ThemeInput } from '../types';
-import { clamp, clamp01, finiteOr, lerp, rand4, smoothstep } from '../math';
+import { rand4 } from '../math';
+import { createMood, stepMood, type Mood } from '../common/mood';
 import { CH } from './channels';
-import type { EyeTables } from './tables';
+import { EYE_CHARSET, buildTables, copySpokes, type EyeTables } from './tables';
 import * as K from './constants';
+
+// Module-local copies of the tiny helpers of `../math` (the same code): the per-step functions are
+// small and hot, and a helper imported from another module is called through an accessor under the
+// test transform (no inlining, boxed numbers).
+const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+const finiteOr = (v: number, fallback: number): number => (Number.isFinite(v) ? v : fallback);
+const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+function smoothstep(a: number, b: number, x: number): number {
+  const t = clamp01((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
+}
 
 /** `overdrive` is the hard event of a click on the eye (12 frames). */
 export type EyePhase = 'calm' | 'blink' | 'burst' | 'overdrive';
@@ -27,6 +40,9 @@ export interface EyeState {
   pitch: number;
   yawVel: number;
   pitchVel: number;
+  /** Gaze the spring follows this step (radians): the pointer's angles plus the idle saccade. */
+  goalYaw: number;
+  goalPitch: number;
   /** 0..1 eased closeness of the pointer to the pupil. */
   threat: number;
   /** Pupil scale, 1 = `PUPIL_R` rows radius. */
@@ -64,6 +80,10 @@ export interface EyeState {
   /** Tone strength of each spoke (0..1 share of the saturation). */
   readonly spokeTone: Float32Array;
   spokePhase: number;
+  /** Eased time of day and PC load (neutral without the optional inputs). */
+  readonly mood: Mood;
+  /** Clock of the pupil tremor (s); runs only while the load is high. */
+  tremorT: number;
   /** Static per-surface tables, built by the first render (and again when the surface changes). */
   tables: EyeTables | null;
 }
@@ -135,7 +155,7 @@ function makeSpokes(sd: number): SpokeTables {
 
 export function createEye(seed: number): EyeState {
   const sd = Math.trunc(finiteOr(seed, 0)) | 0;
-  return {
+  const s: EyeState = {
     seed: sd,
     primed: false,
     clicks: 0,
@@ -150,6 +170,8 @@ export function createEye(seed: number): EyeState {
     pitch: 0,
     yawVel: 0,
     pitchVel: 0,
+    goalYaw: 0,
+    goalPitch: 0,
     threat: 0,
     pupil: K.PUPIL_FAR,
     gazePull: 0,
@@ -167,8 +189,13 @@ export function createEye(seed: number): EyeState {
     burstSeed: 0,
     ...makeSpokes(sd),
     spokePhase: rand4(sd, 5, 0, CH.SPOKE_PHASE) * K.SPOKES,
-    tables: null,
+    // The tables of the theme's own grid are built here, so the first frame does not pay for them.
+    mood: createMood(),
+    tremorT: 0,
+    tables: buildTables(sd, K.GRID.cols, K.GRID.rows, EYE_CHARSET.length),
   };
+  if (s.tables !== null) copySpokes(s.tables, s);
+  return s;
 }
 
 /** Seconds from one idle blink to the next (4-7 s, seeded). */
@@ -177,19 +204,17 @@ function blinkInterval(seed: number, count: number): number {
 }
 
 /** Gaze angles the pointer asks for (pointer clamped to the surface edge) plus the idle saccade. */
-function gazeTarget(input: ThemeInput, s: EyeState, out: { yaw: number; pitch: number }): void {
-  out.yaw = clamp(finiteOr(input.pointerX, 0), -1, 1) * K.YAW_MAX;
+function gazeTarget(input: ThemeInput, s: EyeState): void {
+  let yaw = clamp(finiteOr(input.pointerX, 0), -1, 1) * K.YAW_MAX;
   const py = clamp(finiteOr(input.pointerY, 0), -1, 1);
-  out.pitch = py * (py < 0 ? K.PITCH_UP : K.PITCH_DOWN);
+  let pitch = py * (py < 0 ? K.PITCH_UP : K.PITCH_DOWN);
   if (s.gazePull > 0) {
-    out.yaw = lerp(out.yaw, 0, s.gazePull);
-    out.pitch = lerp(out.pitch, K.PITCH_DOWN * K.GAZE_PULL_DOWN, s.gazePull);
+    yaw = lerp(yaw, 0, s.gazePull);
+    pitch = lerp(pitch, K.PITCH_DOWN * K.GAZE_PULL_DOWN, s.gazePull);
   }
-  out.yaw += s.sacYaw;
-  out.pitch += s.sacPitch;
+  s.goalYaw = yaw + s.sacYaw;
+  s.goalPitch = pitch + s.sacPitch;
 }
-
-const target = { yaw: 0, pitch: 0 };
 
 /** Pupil centre relative to the eye centre, in rows (x right, y down). */
 export function pupilOffsetX(yaw: number, pitch: number): number {
@@ -297,11 +322,11 @@ function stepSaccade(s: EyeState, dt: number): void {
 function stepGaze(s: EyeState, dt: number): void {
   const w = K.GAZE_OMEGA;
   const e = Math.exp(-w * dt);
-  const jx = s.yawVel + w * (s.yaw - target.yaw);
-  s.yaw = target.yaw + (s.yaw - target.yaw + jx * dt) * e;
+  const jx = s.yawVel + w * (s.yaw - s.goalYaw);
+  s.yaw = s.goalYaw + (s.yaw - s.goalYaw + jx * dt) * e;
   s.yawVel = (s.yawVel - w * jx * dt) * e;
-  const jy = s.pitchVel + w * (s.pitch - target.pitch);
-  s.pitch = target.pitch + (s.pitch - target.pitch + jy * dt) * e;
+  const jy = s.pitchVel + w * (s.pitch - s.goalPitch);
+  s.pitch = s.goalPitch + (s.pitch - s.goalPitch + jy * dt) * e;
   s.pitchVel = (s.pitchVel - w * jy * dt) * e;
 }
 
@@ -365,16 +390,22 @@ function stepPupil(s: EyeState, dt: number, hard: boolean, fi: number): void {
   }
 }
 
+/** A usable simulation step: finite and positive. Anything else leaves the state untouched. */
+export const validStep = (dt: number): boolean => dt > 0 && dt < Infinity;
+
 export function updateEye(s: EyeState, input: ThemeInput, dt: number): void {
+  if (!validStep(dt)) return;
+  stepMood(s.mood, input, dt);
+  if (s.mood.load > K.TREMOR_FROM) s.tremorT += dt;
   stepSaccade(s, dt);
-  gazeTarget(input, s, target);
+  gazeTarget(input, s);
 
   if (!s.primed) {
     // The first call snaps to the input so a parked pointer does not cause an intro swing.
     s.primed = true;
     s.clicks = Math.max(0, finiteOr(input.clicks, 0));
-    s.yaw = target.yaw;
-    s.pitch = target.pitch;
+    s.yaw = s.goalYaw;
+    s.pitch = s.goalPitch;
     s.threat = threatTarget(input, s);
     s.pupil = lerp(K.PUPIL_FAR, K.PUPIL_NEAR, s.threat);
   }

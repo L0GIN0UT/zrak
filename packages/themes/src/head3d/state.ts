@@ -1,4 +1,5 @@
 import { AUDIO_BANDS, type ThemeInput } from '../types';
+import { createMood, stepMood, type Mood } from '../common/mood';
 import { TAU, clamp, clamp01, finiteOr, hash4, lerp, rand4, smoothstep } from '../math';
 import type { HeadConfig } from './config';
 import { MAX_IMPACTS, createCrackField, startCrack, stepCrack, type CrackField } from './crack';
@@ -51,6 +52,10 @@ const ENV_RISE_TC = 0.25;
 const ENV_FALL_TC = 0.6;
 /** Bands that count as bass (of AUDIO_BANDS log-spaced bands). */
 const BASS_BANDS = 6;
+/** PC load 1: background clock speed-up per kind, and the jaw tremor (share of the largest opening). */
+const LOAD_BG_SKULL = 1.1;
+const LOAD_BG_STATUE = 0.7;
+const LOAD_JAW = 0.05;
 /** Design surface half size in rows (168 x 74 cells at aspect 0.7), to place a click on the head. */
 const HALF_W = 58.8;
 const HALF_H = 37;
@@ -60,6 +65,10 @@ export interface HeadState {
   readonly model: HeadModel;
   readonly seed: number;
   time: number;
+  /** Eased time of day and PC load (neutral when the host gives neither). */
+  readonly mood: Mood;
+  /** Clock of the slow background life (haze breathing, motes, embers): runs faster under load. */
+  bgTime: number;
   primed: boolean;
   /** Raw clamped pointer of this step. */
   tx: number;
@@ -155,6 +164,8 @@ export function createHead(cfg: HeadConfig, seed: number): HeadState {
     model,
     seed: Math.trunc(finiteOr(seed, 0)) >>> 0,
     time: 0,
+    mood: createMood(),
+    bgTime: 0,
     primed: false,
     tx: 0,
     ty: 0,
@@ -318,6 +329,8 @@ export function updateHead(s: HeadState, input: ThemeInput, dt: number): void {
   const cfg = s.cfg;
   s.time += dt;
   const t = s.time;
+  stepMood(s.mood, input, dt);
+  s.bgTime += dt * (1 + (cfg.kind === 'skull' ? LOAD_BG_SKULL : LOAD_BG_STATUE) * s.mood.load);
 
   // Pointer (raw), clicks.
   s.tx = clamp(finiteOr(input.pointerX, 0), -POINTER_LIMIT, POINTER_LIMIT);
@@ -423,7 +436,9 @@ export function updateHead(s: HeadState, input: ThemeInput, dt: number): void {
     }
     const typed = jm * 0.45 * s.typing * (0.5 + 0.5 * Math.sin(s.typePhase));
     const rattled = jm * 0.35 * s.rattle * (0.5 + 0.5 * Math.sin(t * TAU * 24));
-    s.jawAngle = Math.min(jm, Math.max(drop, typed, rattled));
+    // a faint tremor of the jaw under a heavy load (none below 0.75)
+    const tremor = jm * LOAD_JAW * smoothstep(0.75, 1, s.mood.load) * Math.sin(t * TAU * 19);
+    s.jawAngle = Math.min(jm, Math.max(0, Math.max(drop, typed, rattled) + tremor));
 
     // Pupils: the eyes lead the head. They look at the cursor, minus what the head already covers.
     if (t >= s.sacNext) {

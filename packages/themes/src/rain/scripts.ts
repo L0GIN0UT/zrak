@@ -1,4 +1,5 @@
 import { through } from '../common/ease';
+import { moodScripts } from '../common/mood';
 import { AUDIO_BANDS, type InputScript, type ThemeInput } from '../types';
 
 /** Pointer parked outside the surface (no umbrella), with the given typing rate and sound level. */
@@ -62,6 +63,8 @@ function umbrellaFast(t: number): ThemeInput {
 }
 
 export const RAIN_SCRIPTS: Readonly<Record<string, InputScript>> = Object.freeze({
+  /** `night` (00:00), `dusk` (19:12) and `load-high` (load 1) on a calm drizzle. */
+  ...moodScripts(() => parked(0)),
   /** Pointer parked outside, nothing typed: what the host feeds before the mouse moves. */
   rest: () => parked(0),
   /** 12 s of a light drizzle: no typing, no pointer. */

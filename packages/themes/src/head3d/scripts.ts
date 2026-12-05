@@ -1,5 +1,6 @@
 import { AUDIO_BANDS, NEUTRAL_INPUT, type InputScript, type ThemeInput } from '../types';
 import { TAU } from '../math';
+import { moodScripts } from '../common/mood';
 
 /** Input scripts shared by the head themes (the same names and timings, deterministic). */
 
@@ -47,9 +48,14 @@ export const HEAD_SCRIPT_NAMES = [
   'right',
   'up',
   'down',
+  'night',
+  'dusk',
+  'load-high',
 ] as const;
 
 export const HEAD_SCRIPTS: Readonly<Record<string, InputScript>> = Object.freeze({
+  /** `night` (00:00), `dusk` (19:12) and `load-high` (load 1) on the resting input. */
+  ...moodScripts(() => at({ pointerX: 0.0, pointerY: 0.05 })),
   /** The cursor parked on the face: the resting picture. */
   rest: () => at({ pointerX: 0.0, pointerY: 0.05 }),
   /** The cursor sweeps left to right and back every 6 s (left at 0 s, right at 3 s). */

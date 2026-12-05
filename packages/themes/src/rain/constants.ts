@@ -202,3 +202,7 @@ export const FLASH_STOPS: Stops = [
   [0.6, 150, 200, 236],
   [1, 255, 252, 242],
 ];
+
+/** PC load 1: extra drive of the rain (like that much typing) and extra fog drift (world units per second). */
+export const LOAD_PUSH = 0.15;
+export const LOAD_FOG = 0.05;

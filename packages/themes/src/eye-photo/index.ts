@@ -77,7 +77,7 @@ export const EYE_PHOTO_SCRIPTS: Readonly<Record<string, InputScript>> = Object.f
 export const eyePhotoTheme: ThemeDefinition<PhotoState> = {
   id: 'eye-photo',
   name: 'Eye · Photo',
-  reacts: ['pointer', 'click', 'audio', 'typing'],
+  reacts: ['pointer', 'click', 'audio', 'typing', 'time', 'load'],
   grid: K.GRID,
   charset: EYE_CHARSET,
   fontWeight: K.FONT_WEIGHT,

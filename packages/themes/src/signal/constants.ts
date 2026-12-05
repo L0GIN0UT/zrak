@@ -135,6 +135,11 @@ export const EMBER_CHANCE = 0.3;
 export const EMBER_LIFE = 1.2;
 export const EMBER_RISE = 7;
 export const EMBER_TYPE_GAIN = 8;
+/** PC load 1: extra ember chance, extra flow clock rate, and the bar hiss (share of the analyser). Night: extra ember chance. */
+export const LOAD_EMBER_CHANCE = 0.3;
+export const LOAD_FLOW = 1.2;
+export const LOAD_HISS = 0.06;
+export const NIGHT_EMBER_CHANCE = 0.12;
 /** Cap hops: per band a seeded slot of `HOP_PERIOD` seconds (x 0.8..1.8); in a slot with a hop the cap jumps by `HOP_HEIGHT` (share of the analyser height, a range) and falls back. */
 export const HOP_PERIOD = 4.5;
 export const HOP_CHANCE = 0.5;

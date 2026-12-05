@@ -1,4 +1,4 @@
-import { clamp01, rand4, smoothstep } from '../math';
+import { INV255, clamp01, rand4, smoothstep } from '../math';
 import { CH } from './channels';
 import * as K from './constants';
 
@@ -24,6 +24,124 @@ export const RAMP_CHARS: readonly string[] = [...'.,-:=+*#$@'];
 /** Entries of the brightness -> ramp index lookup. */
 export const LUT_N = 1024;
 
+/**
+ * Per-frame constants shared by the cell loops of one eye (gaze, pupil, iris frame, spoke reach and
+ * width for the current threat). Refilled by `prepareCommon` at the start of every render; it lives
+ * in the tables, so two eyes that render in turn never share it.
+ */
+export interface FrameConsts {
+  asp: number;
+  ik: number;
+  kk: number;
+  cx: number;
+  cyD: number;
+  /** Pupil centre, rows from the eye centre. */
+  pcx: number;
+  pcy: number;
+  /** Pupil centre relative to the iris centre in the normalised (un-foreshortened) iris frame. */
+  dxn: number;
+  dyn: number;
+  d2: number;
+  isx: number;
+  isy: number;
+  ix: number;
+  iy: number;
+  pupilR: number;
+  pupilR2: number;
+  ringInner: number;
+  glintU: number;
+  glintV: number;
+  /**
+   * The state values the frame reads, copied once at the start of a render: the loops over the
+   * columns read this object (whose shape never changes) and not the host-visible state object.
+   */
+  yaw: number;
+  pitch: number;
+  pupil: number;
+  threat: number;
+  flush: number;
+  /** Eased PC load (0..1) and the tremor clock (s). */
+  load: number;
+  tremor: number;
+  lidOpen: number;
+  lidDrop: number;
+  /** Upper lid drop of typing and the spoke flash of a sound onset (photo eye; 0 for the crimson one). */
+  squint: number;
+  flash: number;
+  /** Lens drift and the lid shifts of the gaze (rows), set by the lid preparation. */
+  lensShift: number;
+  upShift: number;
+  loShift: number;
+  /** Rotation of the spoke sectors (sectors), and the half width of a spoke for this threat. */
+  phase: number;
+  spokeHw: number;
+  /** Strength of the spokes' tone and the lattice wash for this threat. */
+  sat: number;
+  wash: number;
+  flushQ: number;
+  /** Spoke-only tone of the last iris cell (0 when no spoke covers it). */
+  spoke: number;
+  open: boolean;
+  /** 1 - lid opening. */
+  closure: number;
+  /** Iris frame (centre and foreshortening) written by `irisFrameInto`. */
+  readonly iris: { ix: number; iy: number; sx: number; sy: number };
+}
+
+export function createFrameConsts(): FrameConsts {
+  return {
+    asp: 0,
+    ik: 0,
+    kk: 0,
+    cx: 0,
+    cyD: 0,
+    pcx: 0,
+    pcy: 0,
+    dxn: 0,
+    dyn: 0,
+    d2: 0,
+    isx: 1,
+    isy: 1,
+    ix: 0,
+    iy: 0,
+    pupilR: 0,
+    pupilR2: 0,
+    ringInner: 0,
+    glintU: 0,
+    glintV: 0,
+    yaw: 0,
+    pitch: 0,
+    pupil: 1,
+    threat: 0,
+    flush: 0,
+    load: 0,
+    tremor: 0,
+    lidOpen: 1,
+    lidDrop: 0,
+    squint: 0,
+    flash: 0,
+    lensShift: 0,
+    upShift: 0,
+    loShift: 0,
+    phase: 0,
+    spokeHw: 0,
+    sat: 0,
+    wash: 0,
+    flushQ: 0,
+    spoke: 0,
+    open: false,
+    closure: 0,
+    iris: { ix: 0, iy: 0, sx: 1, sy: 1 },
+  };
+}
+
+/** Registers of `EyeTables.w`: the values a cell hands to the shared helpers (see `emit`). */
+export const W_LUM = 0;
+export const W_Q = 1;
+export const W_ANG = 2;
+export const W_RI = 3;
+export const W_TONE = 4;
+
 /** Static, seed- and surface-dependent data, built once so that `render` only does lookups. */
 export interface EyeTables {
   readonly cols: number;
@@ -42,6 +160,28 @@ export interface EyeTables {
   lutBuilt: boolean;
   /** One ramp step as a share of full brightness (the unit of the dither). */
   lutStep: number;
+  /**
+   * The `chars` / `coverage` arrays the glyph slots and the lookup were last checked against. A host
+   * passes the same frozen arrays while the charset is unchanged, so an identical pair is accepted
+   * without comparing values; a different pair is compared by value as before.
+   */
+  charsRef: readonly string[] | null;
+  covRef: readonly number[] | null;
+  /** Static dither of the glyph lookup per cell, in brightness units (refilled with the lookup). */
+  readonly dither: Float64Array;
+  /** Frame constants and the registers handed to `emit` and `irisTone`. */
+  readonly f: FrameConsts;
+  readonly w: Float64Array;
+  /** Per-frame geometry of the columns and rows (design rows, see `prepareCommon`). */
+  readonly colUd: Float64Array;
+  readonly colGx2: Float64Array;
+  readonly colPx: Float64Array;
+  readonly colPx2: Float64Array;
+  readonly rowYd: Float64Array;
+  readonly rowV: Float64Array;
+  readonly rowGy2: Float64Array;
+  readonly rowPy: Float64Array;
+  readonly rowPy2: Float64Array;
   /** Three independent noise fields per cell, 0..255. */
   readonly nzA: Uint8Array;
   readonly nzB: Uint8Array;
@@ -57,6 +197,17 @@ export interface EyeTables {
   /** Per spoke, refilled every frame from the threat: reach and half width (share of a sector). */
   readonly spokeReach: Float32Array;
   readonly spokeHalf: Float32Array;
+  /**
+   * Copies of the state's static spoke tables (see `copySpokes`), so that the per-frame code reads
+   * the tables only and never the (host-visible, extensible) state object.
+   */
+  readonly spokeStart: Float64Array;
+  readonly spokeJitter: Float64Array;
+  readonly spokeCurve: Float64Array;
+  readonly spokeTone: Float64Array;
+  readonly spokeLength: Float64Array;
+  readonly spokeTip: Float64Array;
+  readonly spokeWidth: Float64Array;
   /** Per-column scratch (lens coordinate and lid curves), refilled every frame. */
   readonly colS: Float32Array;
   readonly upRest: Float32Array;
@@ -147,6 +298,34 @@ export function ensureLut(
   }
   t.lutStep = 1 / (cand.length - 1);
   t.lutBuilt = true;
+  const { nzB, dither } = t;
+  for (let i = 0; i < dither.length; i++) {
+    dither[i] = ((nzB[i] as number) * INV255 - 0.5) * K.DITHER_STEPS * t.lutStep;
+  }
+}
+
+/** The state's seeded spoke tables (static for the life of the state). */
+export interface SpokeSource {
+  readonly spokeJitter: ArrayLike<number>;
+  readonly spokeLength: ArrayLike<number>;
+  readonly spokeTip: ArrayLike<number>;
+  readonly spokeWidth: ArrayLike<number>;
+  readonly spokeCurve: ArrayLike<number>;
+  readonly spokeStart: ArrayLike<number>;
+  readonly spokeTone: ArrayLike<number>;
+}
+
+/** Copies the static spoke tables of the state into the tables (once per table build). */
+export function copySpokes(t: EyeTables, s: SpokeSource): void {
+  for (let k = 0; k < K.SPOKES; k++) {
+    t.spokeJitter[k] = s.spokeJitter[k] as number;
+    t.spokeLength[k] = s.spokeLength[k] as number;
+    t.spokeTip[k] = s.spokeTip[k] as number;
+    t.spokeWidth[k] = s.spokeWidth[k] as number;
+    t.spokeCurve[k] = s.spokeCurve[k] as number;
+    t.spokeStart[k] = s.spokeStart[k] as number;
+    t.spokeTone[k] = s.spokeTone[k] as number;
+  }
 }
 
 /** The tables depend on the seed, the grid size and the ramp length. */
@@ -186,6 +365,20 @@ export function buildTables(
     lutCoverage: new Float32Array(rampLength),
     lutBuilt: false,
     lutStep: 1,
+    charsRef: null,
+    covRef: null,
+    dither: new Float64Array(n),
+    f: createFrameConsts(),
+    w: new Float64Array(8),
+    colUd: new Float64Array(cols),
+    colGx2: new Float64Array(cols),
+    colPx: new Float64Array(cols),
+    colPx2: new Float64Array(cols),
+    rowYd: new Float64Array(rows),
+    rowV: new Float64Array(rows),
+    rowGy2: new Float64Array(rows),
+    rowPy: new Float64Array(rows),
+    rowPy2: new Float64Array(rows),
     nzA,
     nzB,
     nzC,
@@ -195,6 +388,13 @@ export function buildTables(
     fibre,
     spokeReach: new Float32Array(K.SPOKES),
     spokeHalf: new Float32Array(K.SPOKES),
+    spokeStart: new Float64Array(K.SPOKES),
+    spokeJitter: new Float64Array(K.SPOKES),
+    spokeCurve: new Float64Array(K.SPOKES),
+    spokeTone: new Float64Array(K.SPOKES),
+    spokeLength: new Float64Array(K.SPOKES),
+    spokeTip: new Float64Array(K.SPOKES),
+    spokeWidth: new Float64Array(K.SPOKES),
     colS: new Float32Array(cols),
     upRest: new Float32Array(cols),
     loRest: new Float32Array(cols),

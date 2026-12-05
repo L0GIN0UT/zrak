@@ -14,7 +14,7 @@ export * as EyeConstants from './constants';
 export const eyeTheme: ThemeDefinition<EyeState> = {
   id: 'eye',
   name: 'Eye - Crimson',
-  reacts: ['pointer', 'click'],
+  reacts: ['pointer', 'click', 'time', 'load'],
   grid: K.GRID,
   charset: EYE_CHARSET,
   fontWeight: K.FONT_WEIGHT,

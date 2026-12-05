@@ -1,4 +1,5 @@
 import type { MutableEffects } from '@asci/engine';
+import { gradeCells } from '../common/mood';
 import { clamp01, lerp, rand4, smoothstep } from '../math';
 import type { ThemeSurface } from '../types';
 import * as C from './constants';
@@ -131,7 +132,7 @@ function drawScene(s: RainState, t: RainTables, st: StrikeLight): void {
   const { sBase, sTrunk, sGlow, sLamp, sCore, sRim, sBack, sPool, sWarmW, ray, groundM } = t;
   const lat = s.lat;
   const time = s.time;
-  const ty = s.typing;
+  const ty = s.drive;
   const storm = s.storm;
   const flash = st.flash;
   const after = st.after;
@@ -278,7 +279,7 @@ function drawDrizzle(s: RainState, t: RainTables, light: number): void {
   const { cols, rows, bA, wet, sGlow, dzA, dzB } = t;
   // columns of shear per row: a streak leans by tan(wind) in world units, cells are 0.7 as wide as tall
   const sh = (s.tanA * cols) / (rows * C.WORLD_W);
-  const gain = lerp(C.DRIZZLE_GAIN[0], C.DRIZZLE_GAIN[1], s.typing) * light;
+  const gain = lerp(C.DRIZZLE_GAIN[0], C.DRIZZLE_GAIN[1], s.drive) * light;
   const fa = s.fall1 * rows;
   const fb = s.fall2 * rows;
   const MW = C.DZ_W - 1;
@@ -310,7 +311,7 @@ function drawDrizzle(s: RainState, t: RainTables, light: number): void {
 function drawStreaks(s: RainState, t: RainTables, light: number): void {
   const { cols, rows, bA, bF, wet, sGlow } = t;
   const sp = t.splat;
-  const ty = s.typing;
+  const ty = s.drive;
   const nearD = lerp(C.NEAR_REST, 1, ty);
   const midD = lerp(C.MID_REST, 1, ty);
   const total = C.NEAR_N + C.MID_N;
@@ -474,7 +475,7 @@ function drawUmbrella(s: RainState, t: RainTables, light: number): void {
   if (g < 0.02) return;
   const { cols, rows, bA, colX, rowY } = t;
   const sp = t.splat;
-  const dens = lerp(0.35, 1, s.typing);
+  const dens = lerp(0.35, 1, s.drive);
   const R = C.DOME_R;
   const H = C.DOME_H;
   const cy = s.uy;
@@ -781,4 +782,5 @@ export function renderRain(s: RainState, surface: ThemeSurface, fx: MutableEffec
   drawBolt(s, t, st);
   compose(t, s.tanA, glyphs, colors);
   applyGlitch(s, t, st, glyphs, colors, fx);
+  gradeCells(glyphs, colors, surface.cols * surface.rows, s.mood.day, s.mood.warm);
 }

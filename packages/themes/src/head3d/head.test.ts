@@ -216,7 +216,7 @@ describe('statue (follows the cursor)', () => {
   const reach = statueTheme.reacts;
 
   it('reacts to the pointer, clicks, sound and typing', () => {
-    expect(reach).toEqual(['pointer', 'click', 'audio', 'typing']);
+    expect(reach).toEqual(['pointer', 'click', 'audio', 'typing', 'time', 'load']);
   });
 
   it('is frontal at rest and turns toward the pointer side within about 30 degrees', () => {
@@ -362,7 +362,7 @@ describe('skull (looks at the cursor)', () => {
     runScript(skullTheme, 1, SKULL_SCRIPTS[script] as InputScript, t);
 
   it('declares pointer, click, audio and typing', () => {
-    expect(skullTheme.reacts).toEqual(['pointer', 'click', 'audio', 'typing']);
+    expect(skullTheme.reacts).toEqual(['pointer', 'click', 'audio', 'typing', 'time', 'load']);
   });
 
   it('turns toward the pointer side, within the limits, and pitches with it', () => {

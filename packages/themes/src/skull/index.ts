@@ -43,6 +43,6 @@ const config: HeadConfig = {
 export const skullTheme = createHeadTheme(
   'skull',
   'Skull',
-  ['pointer', 'click', 'audio', 'typing'],
+  ['pointer', 'click', 'audio', 'typing', 'time', 'load'],
   config,
 );

@@ -1,7 +1,16 @@
 import type { ThemeInput } from '../types';
-import { clamp01, finiteOr, smoothstep } from '../math';
 import type { EyeState } from '../eye/state';
 import { fireAmbient, type AmbientState } from './ambient';
+
+// Module-local copies of the tiny helpers of `../math` (the same code): the per-step functions are
+// small and hot, and a helper imported from another module is called through an accessor under the
+// test transform (no inlining, boxed numbers).
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+const finiteOr = (v: number, fallback: number): number => (Number.isFinite(v) ? v : fallback);
+function smoothstep(a: number, b: number, x: number): number {
+  const t = clamp01((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
+}
 
 /**
  * What the photo eye does with the two derived intensities it is given: the sound level and the

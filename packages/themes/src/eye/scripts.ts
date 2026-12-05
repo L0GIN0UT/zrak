@@ -1,6 +1,7 @@
 import type { InputScript, ThemeInput } from '../types';
 import { NEUTRAL_INPUT } from '../types';
 import { smoothstep } from '../math';
+import { moodScripts } from '../common/mood';
 
 /** Pointer parked far from the eye, upper left (threat 0, gaze looking away up and left). */
 const FAR_X = -1.0;
@@ -26,6 +27,8 @@ function approachPath(t: number, from: number, duration: number): { x: number; y
 
 /** Named deterministic input scripts: pure functions of time. */
 export const EYE_SCRIPTS: Readonly<Record<string, InputScript>> = Object.freeze({
+  /** `night` (midnight), `dusk` (19:12) and `load-high` (full load) on the parked pointer. */
+  ...moodScripts(() => input(FAR_X, FAR_Y, 0)),
   /** Pointer parked far, upper left. */
   rest: () => input(FAR_X, FAR_Y, 0),
   /** Crosses left to right along the upper third in 0.9 s (frames 11-37 of the reference). */

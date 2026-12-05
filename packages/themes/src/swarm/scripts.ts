@@ -1,4 +1,5 @@
 import { through } from '../common/ease';
+import { moodScripts } from '../common/mood';
 import { clamp01 } from '../math';
 import { AUDIO_BANDS, type InputScript, type ThemeInput } from '../types';
 
@@ -39,6 +40,8 @@ function music(t: number): ThemeInput {
 }
 
 export const SWARM_SCRIPTS: Readonly<Record<string, InputScript>> = Object.freeze({
+  /** `night` (00:00), `dusk` (19:12) and `load-high` (load 1) on the resting input. */
+  ...moodScripts(() => input(0, 0)),
   /** The pointer parked on the centre: the flock settles into its vortex. */
   rest: () => input(0, 0),
   /** The pointer is far outside the surface: the flock wanders along its own path. */

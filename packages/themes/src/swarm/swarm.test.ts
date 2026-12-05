@@ -81,7 +81,7 @@ function elongation(s: SwarmState): number {
 describe('swarm theme', { timeout: 60000 }, () => {
   it('is registered with the planned scripts', () => {
     expect(THEMES.swarm?.theme.id).toBe('swarm');
-    expect(swarmTheme.reacts).toEqual(['pointer', 'click', 'audio', 'typing']);
+    expect(swarmTheme.reacts).toEqual(['pointer', 'click', 'audio', 'typing', 'time', 'load']);
     for (const n of ['rest', 'idle', 'sweep', 'circle', 'click', 'hold', 'music', 'typing']) {
       expect(SWARM_SCRIPTS[n]).toBeTypeOf('function');
     }

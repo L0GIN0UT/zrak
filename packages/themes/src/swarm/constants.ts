@@ -218,3 +218,13 @@ export const SAT_DIST: readonly [number, number] = [0.3, 1.5];
 export const SCOUT_SHARE = 0.07;
 export const SCOUT_R: readonly [number, number] = [1.35, 2.1];
 export const SCOUT_SPRING = 0.25;
+
+/**
+ * PC load 1 (all zero at load 0): extra curl-noise turbulence (a share of `TURB`), orbit spin and
+ * wobble, and the share of the spring that loose scouts lose. Night adds a faint glitter: at full night it lights the faint cells whose noise byte is below `NIGHT_GLITTER - 1`.
+ */
+export const LOAD_TURB = 0.5;
+export const LOAD_SPIN = 0.3;
+export const LOAD_WOBBLE = 0.5;
+export const LOAD_SCOUT = 0.4;
+export const NIGHT_GLITTER = 3.4;

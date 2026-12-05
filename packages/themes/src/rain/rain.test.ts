@@ -62,7 +62,14 @@ const strikesOf = (name: string, t: number, seed = 1) => run(name, t, seed).stat
 describe('rain theme', () => {
   it('is registered with the planned scripts and reactions', () => {
     expect(THEMES.rain?.theme.id).toBe('rain');
-    expect([...rainTheme.reacts].sort()).toEqual(['audio', 'click', 'pointer', 'typing']);
+    expect([...rainTheme.reacts].sort()).toEqual([
+      'audio',
+      'click',
+      'load',
+      'pointer',
+      'time',
+      'typing',
+    ]);
     for (const n of [
       'rest',
       'calm',

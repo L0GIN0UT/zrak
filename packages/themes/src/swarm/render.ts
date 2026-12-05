@@ -3,6 +3,7 @@ import { clamp01, rand4 } from '../math';
 import type { ThemeSurface } from '../types';
 import * as C from './constants';
 import { CH, SHOCK_CLICK, SHOCK_NONE, type SwarmState } from './state';
+import { gradeCells, nightOf } from '../common/mood';
 import { ensureLut, ensureTables, type SwarmTables } from './tables';
 
 const byte = (v: number): number => (v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v));
@@ -117,7 +118,12 @@ function drawField(s: SwarmState, t: SwarmTables, surface: ThemeSurface): void {
   const lutMax = C.LUT_N - 1;
   const ditherAmp = C.DITHER_STEPS * t.lutStep;
   const nShocks = collectShocks(s, t);
-  const sparkle = a.high > 0.05 ? a.high * C.SPARKLE_GAIN : 0;
+  // a night glitter on the faint cells joins the sound's sparkle; it starts late (a threshold below
+  // one noise level lights nothing), so it never pops in at the first step of a switch
+  const night = nightOf(s.mood);
+  const sparkleCut =
+    (a.high > 0.05 ? a.high * C.SPARKLE_GAIN : 0) * 36 +
+    (night > 0 ? Math.max(0, C.NIGHT_GLITTER * night - 1) : 0);
   const frame = Math.floor(s.time / C.FRAME + 1e-6);
   // the sparkle pattern is the static noise table shifted by a hashed offset: it changes per 1/30 s frame
   const sparkleShift = Math.floor(rand4(frame, 0, s.seed, CH.SPARKLE) * noise.length);
@@ -155,10 +161,10 @@ function drawField(s: SwarmState, t: SwarmTables, surface: ThemeSurface): void {
         shBand[c] = 0;
         if (x < 0) x = 0;
       }
-      if (sparkle > 0 && x >= C.X_CUT && x < 0.6) {
+      if (sparkleCut > 0 && x >= C.X_CUT && x < 0.6) {
         let ni = o + sparkleShift;
         if (ni >= noise.length) ni -= noise.length;
-        if ((noise[ni] as number) < sparkle * 36) x += 0.22;
+        if ((noise[ni] as number) < sparkleCut) x += 0.22;
       }
       // local speed, and the mean depth of the particles in the cell
       let spd = 0;
@@ -235,4 +241,5 @@ export function renderSwarm(s: SwarmState, surface: ThemeSurface, fx: MutableEff
   ensureLut(t, surface);
   drawField(s, t, surface);
   setEffects(s, fx);
+  gradeCells(surface.glyphs, surface.colors, surface.cols * surface.rows, s.mood.day, s.mood.warm);
 }

@@ -20,7 +20,7 @@ export * as SignalConstants from './constants';
 export const signalTheme: ThemeDefinition<SignalState> = {
   id: 'signal',
   name: 'Signal',
-  reacts: ['pointer', 'click', 'audio', 'typing'],
+  reacts: ['pointer', 'click', 'audio', 'typing', 'time', 'load'],
   grid: C.GRID,
   charset: SIGNAL_CHARSET,
   fontWeight: C.FONT_WEIGHT,

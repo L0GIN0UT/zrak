@@ -43,6 +43,6 @@ const config: HeadConfig = {
 export const statueTheme = createHeadTheme(
   'statue',
   'Statue',
-  ['pointer', 'click', 'audio', 'typing'],
+  ['pointer', 'click', 'audio', 'typing', 'time', 'load'],
   config,
 );

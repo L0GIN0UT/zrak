@@ -1,4 +1,5 @@
 import { buildLattice } from '../common/noise';
+import { createMood, stepMood, type Mood } from '../common/mood';
 import { clamp, clamp01, finiteOr, lerp, rand4, smoothstep } from '../math';
 import type { ThemeInput } from '../types';
 import * as C from './constants';
@@ -19,8 +20,12 @@ export interface RainState {
   steps: number;
   readonly lat: Float32Array;
 
+  /** Eased time of day and PC load (neutral when the host gives neither). */
+  readonly mood: Mood;
   /** Eased typing rate 0..1 and the downpour share 0..1 derived from it. */
   typing: number;
+  /** What drives the rain: the typing plus a small push from the PC load (equal to `typing` without load). */
+  drive: number;
   storm: number;
   /** Wind: sign of the slant, gust phases, and the angle (rad from vertical) with its trig. */
   readonly windSign: number;
@@ -149,7 +154,9 @@ export function createRain(seed: number): RainState {
     time: 0,
     steps: 0,
     lat: buildLattice(sd, CH.LATTICE, C.LAT),
+    mood: createMood(),
     typing: 0,
+    drive: 0,
     storm: 0,
     windSign: rand4(0, 0, sd, CH.PHASE) < 0.5 ? -1 : 1,
     phase1: rand4(1, 0, sd, CH.PHASE) * 6.283,
@@ -244,7 +251,7 @@ export function createRain(seed: number): RainState {
 }
 
 function setWind(s: RainState): void {
-  const ty = s.typing;
+  const ty = s.drive;
   const gust =
     C.WIND_GUST *
     s.storm *
@@ -505,6 +512,7 @@ export function updateRain(s: RainState, input: ThemeInput, dt: number): void {
   if (!(dt > 0)) return;
   s.time += dt;
   s.steps++;
+  stepMood(s.mood, input, dt);
   const rate = clamp01(finiteOr(input.typingRate, 0));
 
   // --- typing: eased with a fast attack and a slow release ------------------------------------------
@@ -512,13 +520,15 @@ export function updateRain(s: RainState, input: ThemeInput, dt: number): void {
     (rate - s.typing) *
     (1 - Math.exp(-dt / (rate > s.typing ? C.TYPING_RISE_TC : C.TYPING_FALL_TC)));
   if (s.typing < 1e-4 && rate === 0) s.typing = 0;
-  const ty = s.typing;
+  const ld = s.mood.load;
+  s.drive = clamp01(s.typing + C.LOAD_PUSH * ld);
+  const ty = s.drive;
   s.storm = smoothstep(C.STORM_FROM, C.STORM_TO, ty);
   setWind(s);
   s.fall1 += byTyping(C.DRIZZLE_SPEED, ty) * dt;
   s.fall2 += byTyping(C.DRIZZLE_SPEED, ty) * 0.8 * dt;
   s.mistT += dt;
-  s.fogX += 0.12 * s.storm * s.windSign * dt;
+  s.fogX += (0.12 * s.storm + C.LOAD_FOG * ld) * s.windSign * dt;
 
   // --- pointer: critically damped follow of the clamped cursor, umbrella presence ---------------------
   const rawX = finiteOr(input.pointerX, 3);
