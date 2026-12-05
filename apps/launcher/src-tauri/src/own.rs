@@ -1,0 +1,397 @@
+//! The user's own photos and videos as library themes.
+//!
+//! An entry is an id, a display name, the path of the file and the look the user chose. The list
+//! lives in the settings file (the only place a path is stored); a page never sees a path: it gets
+//! [`OwnView`]s, and for running a theme it asks for a source token (`own_open`), which the
+//! preview protocol serves like any other source. Nothing is copied: a moved or deleted file shows
+//! up as `missing` and can be relinked or removed.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+
+use crate::media::{self, DialogLabels, Library, SourceInfo};
+use crate::settings::SettingsStore;
+use crate::util::{lock, CmdResult};
+
+pub const ID_PREFIX: &str = "own-";
+/// More than this is not a library, it is a mistake (or a damaged file).
+const MAX_ENTRIES: usize = 200;
+const MAX_NAME_CHARS: usize = 120;
+const MAX_PATH_CHARS: usize = 1024;
+
+const PALETTES: [&str; 4] = ["crimson", "mono", "amber", "source"];
+const CHARSETS: [&str; 3] = ["symbols", "extended", "ascii"];
+const FITS: [&str; 2] = ["cover", "contain"];
+pub const COLS: std::ops::RangeInclusive<u32> = 40..=240;
+
+/// The converter's look, as far as a library theme keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct OwnStyle {
+    pub palette: String,
+    pub cols: u32,
+    pub charset: String,
+    pub weight: u32,
+    pub fit: String,
+}
+
+impl Default for OwnStyle {
+    fn default() -> Self {
+        Self {
+            palette: "crimson".into(),
+            cols: 168,
+            charset: "symbols".into(),
+            weight: 500,
+            fit: "cover".into(),
+        }
+    }
+}
+
+impl OwnStyle {
+    pub fn validate(&self) -> CmdResult<()> {
+        let ok = PALETTES.contains(&self.palette.as_str())
+            && CHARSETS.contains(&self.charset.as_str())
+            && FITS.contains(&self.fit.as_str())
+            && COLS.contains(&self.cols)
+            && [400, 500, 600, 700].contains(&self.weight);
+        if ok {
+            Ok(())
+        } else {
+            Err("the look has a value the app does not offer".into())
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OwnEntry {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub style: OwnStyle,
+}
+
+impl OwnEntry {
+    fn validate(&self) -> CmdResult<()> {
+        if !self.id.starts_with(ID_PREFIX) || !crate::cli::valid_theme_id(&self.id) {
+            return Err("an own theme has a bad id".into());
+        }
+        if self.name.chars().count() > MAX_NAME_CHARS {
+            return Err("an own theme has a name that is too long".into());
+        }
+        if self.path.is_empty()
+            || self.path.chars().count() > MAX_PATH_CHARS
+            || !Path::new(&self.path).is_absolute()
+        {
+            return Err("an own theme has a bad path".into());
+        }
+        self.style.validate()
+    }
+}
+
+/// Every entry valid, ids unique, not too many.
+pub fn validate_all(list: &[OwnEntry]) -> CmdResult<()> {
+    if list.len() > MAX_ENTRIES {
+        return Err("too many own themes".into());
+    }
+    for (i, e) in list.iter().enumerate() {
+        e.validate()?;
+        if list[..i].iter().any(|o| o.id == e.id) {
+            return Err("two own themes share an id".into());
+        }
+    }
+    Ok(())
+}
+
+/// Drops entries that would not validate (a hand-edited or damaged file), first one wins on ids.
+pub fn keep_valid(list: &mut Vec<OwnEntry>) {
+    let mut seen: Vec<String> = Vec::new();
+    list.retain(|e| {
+        let ok = e.validate().is_ok() && !seen.contains(&e.id);
+        if ok {
+            seen.push(e.id.clone());
+        }
+        ok
+    });
+    list.truncate(MAX_ENTRIES);
+}
+
+/// What a page may know about an entry: no path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnView {
+    pub id: String,
+    pub name: String,
+    /// The file is not there any more (moved, deleted, drive gone).
+    pub missing: bool,
+    pub style: OwnStyle,
+}
+
+fn view_of(e: &OwnEntry) -> OwnView {
+    OwnView {
+        id: e.id.clone(),
+        name: e.name.clone(),
+        missing: !Path::new(&e.path).is_file(),
+        style: e.style.clone(),
+    }
+}
+
+/// The last removed entry (so that "Undo" can bring it back to where it was) and the source token
+/// each entry runs with (made on first use, kept while the path stays the same).
+#[derive(Default)]
+pub struct OwnState {
+    removed: Mutex<Option<(usize, OwnEntry)>>,
+    tokens: Mutex<HashMap<String, (String, SourceInfo)>>,
+}
+
+impl OwnState {
+    fn forget(&self, library: &Library, id: &str) {
+        if let Some((_, info)) = lock(&self.tokens).remove(id) {
+            library.release(&info.token);
+        }
+    }
+}
+
+fn views(store: &SettingsStore) -> Vec<OwnView> {
+    store.get().own.iter().map(view_of).collect()
+}
+
+/// What a page needs to run an own theme: the source (token and preview URL) and the look.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnOpen {
+    pub info: SourceInfo,
+    pub style: OwnStyle,
+}
+
+#[tauri::command]
+pub fn own_list(store: State<'_, SettingsStore>) -> Vec<OwnView> {
+    views(&store)
+}
+
+/// Checks that the picked file is media and gives its canonical path and a name for the card.
+fn probe_pick(app: &AppHandle, picked: &Path) -> CmdResult<(PathBuf, String)> {
+    let info = media::register_path(app, picked)?;
+    let library = app.state::<Library>();
+    let path = library.source(&info.token).map(|e| e.path.clone());
+    library.release(&info.token);
+    let path = path.ok_or_else(|| media::err("internal", "the file went away"))?;
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name: String = stem.chars().take(MAX_NAME_CHARS).collect();
+    Ok((path, name))
+}
+
+/// Native picker, then a new entry (or the existing one when the file is already in the library).
+#[tauri::command]
+pub async fn own_add(
+    window: WebviewWindow,
+    labels: Option<DialogLabels>,
+) -> CmdResult<Option<OwnView>> {
+    let app = window.app_handle().clone();
+    let labels = labels.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(picked) = media::pick_source_path(&window, &labels) else {
+            return Ok(None);
+        };
+        let (path, name) = probe_pick(&app, &picked)?;
+        let path = path.to_string_lossy().into_owned();
+        let store = app.state::<SettingsStore>();
+        if let Some(found) = store.get().own.iter().find(|e| e.path == path) {
+            return Ok(Some(view_of(found)));
+        }
+        let entry = OwnEntry {
+            id: format!("{ID_PREFIX}{}", &media::new_token()[..12]),
+            name,
+            path,
+            style: OwnStyle::default(),
+        };
+        let view = view_of(&entry);
+        store.update(|s| s.own.push(entry))?;
+        Ok(Some(view))
+    })
+    .await
+    .map_err(|e| media::err("internal", e))?
+}
+
+/// Picks another file for an entry whose file is gone; the name and the look stay.
+#[tauri::command]
+pub async fn own_relink(
+    window: WebviewWindow,
+    id: String,
+    labels: Option<DialogLabels>,
+) -> CmdResult<Option<OwnView>> {
+    let app = window.app_handle().clone();
+    let labels = labels.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(picked) = media::pick_source_path(&window, &labels) else {
+            return Ok(None);
+        };
+        let (path, _) = probe_pick(&app, &picked)?;
+        let path = path.to_string_lossy().into_owned();
+        let store = app.state::<SettingsStore>();
+        let next = store.update(|s| {
+            if let Some(e) = s.own.iter_mut().find(|e| e.id == id) {
+                e.path = path;
+            }
+        })?;
+        app.state::<OwnState>().forget(&app.state::<Library>(), &id);
+        Ok(next.own.iter().find(|e| e.id == id).map(view_of))
+    })
+    .await
+    .map_err(|e| media::err("internal", e))?
+}
+
+#[tauri::command]
+pub fn own_remove(
+    store: State<'_, SettingsStore>,
+    state: State<'_, OwnState>,
+    library: State<'_, Library>,
+    id: String,
+) -> CmdResult<Vec<OwnView>> {
+    let mut taken = None;
+    store.update(|s| {
+        if let Some(at) = s.own.iter().position(|e| e.id == id) {
+            taken = Some((at, s.own.remove(at)));
+        }
+    })?;
+    if taken.is_some() {
+        *lock(&state.removed) = taken;
+        state.forget(&library, &id);
+    }
+    Ok(views(&store))
+}
+
+/// Puts the last removed entry back where it was.
+#[tauri::command]
+pub fn own_undo_remove(
+    store: State<'_, SettingsStore>,
+    state: State<'_, OwnState>,
+) -> CmdResult<Vec<OwnView>> {
+    if let Some((at, entry)) = lock(&state.removed).take() {
+        store.update(|s| {
+            if !s.own.iter().any(|e| e.id == entry.id) {
+                s.own.insert(at.min(s.own.len()), entry);
+            }
+        })?;
+    }
+    Ok(views(&store))
+}
+
+#[tauri::command]
+pub fn own_style_set(
+    store: State<'_, SettingsStore>,
+    id: String,
+    style: OwnStyle,
+) -> CmdResult<()> {
+    style.validate()?;
+    store.update(|s| {
+        if let Some(e) = s.own.iter_mut().find(|e| e.id == id) {
+            e.style = style;
+        }
+    })?;
+    Ok(())
+}
+
+/// The source token of an entry, made from the stored path (kept while the path stays the same;
+/// the preview protocol serves it to every page). The page never holds the path.
+#[tauri::command]
+pub async fn own_open(
+    app: AppHandle,
+    store: State<'_, SettingsStore>,
+    id: String,
+) -> CmdResult<OwnOpen> {
+    let entry = store
+        .get()
+        .own
+        .into_iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| media::err("source-gone", "this theme is not in the library"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<OwnState>();
+        let library = app.state::<Library>();
+        // One open at a time: two quick calls for one entry must not make two tokens.
+        let mut tokens = lock(&state.tokens);
+        let path = Path::new(&entry.path);
+        if !path.is_file() {
+            if let Some((_, info)) = tokens.remove(&entry.id) {
+                library.release(&info.token);
+            }
+            return Err(media::err(
+                "source-gone",
+                "the file does not exist any more",
+            ));
+        }
+        if let Some((cached, info)) = tokens.get(&entry.id) {
+            if *cached == entry.path {
+                return Ok(OwnOpen {
+                    info: info.clone(),
+                    style: entry.style,
+                });
+            }
+        }
+        let info = media::register_path_as(&app, path, true)?;
+        if let Some((_, old)) = tokens.insert(entry.id.clone(), (entry.path, info.clone())) {
+            library.release(&old.token);
+        }
+        Ok(OwnOpen {
+            info,
+            style: entry.style,
+        })
+    })
+    .await
+    .map_err(|e| media::err("internal", e))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str) -> OwnEntry {
+        OwnEntry {
+            id: id.into(),
+            name: "clip".into(),
+            path: if cfg!(windows) {
+                r"C:\media\clip.mp4".into()
+            } else {
+                "/media/clip.mp4".into()
+            },
+            style: OwnStyle::default(),
+        }
+    }
+
+    #[test]
+    fn a_page_never_gets_the_path() {
+        let json = serde_json::to_string(&view_of(&entry("own-aabbccddeeff"))).unwrap_or_default();
+        assert!(!json.contains("clip.mp4") && json.contains("\"missing\":true"));
+    }
+
+    #[test]
+    fn bad_entries_are_refused_or_dropped() {
+        assert!(entry("eye").validate().is_err());
+        assert!(entry("own-A").validate().is_err());
+        let mut relative = entry("own-a");
+        relative.path = "clip.mp4".into();
+        assert!(relative.validate().is_err());
+        let mut odd = entry("own-b");
+        odd.style.cols = 9;
+        assert!(odd.validate().is_err());
+        let mut list = vec![
+            entry("own-a"),
+            entry("own-a"),
+            relative,
+            odd,
+            entry("own-c"),
+        ];
+        keep_valid(&mut list);
+        let ids: Vec<_> = list.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["own-a", "own-c"]);
+        assert!(validate_all(&list).is_ok());
+    }
+}

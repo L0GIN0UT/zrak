@@ -1,5 +1,5 @@
 import { THEMES } from '@asci/themes';
-import { t, themeName } from './copy';
+import { t, themeName, type CopyKey } from './copy';
 import {
   bootstrap,
   closeAck,
@@ -19,14 +19,23 @@ import {
   windowDrag,
   windowMinimize,
   windowToggleMaximize,
+  ownAdd,
+  ownList,
+  ownRelink,
+  ownRemove,
+  ownStyleSet,
+  ownUndoRemove,
   type LaunchInfo,
   type Settings,
   type ShellEvent,
   type Snapshot,
 } from './ipc';
 import { escTarget } from './model/esc';
+import { themeRunState } from './model/run-state';
 import { SettingsSync } from './model/settings-sync';
 import type { ThemeItem } from './model/library';
+import { withOwn, type OwnStyle, type OwnView } from './model/own';
+import { parseBackendError } from './convert/spec';
 import {
   DEFAULT_SETTINGS,
   normalizeSettings,
@@ -93,6 +102,8 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   const dispatch = (a: Action): void => store.dispatch(a);
   const names = (item: ThemeItem): string => item.name;
   const nameOf = (id: string): string => {
+    const own = store.state.themes.find((i) => i.id === id);
+    if (own?.own) return own.name;
     const entry = THEMES[id];
     return entry ? themeName(id, entry.theme.name) : id;
   };
@@ -173,6 +184,78 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     wallpapersStopAll().then(applySnapshot).catch(fail);
   };
 
+  // ---- own photos and videos -------------------------------------------------------------------
+
+  const ownLabels = { media: t('own.dialog.media'), allFiles: t('own.dialog.all') };
+  const pushTitles = (): void => {
+    const titles = Object.fromEntries(store.state.themes.map((i) => [i.id, i.name]));
+    void themeTitlesSet(titles).catch(() => undefined);
+  };
+  const applyOwn = (list: readonly OwnView[]): void => {
+    dispatch({ type: 'own', own: list });
+    pushTitles();
+  };
+  const ownViews = (): OwnView[] =>
+    store.state.themes.flatMap((i) =>
+      i.own ? [{ id: i.id, name: i.name, missing: i.own.missing, style: i.own.style }] : [],
+    );
+  /** A sentence for a failed pick, from the code the shell rejected with. */
+  const ownFailed = (err: unknown): void => {
+    const e = parseBackendError(err);
+    const known = ['unreadable', 'not-a-file', 'unsupported', 'too-large', 'source-gone'];
+    const why = t((known.includes(e.code) ? `conv.bad.${e.code}` : 'conv.bad.body') as CopyKey);
+    dispatch({ type: 'notice', text: `${t('own.addFailed')}. ${why}` });
+  };
+  const addOwn = (): void => {
+    void ownAdd(ownLabels)
+      .then(async (view) => {
+        if (!view) return;
+        applyOwn(await ownList());
+        dispatch({ type: 'select', id: view.id });
+        library.focusItem(view.id);
+      })
+      .catch(ownFailed);
+  };
+  const removeOwn = (id: string): void => {
+    const item = store.state.themes.find((i) => i.id === id);
+    if (!item?.own) return;
+    if (themeRunState(store.state.runs, id).kind !== 'stopped') {
+      dispatch({ type: 'stop', themeId: id });
+      themeStop(id).then(applySnapshot).catch(fail);
+    }
+    ownRemove(id)
+      .then((list) => {
+        applyOwn(list);
+        library.showRemoved(id, item.name);
+      })
+      .catch(fail);
+  };
+  const undoRemoveOwn = (id: string): void => {
+    ownUndoRemove()
+      .then((list) => {
+        applyOwn(list);
+        dispatch({ type: 'select', id });
+        library.focusItem(id);
+      })
+      .catch(fail);
+  };
+  const relinkOwn = (id: string): void => {
+    void ownRelink(id, ownLabels)
+      .then(async (view) => {
+        if (view) applyOwn(await ownList());
+      })
+      .catch(ownFailed);
+  };
+  const setOwnStyle = (id: string, patch: Partial<OwnStyle>): void => {
+    const list = ownViews().map((v) =>
+      v.id === id ? { ...v, style: { ...v.style, ...patch } } : v,
+    );
+    const next = list.find((v) => v.id === id);
+    if (!next) return;
+    dispatch({ type: 'own', own: list });
+    ownStyleSet(id, next.style).catch(fail);
+  };
+
   const chromeActions: ChromeActions = {
     tab: (tab) => {
       // Clicking the library tab while in clean mode is a way out of it.
@@ -222,6 +305,11 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       dismissFirstRun: () => changeSettings((s) => ({ ...s, firstRunDone: true })),
       dismissFailure: (themeId) => dispatch({ type: 'dismiss-failure', themeId }),
       themeError: fail,
+      addOwn,
+      removeOwn,
+      undoRemoveOwn,
+      relinkOwn,
+      setOwnStyle,
     },
     names,
   );
@@ -350,6 +438,11 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       void converter.openFile();
       return;
     }
+    if (e.ctrlKey && e.shiftKey && !e.altKey && e.code === 'KeyO' && s.tab === 'library') {
+      e.preventDefault();
+      addOwn();
+      return;
+    }
     if (s.tab === 'converter' && converter.handleKey(e)) {
       e.preventDefault();
       return;
@@ -421,7 +514,8 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   const boot = await bootstrap();
   boot.settings = normalizeSettings(boot.settings);
   sync = new SettingsSync(boot.settings);
-  const items = themeItems();
+  const own = await ownList().catch(() => [] as OwnView[]);
+  const items = withOwn(themeItems(), own);
   void themeTitlesSet(Object.fromEntries(items.map((i) => [i.id, i.name]))).catch(() => undefined);
   const requested = resolveThemeId(info.theme, new Set(items.map((i) => i.id)));
   dispatch({

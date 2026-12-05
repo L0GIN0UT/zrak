@@ -124,6 +124,8 @@ pub enum DropMsg {
 #[derive(Default)]
 pub struct Library {
     sources: Mutex<HashMap<String, Arc<SourceEntry>>>,
+    /// Sources of the library's own themes: never dropped to make room, released explicitly.
+    pinned: Mutex<HashMap<String, Arc<SourceEntry>>>,
     outputs: Mutex<HashMap<String, Arc<OutputEntry>>>,
     drops: Mutex<Option<Channel<DropMsg>>>,
     seq: AtomicU64,
@@ -131,7 +133,10 @@ pub struct Library {
 
 impl Library {
     pub fn source(&self, token: &str) -> Option<Arc<SourceEntry>> {
-        lock(&self.sources).get(token).cloned()
+        lock(&self.sources)
+            .get(token)
+            .cloned()
+            .or_else(|| lock(&self.pinned).get(token).cloned())
     }
 
     pub fn output(&self, token: &str) -> Option<Arc<OutputEntry>> {
@@ -139,6 +144,14 @@ impl Library {
     }
 
     pub fn add_source(&self, path: PathBuf, name: &str, probe: Probe) -> SourceInfo {
+        self.insert_source(path, name, probe, false)
+    }
+
+    pub fn add_pinned_source(&self, path: PathBuf, name: &str, probe: Probe) -> SourceInfo {
+        self.insert_source(path, name, probe, true)
+    }
+
+    fn insert_source(&self, path: PathBuf, name: &str, probe: Probe, pinned: bool) -> SourceInfo {
         let token = new_token();
         let info = SourceInfo {
             token: token.clone(),
@@ -159,6 +172,10 @@ impl Library {
             probe,
             seq: self.seq.fetch_add(1, Ordering::Relaxed),
         });
+        if pinned {
+            lock(&self.pinned).insert(token, entry);
+            return info;
+        }
         let mut map = lock(&self.sources);
         if map.len() >= MAX_SOURCES {
             // A page that never releases must not grow the table forever: drop the oldest.
@@ -186,6 +203,7 @@ impl Library {
 
     pub fn release(&self, token: &str) {
         lock(&self.sources).remove(token);
+        lock(&self.pinned).remove(token);
     }
 }
 
@@ -411,6 +429,11 @@ fn open_failure(e: &std::io::Error) -> &'static str {
 
 /// Checks that `path` is a readable regular file, probes it and registers it.
 pub fn register_path(app: &AppHandle, path: &Path) -> CmdResult<SourceInfo> {
+    register_path_as(app, path, false)
+}
+
+/// As [`register_path`]; `pinned` sources stay until released (the library's own themes).
+pub fn register_path_as(app: &AppHandle, path: &Path, pinned: bool) -> CmdResult<SourceInfo> {
     if !path.is_absolute() {
         return Err(err("unreadable", "the path is not absolute"));
     }
@@ -438,7 +461,12 @@ pub fn register_path(app: &AppHandle, path: &Path) -> CmdResult<SourceInfo> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    Ok(app.state::<Library>().add_source(path, &name, probe))
+    let library = app.state::<Library>();
+    Ok(if pinned {
+        library.add_pinned_source(path, &name, probe)
+    } else {
+        library.add_source(path, &name, probe)
+    })
 }
 
 // ---- dialogs ----
@@ -466,7 +494,7 @@ const VIDEO_EXTS: [&str; 10] = [
     "mp4", "mov", "mkv", "webm", "avi", "m4v", "wmv", "flv", "mpg", "gif",
 ];
 
-fn pick_source_path(window: &WebviewWindow, labels: &DialogLabels) -> Option<PathBuf> {
+pub(crate) fn pick_source_path(window: &WebviewWindow, labels: &DialogLabels) -> Option<PathBuf> {
     let all: Vec<&str> = VIDEO_EXTS
         .iter()
         .chain(IMAGE_EXTS.iter())

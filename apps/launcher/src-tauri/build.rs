@@ -38,6 +38,14 @@ const APP_COMMANDS: &[&str] = &[
     "convert_finish",
     "convert_cancel",
     "convert_free_space",
+    // Own photos and videos as library themes: paths stay in Rust, pages get views and tokens.
+    "own_list",
+    "own_add",
+    "own_relink",
+    "own_remove",
+    "own_undo_remove",
+    "own_style_set",
+    "own_open",
 ];
 
 /// What only a spike build adds: diagnostics, the transport spike and the converter check (which

@@ -3,6 +3,8 @@
  * dictionary with the same keys. `{name}` marks a value to insert. Plurals use `plural()`.
  */
 
+import { isOwnId } from './model/own';
+
 const ru = {
   appName: 'Zrak',
   // title bar
@@ -35,6 +37,26 @@ const ru = {
   'lib.tag.wallpaperOn': 'на обоях · монитор {n}',
   'lib.listens': 'реагирует на: {names}',
   'lib.reactsOn': 'Реагирует на: {names}',
+  // own photos and videos
+  'own.add': 'Добавить своё…',
+  'own.add.title': 'Добавить своё фото или видео (Ctrl Shift O)',
+  'own.dialog.media': 'Видео и фото',
+  'own.dialog.all': 'Все файлы',
+  'own.addFailed': 'Не удалось добавить файл',
+  'own.remove': 'Убрать из библиотеки',
+  'own.remove.title': 'Убрать «{name}» из библиотеки. Файл на диске останется.',
+  'own.removed': 'Убрано: {name}',
+  'own.undo': 'Вернуть',
+  'own.missing.tag': 'нет файла',
+  'own.missing.title': 'Файл не найден',
+  'own.missing.body': 'Его переместили или удалили.',
+  'own.relink': 'Найти файл…',
+  'own.desc': 'Ваш файл, переведённый в символы. Видео идёт по кругу, без звука.',
+  'own.look': 'Вид',
+  'own.fit': 'Кадр',
+  'own.fit.cover': 'Заполнить',
+  'own.fit.contain': 'Целиком',
+  'own.loadFailed': 'Не удалось показать файл',
   // preview
   'preview.size': 'Сетка {cols} × {rows} символов',
   'preview.clean': 'Чистый режим',
@@ -104,6 +126,12 @@ const ru = {
   'privacy.clock': 'Только часы и процент нагрузки.',
   'privacy.clockFull':
     'Читается только системное время и общая загрузка процессора и видеокарты в процентах. Ни процессы, ни окна, ни ваши действия не читаются, ничего не записывается и никуда не отправляется.',
+  'privacy.time': 'Только часы.',
+  'privacy.timeFull':
+    'Читается только системное время. Ничего не записывается, не сохраняется и никуда не отправляется.',
+  'privacy.load': 'Только общий процент нагрузки.',
+  'privacy.loadFull':
+    'Читается только общая загрузка процессора и видеокарты в процентах. Ни процессы, ни окна, ни ваши действия не читаются, ничего не записывается и никуда не отправляется.',
   'privacy.first': 'Только громкость и скорость печати, не клавиши.',
   'privacy.firstFull':
     'Анализируются только громкость и частоты звука и скорость печати. Клавиши не читаются, ничего не записывается, не сохраняется и никуда не отправляется.',
@@ -319,6 +347,10 @@ const ru = {
   'set.reactions': 'Реакции на компьютер',
   'set.wallpapers': 'Обои',
   'set.window': 'Окно',
+  'set.fps': 'Частота кадров',
+  'set.fps.hint': 'Предпросмотр, окна тем и обои. Меньше кадров, меньше нагрузки.',
+  'set.fps.display': 'Как у монитора',
+  'set.perf': 'Нагрузка',
   'set.privacy.note': 'Выключенные реакции не читаются вообще.',
   // dialogs
   'close.title': 'Закрыть окно?',
@@ -423,6 +455,15 @@ export function themeName(id: string, registered: string): string {
   return THEME_NAMES[id] ?? registered;
 }
 
+/** What an own photo or video does for each reaction: one fixed mapping in the host. */
+const OWN_REACTION_TEXT: Readonly<Partial<Record<ThemeReactionId, string>>> = {
+  pointer: 'Картинка слегка смещается за курсором',
+  click: 'Помехи на весь кадр',
+  audio: 'Яркость пульсирует в такт звуку',
+  typing: 'Бегущие полосы: чем быстрее печатаете, тем заметнее',
+  time: 'Ночью темнее и холоднее',
+};
+
 export type ThemeReactionId = 'pointer' | 'click' | 'audio' | 'typing' | 'time' | 'load';
 
 const REACTION_KEYS: Readonly<Record<ThemeReactionId, CopyKey>> = {
@@ -504,6 +545,7 @@ const REACTION_TEXT: Readonly<Record<string, Readonly<Partial<Record<ThemeReacti
 
 /** The line under a reaction's name for this theme; null when the theme has no copy for it. */
 export function reactionText(themeId: string, reaction: ThemeReactionId): string | null {
+  if (isOwnId(themeId)) return OWN_REACTION_TEXT[reaction] ?? null;
   return REACTION_TEXT[themeId]?.[reaction] ?? null;
 }
 
@@ -512,6 +554,7 @@ export const COPIED_THEMES: readonly string[] = Object.keys(THEME_DESCRIPTIONS);
 
 /** What the theme is; a theme without copy gets no sentence rather than someone else's. */
 export function themeDescription(id: string): string | null {
+  if (isOwnId(id)) return t('own.desc');
   return THEME_DESCRIPTIONS[id] ?? null;
 }
 

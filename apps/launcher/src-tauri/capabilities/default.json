@@ -32,6 +32,13 @@
     "allow-convert-push",
     "allow-convert-finish",
     "allow-convert-cancel",
-    "allow-convert-free-space"
+    "allow-convert-free-space",
+    "allow-own-list",
+    "allow-own-add",
+    "allow-own-relink",
+    "allow-own-remove",
+    "allow-own-undo-remove",
+    "allow-own-style-set",
+    "allow-own-open"
   ]
 }

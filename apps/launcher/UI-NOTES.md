@@ -115,3 +115,16 @@ Tokens in `tokens.css`: `--t-hover-in` 120, `--t-hover-out` 200, `--t-press` 70,
 - The native open/save dialogs, drag and drop of a file onto the window, and Explorer's "show in folder".
 - How the ASCII looks (preview and file) on a real photo and a real clip; the checks prove that the pictures agree and are not blank, not that they are good.
 - The close dialog with a real export running (the logic is tested, the native close event is not driven unattended).
+
+## Own photos and videos in the library
+
+- "Добавить своё…" (list footer, Ctrl Shift O) opens the native picker; the file becomes a card with a real thumbnail, runs like any theme (preview, "В окне", "На обои"). The path is stored only in `settings.json` (`own`, written by Rust, never sent to a page; pages get `OwnView`s with a `missing` flag). `own_open` makes a pinned source token from the stored path, served by the `asciprev` protocol to the launcher and to theme windows alike.
+- A card has a cross (remove, with "Вернуть" for 8 s) and, when the file is gone, "нет файла": the preview shows a banner with "Найти файл…" / "Убрать из библиотеки"; running is disabled until relinked.
+- The look (palette, density, symbols, weight, fit) is edited in the drawer ("Вид") and saved per entry. A running theme window or wallpaper picks a changed look up at its next start.
+- Reactions are one fixed mapping in `own-reactions.ts`: cursor shifts the picture slightly (eased), click makes a glitch burst, sound pulses gamma, typing adds scan bands, time of day dims and cools the palette. All obey the global switches; the card and the drawer say exactly this. Video loops muted; sound is never played.
+
+## Performance and layout fixes
+
+- Frame cap setting "Частота кадров" (monitor / 60 / 30, default 60) for the preview, theme windows and wallpapers; the pointer poll follows it. The launcher preview drops to 30 when the window is unfocused or the theme runs elsewhere. The hover mini-preview releases its WebGL context 3 s after the last hover. The canvas backing store is capped (DPR 1.5, 2.4 MP).
+- In the launcher a click counts for the theme only when it lands on the picture (preview or clean mode); wallpapers and theme windows keep every click.
+- Drawer: thin scrollbar, extra right padding; the time and load rows share one privacy note whose text names only what is shown.

@@ -138,9 +138,9 @@ impl Runs {
         self.ops.acquire(Duration::ZERO).ok()
     }
 
-    /// Remembers display names (at most 64, cleaned, valid ids only).
+    /// Remembers display names (at most 256, cleaned, valid ids only).
     pub fn set_titles(&self, titles: HashMap<String, String>) -> CmdResult<()> {
-        if titles.len() > 64 {
+        if titles.len() > 256 {
             return Err("too many titles".into());
         }
         let mut next = HashMap::new();

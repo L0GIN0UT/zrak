@@ -17,6 +17,8 @@ export interface Player {
   readonly time: number;
   readonly playing: boolean;
   muted: boolean;
+  /** Start again at the end (a video; a picture has nothing to loop). */
+  loop?: boolean;
   seek(t: number): Promise<void>;
   play(): Promise<void>;
   pause(): void;
@@ -88,6 +90,12 @@ class VideoPlayer implements Player {
   }
   set muted(v: boolean) {
     this.video.muted = v;
+  }
+  get loop(): boolean {
+    return this.video.loop;
+  }
+  set loop(v: boolean) {
+    this.video.loop = v;
   }
 
   private pump(): void {

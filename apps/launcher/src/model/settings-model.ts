@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   askOnClose: true,
   closeAction: 'tray',
   firstRunDone: false,
+  frameRate: 60,
 });
 
 /**

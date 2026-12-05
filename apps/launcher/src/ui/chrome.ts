@@ -82,6 +82,8 @@ export class TitleBar {
       if (e.button !== 0) return;
       const target = e.target as HTMLElement;
       if (target.closest('button, a, input, select')) return;
+      // Only the bar itself drags: a press that lands lower must never start a window move.
+      if (e.clientY > this.root.getBoundingClientRect().bottom) return;
       if (e.detail >= 2) actions.toggleMaximize();
       else actions.drag();
     });

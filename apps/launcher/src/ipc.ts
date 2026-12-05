@@ -1,5 +1,7 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { AUDIO_BANDS } from '@asci/themes';
+import type { SourceInfo } from './convert/backend';
+import { normalizeOwnStyle, parseOwnList, type OwnStyle, type OwnView } from './model/own';
 
 type Invoker = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 let override: Invoker | null = null;
@@ -211,6 +213,8 @@ export interface Settings {
   closeAction: 'tray' | 'quit';
   /** The first-run card (what sound and typing analysis do) was dismissed. */
   firstRunDone: boolean;
+  /** Frame rate cap of previews, theme windows and wallpapers: 0 = the display's. */
+  frameRate: 0 | 30 | 60;
 }
 
 /** The fields of `Settings` that changed (what `settings_save` takes; see `SettingsPatch` in Rust). */
@@ -223,6 +227,7 @@ export interface SettingsPatch {
   askOnClose?: boolean;
   closeAction?: 'tray' | 'quit';
   firstRunDone?: boolean;
+  frameRate?: 0 | 30 | 60;
 }
 
 export interface MonitorInfo {
@@ -320,4 +325,36 @@ declare global {
  */
 export function installPause(handler: (paused: boolean) => void): void {
   window.__asciPause = handler;
+}
+
+// --- own photos and videos as library themes (paths stay in the shell) -------------------------
+
+/** Texts of the native file dialog (the page's own words). */
+export interface OwnDialogLabels {
+  media: string;
+  allFiles: string;
+}
+
+export const ownList = async (): Promise<OwnView[]> => parseOwnList(await invoke('own_list'));
+
+/** Native picker; null when cancelled. An unreadable file rejects with a `code: text` string. */
+export const ownAdd = async (labels: OwnDialogLabels): Promise<OwnView | null> =>
+  parseOwnList([await invoke('own_add', { labels })])[0] ?? null;
+
+/** Picks another file for an entry whose file is gone. */
+export const ownRelink = async (id: string, labels: OwnDialogLabels): Promise<OwnView | null> =>
+  parseOwnList([await invoke('own_relink', { id, labels })])[0] ?? null;
+
+/** Returns the list without the entry; `ownUndoRemove` brings the last removed one back. */
+export const ownRemove = async (id: string): Promise<OwnView[]> =>
+  parseOwnList(await invoke('own_remove', { id }));
+export const ownUndoRemove = async (): Promise<OwnView[]> =>
+  parseOwnList(await invoke('own_undo_remove'));
+export const ownStyleSet = (id: string, style: OwnStyle): Promise<void> =>
+  invoke<undefined>('own_style_set', { id, style });
+
+/** The entry's source (token, preview URL) and look; rejects `source-gone: ...` when the file is gone. */
+export async function ownOpen(id: string): Promise<{ info: SourceInfo; style: OwnStyle }> {
+  const raw = await invoke<{ info: SourceInfo; style: unknown }>('own_open', { id });
+  return { info: raw.info, style: normalizeOwnStyle(raw.style) };
 }

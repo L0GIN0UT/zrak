@@ -17,6 +17,7 @@ const FLAT_KEYS = [
   'askOnClose',
   'closeAction',
   'firstRunDone',
+  'frameRate',
 ] as const;
 
 /** The fields whose value differs between `base` and `next`; null when nothing differs. Pure. */
@@ -49,6 +50,7 @@ export function applyPatch(s: Settings, patch: SettingsPatch | null): Settings {
     askOnClose: patch.askOnClose ?? s.askOnClose,
     closeAction: patch.closeAction ?? s.closeAction,
     firstRunDone: patch.firstRunDone ?? s.firstRunDone,
+    frameRate: patch.frameRate ?? s.frameRate,
   };
 }
 

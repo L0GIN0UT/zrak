@@ -16,6 +16,7 @@ import {
   wallpaperRuns,
   windowRuns,
 } from './run-state';
+import { withOwn, type OwnView } from './own';
 import { DEFAULT_SETTINGS } from './settings-model';
 
 export type Tab = 'library' | 'converter' | 'settings';
@@ -88,6 +89,7 @@ export type Action =
       runs: readonly RunView[];
       maximized: boolean;
     }
+  | { type: 'own'; own: readonly OwnView[] }
   | { type: 'tab'; tab: Tab }
   | { type: 'select'; id: string }
   | { type: 'move'; move: Move }
@@ -209,6 +211,10 @@ export function reduce(s: AppState, a: Action): AppState {
         maximized: a.maximized,
         monitorChoice: choiceFor(a.runs, selectedId, a.monitors, s.monitorChoice),
       };
+    }
+    case 'own': {
+      const next = { ...s, themes: withOwn(s.themes, a.own), peekId: null };
+      return { ...next, selectedId: reconcileSelection(visibleItems(next), s.selectedId) };
     }
     case 'tab':
       return s.tab === a.tab ? s : { ...s, tab: a.tab, clean: false, peekId: null };

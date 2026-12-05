@@ -47,7 +47,23 @@ export function installMock(): void {
     askOnClose: true,
     closeAction: 'tray',
     firstRunDone: q.get('firstrun') !== '1',
+    frameRate: 60,
   };
+  // Own photos and videos (development only): a generated picture stands in for the file.
+  const ownStyle = { palette: 'crimson', cols: 168, charset: 'symbols', weight: 500, fit: 'cover' };
+  let own: { id: string; name: string; missing: boolean; style: typeof ownStyle }[] =
+    q.get('own') === '1'
+      ? [
+          {
+            id: 'own-000000000001',
+            name: 'Прогулка у моря',
+            missing: false,
+            style: { ...ownStyle },
+          },
+          { id: 'own-000000000002', name: 'Старый файл', missing: true, style: { ...ownStyle } },
+        ]
+      : [];
+  let removed: { at: number; entry: (typeof own)[number] } | null = null;
   let runs: RunView[] = [];
   const run = q.get('run');
   if (run === 'wallpaper') runs = [{ themeId: 'eye-photo', kind: 'wallpaper', monitor: 1 }];
@@ -138,6 +154,59 @@ export function installMock(): void {
           // A slow synthetic load curve (about 40 s period) so a theme can be seen reacting.
           load: 0.5 + 0.4 * Math.sin(performance.now() / 6400),
         };
+      case 'own_list':
+        return own;
+      case 'own_add': {
+        const entry = {
+          id: `own-${String(own.length + 3).padStart(12, '0')}`,
+          name: 'Новое видео',
+          missing: false,
+          style: { ...ownStyle },
+        };
+        own = [...own, entry];
+        return entry;
+      }
+      case 'own_relink': {
+        const { id } = args as { id: string };
+        own = own.map((e) => (e.id === id ? { ...e, missing: false } : e));
+        return own.find((e) => e.id === id) ?? null;
+      }
+      case 'own_remove': {
+        const { id } = args as { id: string };
+        const at = own.findIndex((e) => e.id === id);
+        if (at >= 0) removed = { at, entry: own[at] as (typeof own)[number] };
+        own = own.filter((e) => e.id !== id);
+        return own;
+      }
+      case 'own_undo_remove':
+        if (removed) own = [...own.slice(0, removed.at), removed.entry, ...own.slice(removed.at)];
+        removed = null;
+        return own;
+      case 'own_style_set': {
+        const { id, style } = args as { id: string; style: typeof ownStyle };
+        own = own.map((e) => (e.id === id ? { ...e, style } : e));
+        return undefined;
+      }
+      case 'own_open': {
+        const { id } = args as { id: string };
+        const e = own.find((x) => x.id === id);
+        if (!e || e.missing) throw new Error('source-gone: the file does not exist any more');
+        return {
+          info: {
+            token: id,
+            name: e.name,
+            kind: 'video',
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            frames: 450,
+            durationSec: 15,
+            hasAudio: false,
+            previewUrl: 'dev:video?w=1920&h=1080&dur=15&fps=30',
+          },
+          style: e.style,
+        };
+      }
       case 'report_stats':
       case 'window_minimize':
       case 'window_drag':

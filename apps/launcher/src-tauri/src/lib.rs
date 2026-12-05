@@ -19,6 +19,7 @@ mod keys;
 mod lifecycle;
 mod loopback;
 mod media;
+mod own;
 mod pointer;
 mod runs;
 #[cfg(feature = "spike")]
@@ -86,6 +87,7 @@ pub fn run() {
         .manage(sysload::SysLoad::new(!cli.no_load))
         .manage(ffmpeg)
         .manage(media::Library::default())
+        .manage(own::OwnState::default())
         .manage(export::ExportState::default())
         .manage(flags);
     let builder = media::install(builder);
@@ -129,6 +131,13 @@ pub fn run() {
         export::convert_finish,
         export::convert_cancel,
         media::convert_free_space,
+        own::own_list,
+        own::own_add,
+        own::own_relink,
+        own::own_remove,
+        own::own_undo_remove,
+        own::own_style_set,
+        own::own_open,
         convert_check::convcheck_spec,
         convert_check::convcheck_source,
         convert_check::convcheck_output,
@@ -192,6 +201,13 @@ pub fn run() {
         export::convert_finish,
         export::convert_cancel,
         media::convert_free_space,
+        own::own_list,
+        own::own_add,
+        own::own_relink,
+        own::own_remove,
+        own::own_undo_remove,
+        own::own_style_set,
+        own::own_open,
         commands::ffmpeg_cancel,
         commands::ffmpeg_status,
     ]);

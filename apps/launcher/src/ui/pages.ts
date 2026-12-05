@@ -1,4 +1,5 @@
 import { t, type CopyKey } from '../copy';
+import { Segmented } from './converter/controls';
 import { privacyNote } from './privacy-note';
 import type { Settings } from '../ipc';
 import { rowState, toggleReaction } from '../model/settings-model';
@@ -88,11 +89,42 @@ export class SettingsView {
     const col = el('div', { class: 'col' }, el('h1', {}, t('set.title')));
     col.append(this.section('s-win', t('set.window'), ROWS.window));
     col.append(this.section('s-wall', t('set.wallpapers'), ROWS.wallpapers));
+    col.append(this.perfSection());
     const priv = this.section('s-priv', t('set.privacy'), ROWS.privacy);
     priv.append(el('p', { class: 'mut' }, t('set.privacy.note')));
     col.append(priv);
     col.append(this.section('s-react', t('set.reactions'), ROWS.reactions));
     this.root.append(col);
+  }
+
+  private readonly fps = new Segmented<number>(
+    [
+      { value: 0, label: t('set.fps.display') },
+      { value: 60, label: '60' },
+      { value: 30, label: '30' },
+    ],
+    t('set.fps'),
+    (v) => this.actions.change((s) => ({ ...s, frameRate: v as 0 | 30 | 60 })),
+  );
+
+  private perfSection(): HTMLElement {
+    return el(
+      'section',
+      { 'aria-labelledby': 's-perf' },
+      el('h2', { id: 's-perf' }, t('set.perf')),
+      el(
+        'div',
+        { class: 'row' },
+        icon('gauge'),
+        el(
+          'div',
+          { class: 'lbl' },
+          el('span', {}, t('set.fps')),
+          el('small', {}, t('set.fps.hint')),
+        ),
+        this.fps.root,
+      ),
+    );
   }
 
   private section(id: string, title: string, rows: readonly Row[]): HTMLElement {
@@ -131,6 +163,7 @@ export class SettingsView {
   render(s: AppState): void {
     if (this.current === s.settings) return;
     this.current = s.settings;
+    this.fps.set(s.settings.frameRate);
     for (const { row, sw } of this.switches.values()) {
       sw.setAttribute('aria-checked', String(row.get(s.settings)));
     }

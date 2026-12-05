@@ -54,14 +54,36 @@ export function mapPointer(
   };
 }
 
-/** Counts presses of the primary button: one per rising edge, however long it is held. */
+/**
+ * Whether the cursor is over the canvas rectangle `origin` (physical pixels inside the window's
+ * client area). A press only counts for the launcher's preview when this holds. Pure.
+ */
+export function pointerInside(
+  sample: Pick<InputSample, 'x' | 'y' | 'client'>,
+  origin: CanvasOrigin,
+): boolean {
+  const client = sample.client;
+  if (!client || origin.width <= 0 || origin.height <= 0) return false;
+  const x = sample.x - client.x - origin.left;
+  const y = sample.y - client.y - origin.top;
+  return x >= 0 && y >= 0 && x < origin.width && y < origin.height;
+}
+
+/**
+ * Counts presses of the primary button: one per rising edge, however long it is held. A press can
+ * be refused (`onPress` false: it began outside the picture); the held button then never counts.
+ */
 export class ClickCounter {
   private wasDown = false;
+  private counted = false;
   private presses = 0;
 
   /** Feeds the current button state; returns the monotonic press count. */
-  update(down: boolean): number {
-    if (down && !this.wasDown) this.presses++;
+  update(down: boolean, onPress = true): number {
+    if (down && !this.wasDown) {
+      this.counted = onPress;
+      if (onPress) this.presses++;
+    }
     this.wasDown = down;
     return this.presses;
   }
@@ -70,8 +92,9 @@ export class ClickCounter {
     return this.presses;
   }
 
+  /** The button is held and the press began on the picture. */
   get down(): boolean {
-    return this.wasDown;
+    return this.wasDown && this.counted;
   }
 }
 
@@ -432,7 +455,8 @@ export class PointerInput {
     }
     // Followers always see the sample (their smoothing stays continuous); the gate decides what
     // reaches the theme. `primary` follows the user's "swap mouse buttons" setting.
-    const clicks = this.counter.update(sample.primary);
+    // In the launcher the picture is a part of the window: only a press on it counts.
+    const clicks = this.counter.update(sample.primary, !origin || pointerInside(sample, origin));
     this.input.clicks = gate.clicks ? clicks : 0;
     this.input.pointerDown = gate.clicks && this.counter.down;
     const level = this.audio.update(sample.audioPeak, nowMs);
@@ -546,9 +570,14 @@ export class PollLoop {
 
   constructor(
     private readonly request: () => Promise<void>,
-    private readonly minIntervalMs: number,
+    private minIntervalMs: number,
     private readonly now: () => number = () => performance.now(),
   ) {}
+
+  /** The shortest time between two requests from now on. */
+  setMinInterval(ms: number): void {
+    this.minIntervalMs = ms;
+  }
 
   start(): void {
     if (this.running) return;

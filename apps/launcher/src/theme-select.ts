@@ -1,3 +1,5 @@
+import { isOwnId } from './model/own';
+
 /** Theme used when `--theme` is absent. */
 export const DEFAULT_THEME_ID = 'eye-photo';
 
@@ -17,6 +19,6 @@ export function resolveThemeId(
   if (requested === null || requested === undefined || requested === '') {
     return { id: fallback, notice: null };
   }
-  if (registered.has(requested)) return { id: requested, notice: null };
+  if (registered.has(requested) || isOwnId(requested)) return { id: requested, notice: null };
   return { id: fallback, notice: `Unknown theme "${requested}", showing ${fallback}` };
 }

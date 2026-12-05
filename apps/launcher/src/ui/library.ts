@@ -8,6 +8,7 @@ import {
   type ThemeReactionId,
 } from '../copy';
 import { declaredReactions, searchVisible, type Move, type ThemeItem } from '../model/library';
+import { OWN_DENSITY, type OwnStyle } from '../model/own';
 import { themeRunState } from '../model/run-state';
 import {
   IDLE_GATE,
@@ -29,6 +30,8 @@ import { append, clear, el, setAttr, setText } from './dom';
 import { icon, type IconName } from './icons';
 import { flipFrom, placeIndicator, duration, cssVar, reducedMotion } from './motion';
 import { privacyNote } from './privacy-note';
+import { Segmented, Swatches } from './converter/controls';
+import { PALETTES, CHARSET_IDS, WEIGHTS, gridFor, swatchGradient } from './converter/style-model';
 
 export interface LibraryActions {
   dispatch(a: Action): void;
@@ -42,6 +45,12 @@ export interface LibraryActions {
   dismissFirstRun(): void;
   dismissFailure(themeId: string): void;
   themeError(err: unknown): void;
+  /** Own photos and videos. */
+  addOwn(): void;
+  removeOwn(id: string): void;
+  undoRemoveOwn(id: string): void;
+  relinkOwn(id: string): void;
+  setOwnStyle(id: string, patch: Partial<OwnStyle>): void;
 }
 
 const REACTIONS: readonly { id: ThemeReactionId; icon: IconName }[] = [
@@ -57,10 +66,15 @@ const PEEK_DELAY_MS = 200;
 const PEEK_DELAY_OPEN_MS = 60;
 const PEEK_COLS = 84;
 const PEEK_FPS = 12;
+const PEEK_RELEASE_MS = 3000;
+/** A preview nobody is looking at closely (window unfocused, theme running elsewhere). */
+const BACKGROUND_FPS = 30;
 const PEEK_STILL_SECONDS = 2;
 
 const CLEAN_REVEAL_MS = 2000;
 const THUMB_SECONDS = 3;
+/** How long "Убрано: …" with its undo stays. */
+const UNDO_MS = 8000;
 const THUMB_WIDTH_PX = 256;
 const ROW_FOR: Readonly<Record<ThemeReactionId, ReactionRow>> = {
   pointer: 'cursor',
@@ -70,6 +84,12 @@ const ROW_FOR: Readonly<Record<ThemeReactionId, ReactionRow>> = {
   time: 'time',
   load: 'load',
 };
+
+/** The frame cap of the preview: `base` (absent = display rate), at most 30 when `watched` is false. Pure. */
+export function previewFps(base: number | undefined, watched: boolean): number | undefined {
+  if (watched) return base;
+  return Math.min(base ?? BACKGROUND_FPS, BACKGROUND_FPS);
+}
 
 function switchButton(label: string, on: boolean): HTMLButtonElement {
   return el('button', {
@@ -82,6 +102,10 @@ function switchButton(label: string, on: boolean): HTMLButtonElement {
 
 interface ItemRefs {
   root: HTMLButtonElement;
+  /** What sits in the list: the button itself, or its wrapper for an own card (with the remove cross). */
+  wrap: HTMLElement;
+  label: HTMLElement;
+  miss: HTMLElement | null;
   tag: HTMLElement;
   rx: Map<ThemeReactionId, HTMLElement>;
   names: HTMLElement;
@@ -193,7 +217,20 @@ export class LibraryView {
   private cleanTimer = 0;
   private flipBefore: DOMRect | null = null;
   private drawerAnim: Animation | null = null;
-  private thumbsStarted = false;
+  private thumbQueue: ThemeItem[] = [];
+  private thumbBusy = false;
+  private readonly thumbKeys = new Map<string, string>();
+  private readonly undoBar = el('div', { class: 'collapse undo-bar' });
+  private readonly undoText = el('span', { class: 'undo-text' });
+  private undoFor: { id: string; name: string } | null = null;
+  private undoTimer = 0;
+  private readonly addButton = el('button', {
+    type: 'button',
+    class: 'btn small own-add',
+    title: t('own.add.title'),
+  });
+  private readonly veilText = el('p');
+  private previewKey: string | null = null;
 
   // drawer
   private readonly drawer = el('aside', {
@@ -213,14 +250,28 @@ export class LibraryView {
   private readonly sensRow = el('div', { class: 'param indent' });
   private readonly pauseSwitch = switchButton(t('drawer.pause'), true);
   private readonly groups = new Map<ThemeReactionId, HTMLElement>();
+  private readonly clockNotes = {
+    both: privacyNote('privacy.clock', 'privacy.clockFull'),
+    time: privacyNote('privacy.time', 'privacy.timeFull'),
+    load: privacyNote('privacy.load', 'privacy.loadFull'),
+  };
+  private readonly look = el('section', { class: 'sec own-look' });
+  private lookPalette!: Swatches<OwnStyle['palette']>;
+  private lookDensity!: Segmented<'low' | 'medium' | 'high'>;
+  private lookDensityHint = el('span', { class: 'num' });
+  private lookCharset!: Segmented<OwnStyle['charset']>;
+  private lookWeight!: Segmented<OwnStyle['weight']>;
+  private lookFit!: Segmented<OwnStyle['fit']>;
 
   // preview + peek
   private preview: ThemeView | null = null;
-  private previewTheme: string | null = null;
   private peekView: ThemeView | null = null;
   private peekEl: HTMLElement | null = null;
   private peekName: HTMLElement | null = null;
   private peekTimer = 0;
+  private peekDisposeTimer = 0;
+  private peekHost: HTMLElement | null = null;
+  private focused = document.hasFocus();
   private peekFor: string | null = null;
   private peekShown = false;
   private paused = false;
@@ -281,7 +332,47 @@ export class LibraryView {
     this.listScroll.append(this.selInd, this.itemsHost, this.empty, this.noResults);
     this.listScroll.addEventListener('keydown', (e) => this.onListKey(e));
     this.buildFirstRun();
-    this.listPane.append(head, this.firstRun, this.searchRow, this.listScroll);
+    this.buildListFoot();
+    this.listPane.append(head, this.firstRun, this.searchRow, this.listScroll, this.foot);
+  }
+
+  private readonly foot = el('div', { class: 'list-foot' });
+
+  /** "Добавить своё…" and the undo line that follows a removal. */
+  private buildListFoot(): void {
+    const undo = el('button', { type: 'button', class: 'link' }, t('own.undo'));
+    undo.addEventListener('click', () => {
+      const u = this.undoFor;
+      this.hideUndo();
+      if (u) this.actions.undoRemoveOwn(u.id);
+    });
+    this.undoBar.append(el('div', { class: 'collapse-in note-line' }, this.undoText, ' ', undo));
+    this.undoBar.inert = true;
+    this.addButton.append(icon('plus'), t('own.add'));
+    this.addButton.addEventListener('click', () => this.actions.addOwn());
+    this.foot.append(this.undoBar, this.addButton);
+  }
+
+  /** "Убрано: name  Вернуть": the way back for a removal. */
+  showRemoved(id: string, name: string): void {
+    this.undoFor = { id, name };
+    setText(this.undoText, t('own.removed', { name }));
+    this.undoBar.toggleAttribute('data-open', true);
+    this.undoBar.inert = false;
+    window.clearTimeout(this.undoTimer);
+    this.undoTimer = window.setTimeout(() => this.hideUndo(), UNDO_MS);
+  }
+
+  private hideUndo(): void {
+    window.clearTimeout(this.undoTimer);
+    this.undoFor = null;
+    this.undoBar.toggleAttribute('data-open', false);
+    this.undoBar.inert = true;
+  }
+
+  /** Brings focus to the card after an add or an undo. */
+  focusItem(id: string): void {
+    this.items.get(id)?.root.focus();
   }
 
   /** The one-time card: what sound and typing analysis do, and the two switches (both off). */
@@ -360,11 +451,27 @@ export class LibraryView {
     const rxNames = el('span', { class: 'rxnames', 'aria-hidden': 'true' });
     const tag = el('span', { class: 'tag run', hidden: true });
     const label = el('strong', { title: this.names(item) }, this.names(item));
-    const nm = el('span', { class: 'nm-row' }, label, tag);
+    const miss = item.own
+      ? el('span', { class: 'tag miss', hidden: true }, t('own.missing.tag'))
+      : null;
+    const nm = el('span', { class: 'nm-row' }, label, ...(miss ? [miss] : []), tag);
     const sub = el('span', { class: 'sub' }, el('span', { class: 'swap' }, strip, rxNames), sr);
     root.append(th, el('span', { class: 't' }, nm, sub));
     root.addEventListener('click', () => this.actions.dispatch({ type: 'select', id: item.id }));
-    return { root, tag, rx: rxRefs, names: rxNames, th };
+    let wrap: HTMLElement = root;
+    if (item.own) {
+      // A button cannot hold a button: the remove cross sits beside the card, in a wrapper.
+      const x = el('button', {
+        type: 'button',
+        class: 'x item-x',
+        title: t('own.remove.title', { name: item.name }),
+        'aria-label': t('own.remove.title', { name: item.name }),
+      });
+      x.append(icon('close'));
+      x.addEventListener('click', () => this.actions.removeOwn(item.id));
+      wrap = el('div', { class: 'item-wrap own', 'data-id': item.id }, root, x);
+    }
+    return { root, wrap, label, miss, tag, rx: rxRefs, names: rxNames, th };
   }
 
   private buildStage(): void {
@@ -377,7 +484,8 @@ export class LibraryView {
       { class: 'ph veil-art' },
       '. : . : . : .\n: . + * + . :\n. : . : . : .',
     );
-    this.veil.append(veilArt, el('p', {}, t('lib.empty.canvas')));
+    this.veilText.textContent = t('lib.empty.canvas');
+    this.veil.append(veilArt, this.veilText);
     this.alertClose.append(icon('close'));
     this.alertClose.addEventListener('click', () => {
       const s = this.state;
@@ -468,6 +576,7 @@ export class LibraryView {
   private onRunClick(key: RunKey): void {
     const s = this.state;
     if (!s || s.attaching) return;
+    if (selectedItem(s)?.own?.missing === true && key !== 'idle') return;
     if (key === 'idle') this.actions.runStop();
     else if (key === 'window') this.actions.runWindow();
     else this.actions.runWallpaper();
@@ -539,16 +648,12 @@ export class LibraryView {
         this.makeRow('typing', 'keys', t('drawer.typing'), false),
         privacyNote('privacy.typing', 'privacy.typingFull'),
       ),
-      group(
-        'time',
-        this.makeRow('time', 'clock', t('drawer.time'), false),
-        privacyNote('privacy.clock', 'privacy.clockFull'),
-      ),
-      group(
-        'load',
-        this.makeRow('load', 'gauge', t('drawer.load'), false),
-        privacyNote('privacy.clock', 'privacy.clockFull'),
-      ),
+      group('time', this.makeRow('time', 'clock', t('drawer.time'), false)),
+      group('load', this.makeRow('load', 'gauge', t('drawer.load'), false)),
+      // One note for the pair; its text names only what is shown.
+      this.clockNotes.both,
+      this.clockNotes.time,
+      this.clockNotes.load,
     );
 
     const walls = el('section', { class: 'sec last' });
@@ -569,18 +674,91 @@ export class LibraryView {
         this.pauseSwitch,
       ),
     );
-    this.drawer.append(head, sec, walls);
+    this.buildLook();
+    this.drawer.append(head, sec, this.look, walls);
+  }
+
+  /** The look of an own card: the converter's palette, density, symbols, weight and fit. */
+  private buildLook(): void {
+    const change = (patch: Partial<OwnStyle>): void => {
+      const id = this.state?.selectedId;
+      if (id) this.actions.setOwnStyle(id, patch);
+    };
+    const row = (title: string, control: HTMLElement, hint?: HTMLElement): HTMLElement =>
+      el('div', { class: 'h3row' }, el('h3', {}, title), hint, control);
+    this.lookPalette = new Swatches(
+      PALETTES.map((p) => ({ value: p, label: t(`st.pal.${p}`), gradient: swatchGradient(p) })),
+      t('st.palette'),
+      (palette) => change({ palette }),
+    );
+    this.lookDensity = new Segmented(
+      (['low', 'medium', 'high'] as const).map((d) => ({ value: d, label: t(`st.density.${d}`) })),
+      t('st.density'),
+      (d) => change({ cols: OWN_DENSITY[d] }),
+    );
+    this.lookCharset = new Segmented(
+      CHARSET_IDS.map((c) => ({ value: c, label: t(`st.cs.${c}`) })),
+      t('st.charset'),
+      (charset) => change({ charset }),
+    );
+    this.lookWeight = new Segmented(
+      WEIGHTS.map((w) => ({ value: w, label: t(`st.w.${w}`) })),
+      t('st.weight'),
+      (weight) => change({ weight }),
+    );
+    this.lookFit = new Segmented(
+      (['cover', 'contain'] as const).map((f) => ({ value: f, label: t(`own.fit.${f}`) })),
+      t('own.fit'),
+      (fit) => change({ fit }),
+    );
+    this.look.append(
+      el('h2', {}, t('own.look')),
+      el('h3', {}, t('st.palette')),
+      this.lookPalette.root,
+      row(t('st.density'), this.lookDensity.root, this.lookDensityHint),
+      row(t('st.charset'), this.lookCharset.root),
+      row(t('st.weight'), this.lookWeight.root),
+      row(t('own.fit'), this.lookFit.root),
+    );
+  }
+
+  private renderLook(item: ThemeItem | null): void {
+    const own = item?.own;
+    this.look.hidden = !own;
+    if (!own) return;
+    const st = own.style;
+    this.lookPalette.set(st.palette);
+    const d = (Object.entries(OWN_DENSITY) as ['low' | 'medium' | 'high', number][]).find(
+      ([, cols]) => cols === st.cols,
+    );
+    this.lookDensity.set(d ? d[0] : null);
+    const g = gridFor(st.cols, { width: 16, height: 9 });
+    setText(this.lookDensityHint, `${g.width} × ${g.height}`);
+    this.lookCharset.set(st.charset);
+    this.lookWeight.set(st.weight);
+    this.lookFit.set(st.fit);
   }
 
   // ---- thumbnails -----------------------------------------------------------------------------
 
   /**
    * One real still per theme, rendered once, one theme per idle slot so start-up is not blocked,
-   * kept in memory as an object URL. A theme whose still fails simply has no thumbnail.
+   * kept in memory as an object URL. A theme whose still fails simply has no thumbnail. An own
+   * card is rendered again when its look or its file changes.
    */
-  private startThumbnails(items: readonly ThemeItem[]): void {
-    if (this.thumbsStarted || items.length === 0) return;
-    this.thumbsStarted = true;
+  private queueThumbnails(items: readonly ThemeItem[]): void {
+    for (const item of items) {
+      const key = item.own ? `${item.own.missing}|${JSON.stringify(item.own.style)}` : 'static';
+      if (this.thumbKeys.get(item.id) === key) continue;
+      this.thumbKeys.set(item.id, key);
+      this.thumbQueue = this.thumbQueue.filter((q) => q.id !== item.id);
+      this.thumbQueue.push(item);
+    }
+    if (!this.thumbBusy && this.thumbQueue.length > 0) this.runThumbnails();
+  }
+
+  private runThumbnails(): void {
+    this.thumbBusy = true;
     const host = el('div', { class: 'thumb-host', 'aria-hidden': 'true' });
     document.body.append(host);
     let failed = false;
@@ -594,28 +772,26 @@ export class LibraryView {
     });
     view.setGate(IDLE_GATE);
     view.setActive(false);
-    const queue = [...items];
-    // A short pause between themes keeps start-up free for the first frames.
-    const idle = (fn: () => void): void => {
-      window.setTimeout(fn, 150);
-    };
     const next = (): void => {
-      const item = queue.shift();
+      const item = this.thumbQueue.shift();
       if (!item) {
         view.dispose();
         host.remove();
+        this.thumbBusy = false;
         return;
       }
-      idle(() => {
+      // A short pause between themes keeps start-up free for the first frames.
+      window.setTimeout(() => {
         failed = false;
-        void this.renderThumb(view, host, item)
+        const missing = item.own?.missing === true;
+        void (missing ? Promise.resolve(null) : this.renderThumb(view, host, item))
           .then((url) => {
             if (failed || url === null) throw new Error('no still');
             this.setThumb(item.id, url);
           })
           .catch(() => this.setThumb(item.id, null))
           .finally(next);
-      });
+      }, 150);
     };
     next();
   }
@@ -642,10 +818,10 @@ export class LibraryView {
   private setThumb(id: string, url: string | null): void {
     const refs = this.items.get(id);
     if (!refs) return;
-    if (url === null) {
-      refs.root.classList.add('nothumb');
-      return;
-    }
+    refs.th.querySelector('img')?.remove();
+    refs.th.classList.remove('has');
+    refs.root.classList.toggle('nothumb', url === null);
+    if (url === null) return;
     const img = el('img', { alt: '', src: url, draggable: 'false' });
     refs.th.append(img);
     refs.th.classList.add('has');
@@ -666,7 +842,7 @@ export class LibraryView {
   private placeIndicators(): void {
     const s = this.state;
     if (!s) return;
-    const sel = s.selectedId === null ? undefined : this.items.get(s.selectedId)?.root;
+    const sel = s.selectedId === null ? undefined : this.items.get(s.selectedId)?.wrap;
     placeIndicator(this.listScroll, this.selInd, sel && !sel.hidden ? sel : null, 'y');
     const key = this.currentSegKey(s);
     placeIndicator(this.seg, this.segInd, this.segButtons.get(key) ?? null, 'x');
@@ -807,16 +983,31 @@ export class LibraryView {
     list.addEventListener('pointerleave', () => this.hidePeek());
     list.addEventListener('scroll', () => this.hidePeek());
     list.addEventListener('click', () => this.hidePeek());
-    window.addEventListener('blur', () => this.hidePeek());
+    window.addEventListener('blur', () => {
+      this.focused = false;
+      this.hidePeek();
+      if (this.state) this.applyFps(this.state);
+    });
+    window.addEventListener('focus', () => {
+      this.focused = true;
+      if (this.state) this.applyFps(this.state);
+    });
   }
 
   private peekAllowed(id: string): boolean {
     const s = this.state;
-    return !!s && s.tab === 'library' && !s.clean && s.selectedId !== id && !this.paused;
+    const missing = s?.themes.find((i) => i.id === id)?.own?.missing === true;
+    return (
+      !!s && s.tab === 'library' && !s.clean && s.selectedId !== id && !this.paused && !missing
+    );
   }
 
   private ensurePeek(): void {
-    if (this.peekEl) return;
+    window.clearTimeout(this.peekDisposeTimer);
+    if (this.peekEl) {
+      this.peekView ??= this.makePeekView();
+      return;
+    }
     const host = el('div', { class: 'peek-view' });
     const name = el('b');
     const box = el(
@@ -828,15 +1019,21 @@ export class LibraryView {
     this.stage.append(box);
     this.peekEl = box;
     this.peekName = name;
-    // One renderer for every hover: reduced grid, 12 fps, no live input.
-    this.peekView = new ThemeView({
-      host,
+    this.peekHost = host;
+    this.peekView = this.makePeekView();
+  }
+
+  /** One renderer for every hover: reduced grid, 12 fps, no live input. It is released a while after the last hover. */
+  private makePeekView(): ThemeView {
+    const view = new ThemeView({
+      host: this.peekHost as HTMLElement,
       live: false,
       cols: PEEK_COLS,
       maxFps: PEEK_FPS,
       onError: (err) => console.error(err),
     });
-    this.peekView.setGate(IDLE_GATE);
+    view.setGate(IDLE_GATE);
+    return view;
   }
 
   private showPeek(id: string): void {
@@ -900,6 +1097,11 @@ export class LibraryView {
     this.peekShown = false;
     this.peekView?.setActive(false);
     this.peekEl?.classList.remove('on');
+    window.clearTimeout(this.peekDisposeTimer);
+    this.peekDisposeTimer = window.setTimeout(() => {
+      this.peekView?.dispose(); // the WebGL context is not kept for a hover that may never come
+      this.peekView = null;
+    }, PEEK_RELEASE_MS);
     this.actions.dispatch({ type: 'peek', id: null });
   }
 
@@ -943,19 +1145,13 @@ export class LibraryView {
   private renderList(s: AppState, prev: AppState | null): void {
     if (this.builtFor !== s.themes) {
       this.builtFor = s.themes;
-      this.items.clear();
-      clear(this.itemsHost);
-      for (const item of s.themes) {
-        const refs = this.makeItem(item);
-        this.items.set(item.id, refs);
-        this.itemsHost.append(refs.root);
-      }
-      this.startThumbnails(s.themes);
+      this.syncItems(s.themes);
     }
     const visible = visibleItems(s);
     const shown = new Set(visible.map((i) => i.id));
     for (const [id, refs] of this.items) {
-      refs.root.hidden = !shown.has(id);
+      refs.wrap.hidden = !shown.has(id);
+      if (refs.miss) refs.miss.hidden = s.themes.find((i) => i.id === id)?.own?.missing !== true;
       const selected = id === s.selectedId;
       setAttr(refs.root, 'aria-selected', selected);
       refs.root.tabIndex = selected || (s.selectedId === null && id === visible[0]?.id) ? 0 : -1;
@@ -1014,11 +1210,35 @@ export class LibraryView {
     }
   }
 
+  /** Keeps the cards that are still listed (their thumbnails stay), adds new ones, drops gone ones. */
+  private syncItems(items: readonly ThemeItem[]): void {
+    const keep = new Set(items.map((i) => i.id));
+    for (const [id, refs] of this.items) {
+      if (keep.has(id)) continue;
+      refs.wrap.remove();
+      this.items.delete(id);
+      this.thumbKeys.delete(id);
+    }
+    items.forEach((item, i) => {
+      let refs = this.items.get(item.id);
+      if (!refs) {
+        refs = this.makeItem(item);
+        this.items.set(item.id, refs);
+      }
+      setText(refs.label, this.names(item));
+      const at = this.itemsHost.children[i] ?? null;
+      if (at !== refs.wrap) this.itemsHost.insertBefore(refs.wrap, at);
+    });
+    this.queueThumbnails(items);
+  }
+
   private renderStage(s: AppState, prev: AppState | null): void {
     const item = selectedItem(s);
     const empty = s.themes.length === 0;
-    this.veil.hidden = !empty;
-    this.previewHost.hidden = empty;
+    const missing = item?.own?.missing === true;
+    this.veil.hidden = !(empty || missing);
+    this.veilText.hidden = missing;
+    this.previewHost.hidden = empty || missing;
     if (item && (!prev || prev.selectedId !== s.selectedId)) {
       const cell = THEMES[item.id]?.theme.cellAspect ?? 2 / 3;
       const aspect = (item.grid.cols * cell) / item.grid.rows;
@@ -1028,18 +1248,31 @@ export class LibraryView {
     }
     // Banner: a failed wallpaper (for the selected theme) or a plain notice.
     const failed = s.selectedId !== null && s.failures[s.selectedId] === true;
-    const notice = !failed && s.notice !== null;
-    this.alert.toggleAttribute('data-open', failed || notice);
-    this.alert.inert = !failed && !notice;
-    if (!failed && !notice) return; // the old text stays while the banner fades out
-    this.alertTitle.textContent = failed ? t('fail.title') : s.notice;
-    this.alertBody.textContent = failed ? t('fail.body') : '';
-    this.alertBody.hidden = !failed;
-    const mode = failed ? 'failed' : 'notice';
+    const notice = !failed && !missing && s.notice !== null;
+    const shown = missing || failed || notice;
+    this.alert.toggleAttribute('data-open', shown);
+    this.alert.inert = !shown;
+    if (!shown) return; // the old text stays while the banner fades out
+    this.alertTitle.textContent = missing
+      ? t('own.missing.title')
+      : failed
+        ? t('fail.title')
+        : s.notice;
+    this.alertBody.textContent = missing ? t('own.missing.body') : failed ? t('fail.body') : '';
+    this.alertBody.hidden = !(failed || missing);
+    this.alertClose.hidden = missing;
+    const mode = missing ? 'missing' : failed ? 'failed' : 'notice';
     if (this.alertButtons.dataset['mode'] === mode) return;
     this.alertButtons.dataset['mode'] = mode;
     clear(this.alertButtons);
-    if (failed) {
+    if (missing && item) {
+      const relink = el('button', { type: 'button', class: 'btn small warn' }, t('own.relink'));
+      relink.prepend(icon('folder'));
+      relink.addEventListener('click', () => this.actions.relinkOwn(item.id));
+      const drop = el('button', { type: 'button', class: 'btn small' }, t('own.remove'));
+      drop.addEventListener('click', () => this.actions.removeOwn(item.id));
+      append(this.alertButtons, [relink, drop]);
+    } else if (failed) {
       const retry = el('button', { type: 'button', class: 'btn small warn' }, t('fail.retry'));
       retry.prepend(icon('refresh'));
       retry.addEventListener('click', () => this.actions.runWallpaper());
@@ -1126,6 +1359,11 @@ export class LibraryView {
     const item = selectedItem(s);
     const declared = new Set(declaredReactions(item));
     for (const [rid, g] of this.groups) g.hidden = !declared.has(rid);
+    const hasTime = declared.has('time');
+    const hasLoad = declared.has('load');
+    this.clockNotes.both.hidden = !(hasTime && hasLoad);
+    this.clockNotes.time.hidden = !(hasTime && !hasLoad);
+    this.clockNotes.load.hidden = !(hasLoad && !hasTime);
     for (const [id, refs] of this.rows) {
       const st = rowState(s.settings, id);
       refs.sw.setAttribute('aria-checked', String(st.checked));
@@ -1147,12 +1385,14 @@ export class LibraryView {
     this.sensWrap.inert = !sensOn;
     this.pauseSwitch.setAttribute('aria-checked', String(s.settings.pauseFullscreen));
     // Out of the tab order and the reading order while closed.
+    this.renderLook(item);
     this.drawer.inert = !drawerOpen(s) || s.clean;
   }
 
   private syncPreview(s: AppState, prev: AppState | null): void {
     const item = selectedItem(s);
-    if (!this.preview && item) {
+    const missing = item?.own?.missing === true;
+    if (!this.preview && item && !missing) {
       this.preview = new ThemeView({
         host: this.previewHost,
         live: true,
@@ -1163,13 +1403,25 @@ export class LibraryView {
     const view = this.preview;
     if (!view) return;
     if (!prev || prev.settings !== s.settings) view.setGate(gateFromSettings(s.settings));
-    if (item && this.previewTheme !== item.id) {
+    // An own card restarts when its look changes; the player stays (see `ThemeView.setOwn`).
+    const key =
+      item && !missing ? `${item.id}|${item.own ? JSON.stringify(item.own.style) : ''}` : null;
+    if (item && key !== null && this.previewKey !== key) {
       const id = item.id;
-      this.previewTheme = id;
+      this.previewKey = key;
       void view.setTheme(id).catch((err: unknown) => {
-        if (this.previewTheme === id) this.actions.themeError(err);
+        if (this.previewKey === key) this.actions.themeError(err);
       });
-    }
-    view.setActive(s.tab === 'library' && item !== null && s.dialog === null);
+    } else if (key === null) this.previewKey = null;
+    view.setActive(s.tab === 'library' && item !== null && !missing && s.dialog === null);
+    this.applyFps(s);
+  }
+
+  /** The preview's frame cap: the setting, and at most 30 while it is not the thing being watched. */
+  private applyFps(s: AppState): void {
+    const item = selectedItem(s);
+    const base = s.settings.frameRate || undefined;
+    const elsewhere = item !== null && themeRunState(s.runs, item.id).kind !== 'stopped';
+    this.preview?.setMaxFps(previewFps(base, this.focused && !elsewhere));
   }
 }

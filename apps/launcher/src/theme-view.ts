@@ -2,7 +2,15 @@
 // the font files, see vite.config.ts). The CSP allows fonts from 'self' only.
 import '@fontsource/jetbrains-mono/latin-600.css';
 import '@fontsource/jetbrains-mono/latin-700.css';
-import { DEFAULT_EFFECTS, PRESETS, createRenderer, loadFont, type Renderer } from '@asci/engine';
+import {
+  DEFAULT_EFFECTS,
+  PRESETS,
+  createRenderer,
+  loadFont,
+  type FitMode,
+  type Renderer,
+  type Style,
+} from '@asci/engine';
 import { THEMES, type MutableThemeSurface, type ThemeEntry } from '@asci/themes';
 import {
   OPEN_GATE,
@@ -12,14 +20,47 @@ import {
   type CanvasOrigin,
   type InputGate,
 } from './input';
-import { pointerSample } from './ipc';
+import { pointerSample, ownOpen } from './ipc';
+import { isOwnId, ownStyleSettings } from './model/own';
+import { OwnReactions, gradeColor, quantise, NIGHT_EXPOSURE, PARALLAX_MAX } from './own-reactions';
 import { fillMarker } from './scene';
 import { FrameWindow } from './stats';
+import { openPlayer, type Player } from './ui/converter/media';
+import { gridFor, renderConfig } from './ui/converter/style-model';
 
 export const FONT_FAMILY = '"JetBrains Mono"';
+
+/** An own photo or video on the renderer: its player, reactions and the look they start from. */
+interface OwnRun {
+  id: string;
+  /** The source token; the same token means the same file, so the player can stay. */
+  token: string;
+  player: Player;
+  look: OwnReactions;
+  base: Partial<Style>;
+  /** A new video frame is waiting to be uploaded. */
+  dirty: boolean;
+  applied: { gammaAdd: number; night: number };
+}
 /** Pointer requests are at least this far apart (about 120 Hz); the theme smooths the gaze itself. */
 const POINTER_INTERVAL_MS = 8;
 const STATS_WINDOW_MS = 2000;
+/** The canvas backing store never needs more: glyph cells are large, the browser scales it up. */
+export const MAX_RENDER_DPR = 1.5;
+export const MAX_RENDER_PIXELS = 2_400_000;
+
+/** The backing-store size for a box of `w` x `h` device pixels at `dpr`: capped scale and area. Pure. */
+export function capRenderSize(
+  w: number,
+  h: number,
+  dpr: number,
+): { width: number; height: number } {
+  const byDpr = Math.min(1, MAX_RENDER_DPR / Math.max(1, dpr));
+  const area = w * h * byDpr * byDpr;
+  const byArea = area > MAX_RENDER_PIXELS ? Math.sqrt(MAX_RENDER_PIXELS / area) : 1;
+  const k = byDpr * byArea;
+  return { width: Math.max(1, Math.round(w * k)), height: Math.max(1, Math.round(h * k)) };
+}
 
 export interface ThemeViewOptions {
   /** Where the canvas lives; it fills the host. */
@@ -75,11 +116,13 @@ export class ThemeView {
   private readonly poll: PollLoop;
   private gate: InputGate = OPEN_GATE;
   private cellAspect = 0;
+  private own: OwnRun | null = null;
   private themeBroken = false;
   private reported = false;
   private loadToken = 0;
   private rafId = 0;
-  private lastDraw = 0;
+  private nextDraw = 0;
+  private fpsCap: number | undefined;
   private wanted = false;
   private paused = false;
   private running = false;
@@ -90,7 +133,17 @@ export class ThemeView {
   firstFrameEpochMs: number | null = null;
   readonly window = new FrameWindow(STATS_WINDOW_MS);
 
+  /** Frame rate cap now (frames per second); absent or 0 = the display's rate. */
+  setMaxFps(fps: number | undefined): void {
+    this.fpsCap = fps;
+    // No use asking for the pointer more often than frames are drawn.
+    this.poll.setMinInterval(
+      fps ? Math.max(POINTER_INTERVAL_MS, Math.round(1000 / fps)) : POINTER_INTERVAL_MS,
+    );
+  }
+
   constructor(private readonly opts: ThemeViewOptions) {
+    this.fpsCap = opts.maxFps;
     this.poll = new PollLoop(async () => {
       const renderer = this.renderer;
       const canvas = this.canvas;
@@ -155,6 +208,7 @@ export class ThemeView {
 
   /** Loads the theme's font and shows the theme; the previous one runs until this is ready. */
   async setTheme(id: string): Promise<void> {
+    if (isOwnId(id)) return this.setOwn(id);
     const entry = THEMES[id];
     if (!entry) throw new Error(`theme "${id}" is not registered`);
     const def = entry.theme;
@@ -174,19 +228,8 @@ export class ThemeView {
     };
     this.themeBroken = false;
     this.reported = false;
-    let reused = false;
-    const renderer = this.renderer;
-    if (renderer && this.cellAspect === cellAspect) {
-      try {
-        renderer.setFont(font);
-        renderer.setStyle(style);
-        renderer.setGrid(cols, rows);
-        reused = true;
-      } catch {
-        reused = false; // atomic calls keep the old state; a fresh renderer is the way out
-      }
-    }
-    if (!reused) this.rebuild(cols, rows, font, style, cellAspect);
+    const renderer = this.useRenderer(cols, rows, font, style, cellAspect, 'cover');
+    this.leaveOwn(renderer);
     this.entry = entry;
     this.cellAspect = cellAspect;
     this.runner = entry.createRunner(1);
@@ -203,13 +246,176 @@ export class ThemeView {
     this.applyRunning();
   }
 
+  /** Reuses the renderer when the cell proportions match, else builds a new one. */
+  private useRenderer(
+    cols: number,
+    rows: number,
+    font: { family: string; weight: number },
+    style: Parameters<typeof createRenderer>[1]['style'],
+    cellAspect: number,
+    fit: FitMode,
+  ): Renderer {
+    const renderer = this.renderer;
+    if (renderer && this.cellAspect === cellAspect) {
+      try {
+        renderer.setFont(font);
+        renderer.setStyle(style ?? {});
+        renderer.setGrid(cols, rows);
+        renderer.setFit(fit);
+        return renderer;
+      } catch {
+        // atomic calls keep the old state; a fresh renderer is the way out
+      }
+    }
+    return this.rebuild(cols, rows, font, style, cellAspect, fit);
+  }
+
+  // ---- own photo or video ---------------------------------------------------------------------
+
+  /** The shape the grid takes: the window's own (a theme window), else 16:9 like the preview box. */
+  private frameShape(): { width: number; height: number } {
+    const h = this.opts.host;
+    if (this.opts.fullWindow && h.clientWidth > 0 && h.clientHeight > 0) {
+      return { width: h.clientWidth, height: h.clientHeight };
+    }
+    return { width: 16, height: 9 };
+  }
+
+  /**
+   * Shows the user's own file with its saved look. The player stays when only the look changed;
+   * the previous picture runs until the new one is ready.
+   */
+  private async setOwn(id: string): Promise<void> {
+    const token = ++this.loadToken;
+    const opened = await ownOpen(id);
+    const kept = this.own !== null && this.own.id === id && this.own.token === opened.info.token;
+    const player = kept ? null : await openPlayer(opened.info);
+    const stale = (): boolean => token !== this.loadToken || this.disposed;
+    try {
+      if (stale()) return player?.dispose();
+      const frame = this.frameShape();
+      let cfg = renderConfig(ownStyleSettings(opened.style), frame, opened.style.fit);
+      const cap = this.opts.cols;
+      if (cap !== undefined && cap < cfg.cols) {
+        const g = gridFor(cap, frame);
+        cfg = { ...cfg, cols: g.width, rows: g.height };
+      }
+      await loadFont(cfg.font, cfg.charsetText);
+      if (stale()) return player?.dispose();
+      if (!this.opts.live && player?.kind === 'video') {
+        await player.seek(Math.min(1, player.duration / 4)); // a still or peek: not the black first frame
+        if (stale()) return player.dispose();
+      }
+      this.themeBroken = false;
+      this.reported = false;
+      const renderer = this.useRenderer(
+        cfg.cols,
+        cfg.rows,
+        cfg.font,
+        cfg.style,
+        cfg.cellAspect,
+        cfg.fit,
+      );
+      if (player) {
+        this.leaveOwn(renderer);
+        player.muted = true; // never any sound
+        if (player.kind === 'video') player.loop = true;
+        const run: OwnRun = {
+          id,
+          token: opened.info.token,
+          player,
+          look: new OwnReactions(),
+          base: cfg.style,
+          dirty: false,
+          applied: { gammaAdd: 0, night: 0 },
+        };
+        player.onFrame(() => {
+          run.dirty = true;
+        });
+        renderer.setSource(player.source, { opaque: player.opaque });
+        this.own = run;
+        this.opts.host.style.overflow = 'hidden'; // the shifted picture must not leave its box
+      } else if (this.own) {
+        this.own.base = cfg.style;
+        this.own.applied = { gammaAdd: 0, night: 0 };
+      }
+      this.entry = null;
+      this.runner = null;
+      this.surface = null;
+      this.surfaceRamp = null;
+      this.cellAspect = cfg.cellAspect;
+      this.pointer = new PointerInput({ pointerX: 0, pointerY: 0 });
+      this.pointer.setGate(this.gate);
+      this.clock.suspend();
+      this.fit();
+      this.applyRunning();
+      this.syncPlayer();
+    } catch (err) {
+      player?.dispose();
+      throw err;
+    }
+  }
+
+  /** Drops the own picture (if any) when something else takes the renderer. */
+  private leaveOwn(renderer: Renderer): void {
+    const own = this.own;
+    if (!own) return;
+    this.own = null;
+    own.player.dispose();
+    renderer.setSource(null);
+    renderer.setEffects(DEFAULT_EFFECTS);
+    this.opts.host.style.overflow = '';
+    if (this.canvas) this.canvas.style.transform = '';
+  }
+
+  /** The video plays while the view runs and waits while it does not. */
+  private syncPlayer(): void {
+    const p = this.own?.player;
+    if (!p || p.kind !== 'video') return;
+    if (this.running) {
+      p.muted = true;
+      p.play().catch((err: unknown) => {
+        if (!(err instanceof DOMException && err.name === 'AbortError')) this.fail(err);
+      });
+    } else p.pause();
+  }
+
+  /** One frame of an own picture: upload, reactions, look, shift. */
+  private stepOwn(renderer: Renderer, own: OwnRun, t: number): void {
+    const tick = own.look.tick(t, this.pointer.input);
+    if (own.dirty) {
+      own.dirty = false;
+      renderer.updateSource();
+    }
+    const gammaAdd = quantise(tick.gammaAdd, 0.02);
+    const night = quantise(tick.night, 0.02);
+    if (gammaAdd !== own.applied.gammaAdd || night !== own.applied.night) {
+      own.applied = { gammaAdd, night };
+      const base = own.base;
+      renderer.setStyle({
+        gamma: (base.gamma ?? 1) + gammaAdd,
+        exposure: (base.exposure ?? 0) - NIGHT_EXPOSURE * night,
+        ...(base.color ? { color: gradeColor(base.color, night) } : {}),
+      });
+    }
+    renderer.setEffects(own.look.effects);
+    const c = this.canvas;
+    if (c) {
+      const sx = tick.shiftX;
+      const sy = tick.shiftY;
+      const grow = 1 + 2 * PARALLAX_MAX * Math.max(Math.abs(sx), Math.abs(sy));
+      c.style.transform = `translate(${(-sx * PARALLAX_MAX * c.clientWidth).toFixed(2)}px, ${(-sy * PARALLAX_MAX * c.clientHeight).toFixed(2)}px) scale(${grow.toFixed(4)})`;
+    }
+  }
+
   private rebuild(
     cols: number,
     rows: number,
     font: { family: string; weight: number },
     style: Parameters<typeof createRenderer>[1]['style'],
     cellAspect: number,
-  ): void {
+    fit: FitMode,
+  ): Renderer {
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'display:block;width:100%;height:100%';
     const renderer = createRenderer(canvas, {
@@ -217,6 +423,7 @@ export class ThemeView {
       rows,
       font,
       cellAspect,
+      fit,
       ...(style ? { style } : {}),
       onError: (err) => this.fail(err),
     });
@@ -241,17 +448,22 @@ export class ThemeView {
     this.resizeObserver.observe(canvas, { box: 'device-pixel-content-box' });
     if (oldRenderer) oldRenderer.dispose();
     if (old) releaseCanvas(old);
+    return renderer;
   }
 
   private resizeTo(w: number, h: number): void {
-    this.renderer?.resize(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
+    const size = capRenderSize(Math.max(1, w), Math.max(1, h), devicePixelRatio);
+    this.renderer?.resize(size.width, size.height);
   }
 
   /** Sizes the canvas to its box now (the observer reports later). */
   private fit(): void {
     const c = this.canvas;
     if (!c) return;
-    const r = c.getBoundingClientRect();
+    // The layout size: an own picture is shifted and scaled by a transform that must not count.
+    const r = this.own
+      ? { width: c.clientWidth, height: c.clientHeight }
+      : c.getBoundingClientRect();
     this.resizeTo(r.width * devicePixelRatio, r.height * devicePixelRatio);
   }
 
@@ -260,9 +472,13 @@ export class ThemeView {
     const renderer = this.renderer;
     if (!renderer) return;
     this.rafId = requestAnimationFrame(this.frame);
-    const cap = this.opts.maxFps;
-    if (cap !== undefined && cap > 0 && nowMs - this.lastDraw < 1000 / cap - 1) return;
-    this.lastDraw = nowMs;
+    const cap = this.fpsCap;
+    if (cap !== undefined && cap > 0) {
+      if (nowMs + 1 < this.nextDraw) return;
+      const interval = 1000 / cap;
+      // On schedule the next frame is one interval later; after a stall it catches up once.
+      this.nextDraw = Math.max(this.nextDraw + interval, nowMs + 1 - interval);
+    }
     const t = this.clock.tick(nowMs);
     this.step(renderer, t);
     try {
@@ -280,6 +496,10 @@ export class ThemeView {
       const grid = renderer.cells;
       if (this.opts.debugMarker) {
         fillMarker(grid.glyphs, grid.colors, grid.cols, grid.rows, renderer.ramp.lut);
+        return;
+      }
+      if (this.own) {
+        if (!this.themeBroken) this.stepOwn(renderer, this.own, t);
         return;
       }
       const runner = this.runner;
@@ -363,9 +583,10 @@ export class ThemeView {
     const should = this.wanted && !this.paused && this.renderer !== null && !this.disposed;
     if (should === this.running) return;
     this.running = should;
+    this.syncPlayer();
     if (should) {
       this.window.reset();
-      this.lastDraw = 0;
+      this.nextDraw = 0;
       if (this.opts.live) this.poll.start();
       this.rafId = requestAnimationFrame(this.frame);
     } else {
@@ -380,6 +601,8 @@ export class ThemeView {
     if (this.disposed) return;
     this.setActive(false);
     this.disposed = true;
+    this.own?.player.dispose();
+    this.own = null;
     this.resizeObserver?.disconnect();
     this.renderer?.dispose();
     if (this.canvas) {

@@ -1,0 +1,142 @@
+/**
+ * The user's own photos and videos as library entries: the shapes the shell sends, the checks on
+ * them and how they become list items. Pure. The path never reaches the page; the shell sends a
+ * `missing` flag instead.
+ */
+import type { CharsetName } from '@asci/engine';
+import type { ThemeReactionId } from '../copy';
+import {
+  CHARSET_IDS,
+  COLS_MAX,
+  COLS_MIN,
+  DEFAULT_STYLE_SETTINGS,
+  PALETTES,
+  WEIGHTS,
+  gridFor,
+  type PaletteId,
+  type StyleSettings,
+  type Weight,
+} from '../ui/converter/style-model';
+import type { Fit } from '../ui/converter/targets';
+import type { ThemeItem } from './library';
+
+export const OWN_PREFIX = 'own-';
+export const isOwnId = (id: string): boolean => id.startsWith(OWN_PREFIX);
+
+/** What a library theme keeps of the converter's look. */
+export interface OwnStyle {
+  palette: PaletteId;
+  /** Grid columns; the rows follow the shape of the window. */
+  cols: number;
+  charset: CharsetName;
+  weight: Weight;
+  fit: Fit;
+}
+
+export const DEFAULT_OWN_STYLE: OwnStyle = Object.freeze({
+  palette: 'crimson',
+  cols: 168,
+  charset: 'symbols',
+  weight: 500,
+  fit: 'cover',
+});
+
+/** The three density steps (columns on a 16:9 grid), the same numbers as the converter. */
+export const OWN_DENSITY: Readonly<Record<'low' | 'medium' | 'high', number>> = {
+  low: 112,
+  medium: 168,
+  high: 224,
+};
+
+/** An entry as the shell reports it. */
+export interface OwnView {
+  id: string;
+  name: string;
+  /** The file is gone (moved, deleted, drive missing). */
+  missing: boolean;
+  style: OwnStyle;
+}
+
+/** What an own theme reacts to: the host's fixed mapping (see `own-reactions.ts`). */
+export const OWN_REACTS: readonly ThemeReactionId[] = [
+  'pointer',
+  'click',
+  'audio',
+  'typing',
+  'time',
+];
+
+/** Own cells are 2:3 like the converter's. */
+export const OWN_CELL_ASPECT = 2 / 3;
+const FRAME_16_9 = { width: 16, height: 9 };
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+
+/** A style from the shell; anything it does not offer falls back to the default. */
+export function normalizeOwnStyle(raw: unknown): OwnStyle {
+  const d = DEFAULT_OWN_STYLE;
+  if (!isObj(raw)) return d;
+  const cols =
+    typeof raw['cols'] === 'number' && Number.isFinite(raw['cols']) ? raw['cols'] : d.cols;
+  return {
+    palette: PALETTES.find((p) => p === raw['palette']) ?? d.palette,
+    cols: Math.round(Math.min(COLS_MAX, Math.max(COLS_MIN, cols))),
+    charset: CHARSET_IDS.find((c) => c === raw['charset']) ?? d.charset,
+    weight: WEIGHTS.find((w) => w === raw['weight']) ?? d.weight,
+    fit: raw['fit'] === 'contain' ? 'contain' : 'cover',
+  };
+}
+
+/** The shell's list, checked: a malformed entry is skipped, never trusted. */
+export function parseOwnList(raw: unknown): OwnView[] {
+  if (!Array.isArray(raw)) return [];
+  const out: OwnView[] = [];
+  for (const r of raw as unknown[]) {
+    if (!isObj(r)) continue;
+    const id = r['id'];
+    const name = r['name'];
+    if (typeof id !== 'string' || !isOwnId(id) || typeof name !== 'string') continue;
+    if (out.some((o) => o.id === id)) continue;
+    out.push({ id, name, missing: r['missing'] === true, style: normalizeOwnStyle(r['style']) });
+  }
+  return out;
+}
+
+/** The converter's settings for an own look (what `renderConfig` takes). */
+export function ownStyleSettings(style: OwnStyle): StyleSettings {
+  return {
+    ...DEFAULT_STYLE_SETTINGS,
+    palette: style.palette,
+    density: style.cols,
+    charset: style.charset,
+    weight: style.weight,
+  };
+}
+
+/** The list item of an entry: the grid is the 16:9 one the preview box is cut to. */
+export function ownItem(v: OwnView): ThemeItem {
+  const g = gridFor(v.style.cols, FRAME_16_9, OWN_CELL_ASPECT);
+  return {
+    id: v.id,
+    name: v.name,
+    reacts: OWN_REACTS,
+    grid: { cols: g.width, rows: g.height },
+    own: { missing: v.missing, style: v.style },
+  };
+}
+
+/** Registered themes first, then the user's own, in the order the shell keeps them. */
+export function withOwn(items: readonly ThemeItem[], own: readonly OwnView[]): ThemeItem[] {
+  return [...items.filter((i) => i.own === undefined), ...own.map(ownItem)];
+}
+
+/** `a` and `b` describe the same look (a change of any field restarts the preview). */
+export function sameOwnStyle(a: OwnStyle, b: OwnStyle): boolean {
+  return (
+    a.palette === b.palette &&
+    a.cols === b.cols &&
+    a.charset === b.charset &&
+    a.weight === b.weight &&
+    a.fit === b.fit
+  );
+}

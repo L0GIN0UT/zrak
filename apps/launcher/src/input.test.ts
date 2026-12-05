@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   BandFollower,
   ClickCounter,
+  pointerInside,
   LevelFollower,
   PointerInput,
   TypingMeter,
@@ -740,5 +741,61 @@ describe('DayFollower', () => {
     expect(readDayPhase(() => new Date(2026, 0, 1, 12))).toBeCloseTo(0.25);
     overrideDayPhase(null);
     expect(readDayPhase(() => new Date(2026, 0, 1, 12))).toBeCloseTo(0.5);
+  });
+});
+
+describe('click gating in the launcher', () => {
+  const client = { x: 100, y: 50, width: 1600, height: 900 };
+  const origin = { left: 400, top: 100, width: 800, height: 450 };
+  const sample = (x: number, y: number, primary: boolean): InputSample => ({
+    x,
+    y,
+    primary,
+    secondary: false,
+    left: primary,
+    right: false,
+    middle: false,
+    inVirtualScreen: true,
+    client,
+    audioPeak: 0,
+    keyPresses: 0,
+  });
+  const at = { inside: [100 + 400 + 10, 50 + 100 + 10], outside: [100 + 20, 50 + 20] } as const;
+
+  it('pointerInside is true only over the canvas rectangle', () => {
+    expect(pointerInside(sample(at.inside[0], at.inside[1], false), origin)).toBe(true);
+    expect(pointerInside(sample(at.outside[0], at.outside[1], false), origin)).toBe(false);
+    expect(pointerInside({ x: 0, y: 0, client: null }, origin)).toBe(false);
+  });
+
+  it('a press outside the picture does not count, a press on it does', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    const canvas = { width: 800, height: 450 };
+    const grid = { originX: 0, originY: 0, width: 800, height: 450 };
+    p.apply(sample(at.outside[0], at.outside[1], true), canvas, grid, 0, undefined, origin);
+    p.apply(sample(at.outside[0], at.outside[1], false), canvas, grid, 10, undefined, origin);
+    expect(p.input.clicks).toBe(0);
+    p.apply(sample(at.inside[0], at.inside[1], true), canvas, grid, 20, undefined, origin);
+    expect(p.input.clicks).toBe(1);
+    expect(p.input.pointerDown).toBe(true);
+  });
+
+  it('a press that began outside and is dragged onto the picture never counts', () => {
+    const c = new ClickCounter();
+    c.update(true, false);
+    c.update(true, true);
+    expect(c.clicks).toBe(0);
+    expect(c.down).toBe(false);
+  });
+
+  it('a window without an origin (theme window, wallpaper) counts every press', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    p.apply(
+      sample(5, 5, true),
+      { width: 10, height: 10 },
+      { originX: 0, originY: 0, width: 10, height: 10 },
+      0,
+    );
+    expect(p.input.clicks).toBe(1);
   });
 });

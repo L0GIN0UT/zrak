@@ -3,6 +3,8 @@ import { gateFromSettings, normalizeSettings } from './model/settings-model';
 import { installPause, onShellEvent, reportStats, settingsGet, type LaunchInfo } from './ipc';
 import { gpuName, ThemeView } from './theme-view';
 import { resolveThemeId } from './theme-select';
+import { t } from './copy';
+import { isOwnId } from './model/own';
 
 const REPORT_EVERY_MS = 250;
 
@@ -33,13 +35,22 @@ export async function startThemeWindow(info: LaunchInfo): Promise<void> {
       showNotice(`Theme problem: ${err instanceof Error ? err.message : String(err)}`);
     },
   });
-  const apply = (s: Parameters<typeof gateFromSettings>[0]): void =>
-    view.setGate(gateFromSettings(normalizeSettings(s)));
+  const apply = (s: Parameters<typeof gateFromSettings>[0]): void => {
+    const settings = normalizeSettings(s);
+    view.setGate(gateFromSettings(settings));
+    view.setMaxFps(settings.frameRate || undefined);
+  };
   apply(await settingsGet());
   onShellEvent((e) => {
     if (e.type === 'settings') apply(e.settings);
   });
-  await view.setTheme(choice.id);
+  try {
+    await view.setTheme(choice.id);
+  } catch (err) {
+    if (!isOwnId(choice.id)) throw err;
+    console.error(err);
+    showNotice(t('own.loadFailed')); // the file is gone or unreadable: say so, keep the window
+  }
   const def = THEMES[choice.id]?.theme;
   if (def?.background) document.body.style.background = `rgb(${def.background.join(' ')})`;
 

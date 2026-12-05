@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+use crate::own::OwnEntry;
 use crate::util::{lock, CmdResult};
 
 /// Schema version written to the file. A file with a newer version is not read (defaults are used)
@@ -76,6 +77,13 @@ pub struct Settings {
     pub close_action: CloseAction,
     /// The first-run card (what sound and typing analysis do) was dismissed.
     pub first_run_done: bool,
+    /// Frame rate cap of previews, theme windows and wallpapers: 0 = the display's, else 30 or 60.
+    pub frame_rate: u32,
+    /// The user's own photos and videos (paths live here and nowhere else). Never sent to a page:
+    /// `skip_serializing` keeps the paths out of every page-facing copy, and the file is written
+    /// through [`FileForm`], which adds them back.
+    #[serde(skip_serializing)]
+    pub own: Vec<OwnEntry>,
 }
 
 impl Default for Settings {
@@ -90,8 +98,18 @@ impl Default for Settings {
             ask_on_close: true,
             close_action: CloseAction::Tray,
             first_run_done: false,
+            frame_rate: 60,
+            own: Vec::new(),
         }
     }
+}
+
+/// What is written to the settings file: everything a page may see, plus the own-theme entries.
+#[derive(Serialize)]
+struct FileForm<'a> {
+    #[serde(flatten)]
+    settings: &'a Settings,
+    own: &'a [OwnEntry],
 }
 
 /// The fields of [`Reactions`] a page wants to change.
@@ -121,6 +139,7 @@ pub struct SettingsPatch {
     pub ask_on_close: Option<bool>,
     pub close_action: Option<CloseAction>,
     pub first_run_done: Option<bool>,
+    pub frame_rate: Option<u32>,
 }
 
 impl Settings {
@@ -145,6 +164,7 @@ impl Settings {
         self.ask_on_close = p.ask_on_close.unwrap_or(self.ask_on_close);
         self.close_action = p.close_action.unwrap_or(self.close_action);
         self.first_run_done = p.first_run_done.unwrap_or(self.first_run_done);
+        self.frame_rate = p.frame_rate.unwrap_or(self.frame_rate);
     }
 
     /// Whether the pointer position may be read right now.
@@ -165,11 +185,15 @@ impl Settings {
         if self.reactions.audio_sensitivity > 100 {
             return Err("audioSensitivity must be 0..=100".into());
         }
+        if ![0, 30, 60].contains(&self.frame_rate) {
+            return Err("frameRate must be 0, 30 or 60".into());
+        }
         if let Some(id) = &self.last_theme {
             if !crate::cli::valid_theme_id(id) {
                 return Err("lastTheme is not a valid theme id".into());
             }
         }
+        crate::own::validate_all(&self.own)?;
         Ok(())
     }
 
@@ -193,7 +217,15 @@ impl Settings {
 /// the next save).
 fn parse(text: &str) -> Settings {
     match serde_json::from_str::<Settings>(text) {
-        Ok(s) if s.validate().is_ok() => s,
+        Ok(mut s) => {
+            // A damaged own entry is dropped; it must not cost the user the other settings.
+            crate::own::keep_valid(&mut s.own);
+            if s.validate().is_ok() {
+                s
+            } else {
+                Settings::default()
+            }
+        }
         _ => Settings::default(),
     }
 }
@@ -255,7 +287,12 @@ impl SettingsStore {
             return Ok(());
         };
         let _io = lock(&self.io);
-        let text = serde_json::to_string_pretty(&self.get()).map_err(|e| e.to_string())?;
+        let current = self.get();
+        let form = FileForm {
+            settings: &current,
+            own: &current.own,
+        };
+        let text = serde_json::to_string_pretty(&form).map_err(|e| e.to_string())?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("settings folder: {e}"))?;
         }
@@ -361,6 +398,39 @@ mod tests {
         s.close_action = CloseAction::Quit;
         assert!(store.set(s.clone()).is_ok());
         assert_eq!(SettingsStore::load(Some(path.clone())).get(), s);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn own_themes_persist_in_the_file_but_never_in_what_a_page_gets() {
+        let path = temp_file("own.json");
+        let _ = std::fs::remove_file(&path);
+        let store = SettingsStore::load(Some(path.clone()));
+        let file = if cfg!(windows) {
+            r"C:\media\clip.mp4"
+        } else {
+            "/media/clip.mp4"
+        };
+        let entry = OwnEntry {
+            id: "own-0123456789ab".into(),
+            name: "clip".into(),
+            path: file.into(),
+            style: crate::own::OwnStyle {
+                palette: "amber".into(),
+                cols: 200,
+                ..Default::default()
+            },
+        };
+        assert!(store.update(|s| s.own.push(entry.clone())).is_ok());
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(text.contains("clip.mp4") && text.contains("\"amber\""));
+        assert_eq!(SettingsStore::load(Some(path.clone())).get().own, [entry]);
+        let page = serde_json::to_string(&store.get()).unwrap_or_default();
+        assert!(!page.contains("clip.mp4") && !page.contains("own"));
+        // A damaged entry is dropped, the rest of the file survives.
+        let damaged = text.replace("own-0123456789ab", "OWN-1");
+        let kept = parse(&damaged);
+        assert!(kept.own.is_empty() && kept.first_run_done == store.get().first_run_done);
         let _ = std::fs::remove_file(&path);
     }
 

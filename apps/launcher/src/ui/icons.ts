@@ -34,6 +34,7 @@ const SPRITE: Readonly<Record<string, string>> = {
   refresh: '<path d="M20 11a8 8 0 1 0-2 6"/><path d="M20 4v7h-7"/>',
   folder: '<path d="M3 6h6l2 2h10v11H3z"/>',
   check: '<path d="M5 12l5 5 9-10"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
 };
 
 export type IconName = keyof typeof SPRITE;
