@@ -21,6 +21,7 @@ import {
 } from '../model/settings-model';
 import {
   drawerOpen,
+  effRuns,
   firstRunVisible,
   selectedItem,
   visibleItems,
@@ -28,6 +29,8 @@ import {
   type AppState,
 } from '../model/state';
 import { ThemeView } from '../theme-view';
+import type { ZonePreset } from '../model/zones';
+import { ZonesPanel } from './zones';
 import { append, clear, el, setAttr, setText } from './dom';
 import { icon, type IconName } from './icons';
 import { LinksEditor } from './links-editor';
@@ -41,6 +44,9 @@ export interface LibraryActions {
   runStop(): void;
   runWindow(): void;
   runWallpaper(): void;
+  zonePreset(preset: ZonePreset): void;
+  zoneMove(index: number, value: number): void;
+  zoneClear(zone: number): void;
   toggleReaction(row: ReactionRow): void;
   setSensitivity(value: number): void;
   setPause(on: boolean): void;
@@ -212,6 +218,7 @@ export class LibraryView {
   private readonly sensWrap = el('div', { class: 'collapse' });
   private readonly monSelect = el('select', { 'aria-label': t('run.monitor') });
   private readonly monLabel = el('label', { class: 'monsel' });
+  private zones!: ZonesPanel;
   private readonly runSr = el('span', { class: 'sr', 'aria-live': 'polite' });
   private readonly cleanChip = el('button', {
     type: 'button',
@@ -565,12 +572,32 @@ export class LibraryView {
       list[(at + (e.code === 'ArrowRight' ? 1 : list.length - 1)) % list.length]?.focus();
     });
     this.monLabel.append(icon('monitor'), this.monSelect);
+    this.zones = new ZonesPanel(
+      {
+        open: (open) => this.actions.dispatch({ type: 'zones-open', open }),
+        selectZone: (zone) => this.actions.dispatch({ type: 'zone-select', zone }),
+        setPreset: (p) => this.actions.zonePreset(p),
+        moveDivider: (i, v) => this.actions.zoneMove(i, v),
+        clearZone: (z) => this.actions.zoneClear(z),
+      },
+      (id) => {
+        const item = this.state?.themes.find((i) => i.id === id);
+        return item ? this.names(item) : id;
+      },
+    );
     this.monSelect.addEventListener('change', () => {
       const v = this.monSelect.value;
       this.actions.dispatch({ type: 'monitor-choice', value: v === 'all' ? 'all' : Number(v) });
     });
     this.seg.prepend(this.segInd);
-    const runctl = el('div', { class: 'runctl' }, this.seg, this.monLabel, this.runSr);
+    const runctl = el(
+      'div',
+      { class: 'runctl' },
+      this.seg,
+      this.monLabel,
+      this.zones.toggle,
+      this.runSr,
+    );
     this.mainOffLink.addEventListener('click', () => {
       if (this.mainOffRow) this.actions.toggleReaction(this.mainOffRow);
     });
@@ -578,7 +605,7 @@ export class LibraryView {
       el('div', { class: 'collapse-in note-line' }, this.mainOffText, ' ', this.mainOffLink),
     );
     this.desc.className = 'desc';
-    this.info.append(top, this.desc, this.mainOff, runctl);
+    this.info.append(top, this.desc, this.mainOff, runctl, this.zones.root);
     this.cleanChip.append(icon('close'), t('preview.cleanExit'));
     this.cleanChip.addEventListener('click', () =>
       this.actions.dispatch({ type: 'clean', on: false }),
@@ -864,7 +891,7 @@ export class LibraryView {
   private currentSegKey(s: AppState): RunKey {
     const item = selectedItem(s);
     if (!item) return 'idle';
-    const run = themeRunState(s.runs, item.id);
+    const run = themeRunState(effRuns(s), item.id);
     const attaching = s.attaching?.themeId === item.id;
     const failed = s.failures[item.id] === true;
     if (attaching) return 'wallpaper';
@@ -1185,7 +1212,7 @@ export class LibraryView {
       if (refs.names.scrollWidth > refs.names.clientWidth + 1 || onNames.length === 0) {
         refs.names.classList.add('nofit'); // never truncated: it is dropped when it does not fit
       }
-      const run = themeRunState(s.runs, id);
+      const run = themeRunState(effRuns(s), id);
       refs.tag.hidden = run.kind === 'stopped';
       if (run.kind !== 'stopped') {
         const text =
@@ -1319,7 +1346,7 @@ export class LibraryView {
       this.mainOffRow = rowFor;
       setText(this.mainOffText, t(mainRow === 'audio' ? 'main.off.audio' : 'main.off.typing'));
     }
-    const run = themeRunState(s.runs, item.id);
+    const run = themeRunState(effRuns(s), item.id);
     const attaching = s.attaching?.themeId === item.id;
     const failed = s.failures[item.id] === true;
     const current: RunKey = run.kind === 'stopped' ? 'idle' : run.kind;
@@ -1344,6 +1371,7 @@ export class LibraryView {
     );
     setText(this.winLabel, run.kind === 'window' ? t('run.window') : t('run.toWindow'));
     this.fillMonitors(s);
+    this.zones.render(s);
     let sr: string;
     if (attaching) sr = t('run.attaching');
     else if (failed) sr = t('fail.title');
@@ -1468,7 +1496,7 @@ export class LibraryView {
   private applyFps(s: AppState): void {
     const item = selectedItem(s);
     const base = saverFps(s.settings.frameRate || undefined, s.power);
-    const elsewhere = item !== null && themeRunState(s.runs, item.id).kind !== 'stopped';
+    const elsewhere = item !== null && themeRunState(effRuns(s), item.id).kind !== 'stopped';
     this.preview?.setMaxFps(previewFps(base, this.focused && !elsewhere));
   }
 }

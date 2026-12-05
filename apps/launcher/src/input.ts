@@ -464,6 +464,7 @@ export class PointerInput {
     nowMs: number = performance.now(),
     ticket: number = this.epoch,
     origin: CanvasOrigin | null = null,
+    anyClick = false,
   ): void {
     if (ticket !== this.epoch) return;
     const gate = this.gate;
@@ -475,7 +476,11 @@ export class PointerInput {
     // Followers always see the sample (their smoothing stays continuous); the gate decides what
     // reaches the theme. `primary` follows the user's "swap mouse buttons" setting.
     // In the launcher the picture is a part of the window: only a press on it counts.
-    const clicks = this.counter.update(sample.primary, !origin || pointerInside(sample, origin));
+    // A zone of a wallpaper counts every press, as a whole wallpaper does (`anyClick`).
+    const clicks = this.counter.update(
+      sample.primary,
+      anyClick || !origin || pointerInside(sample, origin),
+    );
     this.input.clicks = gate.clicks ? clicks : 0;
     this.input.pointerDown = gate.clicks && this.counter.down;
     const level = this.audio.update(sample.audioPeak, nowMs);

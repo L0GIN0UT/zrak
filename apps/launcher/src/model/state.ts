@@ -19,6 +19,7 @@ import {
 } from './run-state';
 import { withOwn, type OwnView } from './own';
 import { DEFAULT_SETTINGS } from './settings-model';
+import { effectiveRuns } from './zones';
 
 export type Tab = 'library' | 'converter' | 'settings';
 
@@ -53,6 +54,9 @@ export interface AppState {
   peekId: string | null;
   dialog: DialogState;
   maximized: boolean;
+  /** The zone selected in the zones panel (0-based), and whether the panel is open. */
+  zoneSelected: number;
+  zonesOpen: boolean;
   /** A monitor that went away while a wallpaper ran on it. */
   lostMonitor: number | null;
   notice: string | null;
@@ -78,6 +82,8 @@ export const initialState: AppState = {
   peekId: null,
   dialog: null,
   maximized: false,
+  zoneSelected: 0,
+  zonesOpen: false,
   lostMonitor: null,
   notice: null,
   power: NO_SAVER,
@@ -119,7 +125,9 @@ export type Action =
   | { type: 'maximized'; value: boolean }
   | { type: 'narrow'; value: boolean }
   | { type: 'notice'; text: string | null }
-  | { type: 'power'; saver: PowerSaver };
+  | { type: 'power'; saver: PowerSaver }
+  | { type: 'zone-select'; zone: number }
+  | { type: 'zones-open'; open: boolean };
 
 // --- selectors ---------------------------------------------------------------------------------
 
@@ -133,6 +141,9 @@ export const drawerOpen = (s: AppState): boolean => s.drawerUser ?? !s.narrow;
 /** The first-run card shows until it is dismissed (and there is something to run). */
 export const firstRunVisible = (s: AppState): boolean =>
   !s.settings.firstRunDone && s.themes.length > 0;
+
+/** What runs where, with zones counted: a theme is on a wallpaper when any zone of it runs it. */
+export const effRuns = (s: AppState): RunView[] => effectiveRuns(s.runs, s.settings.zones);
 
 export const hasWallpaper = (s: AppState): boolean => wallpaperRuns(s.runs).length > 0;
 
@@ -155,7 +166,7 @@ export function statusOf(s: AppState): Status {
   if (s.attaching) return { kind: 'attaching' };
   if (s.selectedId !== null && s.failures[s.selectedId]) return { kind: 'failed' };
   if (s.lostMonitor !== null) return { kind: 'lost', monitor: s.lostMonitor };
-  const walls = wallpaperRuns(s.runs);
+  const walls = wallpaperRuns(effRuns(s));
   if (walls.length > 0) {
     const themeIds = [...new Set(walls.map((r) => r.themeId))];
     const only = walls.length === 1 && s.monitors.length >= 2 ? (walls[0]?.monitor ?? null) : null;
@@ -214,7 +225,14 @@ export function reduce(s: AppState, a: Action): AppState {
         monitors: a.monitors,
         runs: a.runs,
         maximized: a.maximized,
-        monitorChoice: choiceFor(a.runs, selectedId, a.monitors, s.monitorChoice),
+        // A stored split layout opens its panel: what runs where is the point of the screen.
+        zonesOpen: Object.values(a.settings.zones ?? {}).some((c) => c.preset !== 'one'),
+        monitorChoice: choiceFor(
+          effectiveRuns(a.runs, a.settings.zones),
+          selectedId,
+          a.monitors,
+          s.monitorChoice,
+        ),
       };
     }
     case 'own': {
@@ -230,7 +248,7 @@ export function reduce(s: AppState, a: Action): AppState {
         selectedId: a.id,
         failures: {},
         peekId: null,
-        monitorChoice: choiceFor(s.runs, a.id, s.monitors, s.monitorChoice),
+        monitorChoice: choiceFor(effRuns(s), a.id, s.monitors, s.monitorChoice),
       };
     }
     case 'move': {
@@ -256,7 +274,12 @@ export function reduce(s: AppState, a: Action): AppState {
       return {
         ...s,
         runs: a.runs,
-        monitorChoice: choiceFor(a.runs, s.selectedId, s.monitors, s.monitorChoice),
+        monitorChoice: choiceFor(
+          effectiveRuns(a.runs, s.settings.zones),
+          s.selectedId,
+          s.monitors,
+          s.monitorChoice,
+        ),
       };
     case 'start-window':
       return {
@@ -289,14 +312,18 @@ export function reduce(s: AppState, a: Action): AppState {
     case 'stop-wallpapers':
       return { ...s, runs: applyStopWallpapers(s.runs) };
     case 'monitor-choice':
-      return s.monitorChoice === a.value ? s : { ...s, monitorChoice: a.value };
+      return s.monitorChoice === a.value ? s : { ...s, monitorChoice: a.value, zoneSelected: 0 };
+    case 'zone-select':
+      return s.zoneSelected === a.zone ? s : { ...s, zoneSelected: a.zone };
+    case 'zones-open':
+      return s.zonesOpen === a.open ? s : { ...s, zonesOpen: a.open };
     case 'monitor-lost':
       return { ...s, runs: applyMonitorLost(s.runs, a.monitor), lostMonitor: a.monitor };
     case 'monitors':
       return {
         ...s,
         monitors: a.monitors,
-        monitorChoice: choiceFor(s.runs, s.selectedId, a.monitors, s.monitorChoice),
+        monitorChoice: choiceFor(effRuns(s), s.selectedId, a.monitors, s.monitorChoice),
       };
     case 'dismiss-failure':
       return { ...s, failures: withoutFailure(s.failures, a.themeId) };

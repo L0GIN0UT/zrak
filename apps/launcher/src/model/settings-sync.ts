@@ -1,4 +1,5 @@
 import type { Settings, SettingsPatch } from '../ipc';
+import type { ZoneConfig } from './zones';
 
 type Reactions = Settings['reactions'];
 const REACTION_KEYS = [
@@ -37,7 +38,38 @@ export function diffSettings(base: Settings, next: Settings): SettingsPatch | nu
   }
   if (next.lastTheme !== null && base.lastTheme !== next.lastTheme)
     patch['lastTheme'] = next.lastTheme;
+  const zones = diffZones(base.zones, next.zones);
+  if (zones) patch['zones'] = zones;
   return Object.keys(patch).length === 0 ? null : patch;
+}
+
+/** The monitors whose layout differs (null = removed); null when none does. */
+function diffZones(
+  base: Settings['zones'] | undefined,
+  next: Settings['zones'] | undefined,
+): Record<string, ZoneConfig | null> | null {
+  const a = base ?? {};
+  const b = next ?? {};
+  const out: Record<string, ZoneConfig | null> = {};
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const was = a[key];
+    const now = b[key];
+    if (JSON.stringify(was) === JSON.stringify(now)) continue;
+    out[key] = now ?? null;
+  }
+  return Object.keys(out).length === 0 ? null : out;
+}
+
+function mergeZones(
+  zones: Settings['zones'] | undefined,
+  patch: Record<string, ZoneConfig | null>,
+): Settings['zones'] {
+  const out: Record<string, ZoneConfig> = { ...zones };
+  for (const [key, cfg] of Object.entries(patch)) {
+    if (cfg === null) delete out[key];
+    else out[key] = cfg;
+  }
+  return out;
 }
 
 /** `s` with the fields of `patch` replaced. Pure. */
@@ -57,6 +89,7 @@ export function applyPatch(s: Settings, patch: SettingsPatch | null): Settings {
     frameRate: patch.frameRate ?? s.frameRate,
     batteryFps30: patch.batteryFps30 ?? s.batteryFps30,
     batteryStopBelow: patch.batteryStopBelow ?? s.batteryStopBelow,
+    zones: patch.zones ? mergeZones(s.zones, patch.zones) : (s.zones ?? {}),
   };
 }
 

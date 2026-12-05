@@ -24,6 +24,7 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   frameRate: 60,
   batteryFps30: true,
   batteryStopBelow: 20,
+  zones: Object.freeze({}),
 });
 
 /**
@@ -139,6 +140,7 @@ export function normalizeSettings(raw: Settings): Settings {
   return {
     ...DEFAULT_SETTINGS,
     ...raw,
+    zones: raw.zones ?? {},
     reactions: {
       cursor: r.cursor ?? d.cursor,
       clicks: r.clicks ?? d.clicks,

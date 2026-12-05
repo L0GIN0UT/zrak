@@ -10,6 +10,7 @@ import './styles/tokens.css';
 import './styles/app.css';
 import './styles/motion.css';
 import './styles/converter.css';
+import './styles/zones.css';
 import { startLauncher } from './app';
 import { launchInfo, reportProbe } from './ipc';
 import { startThemeWindow } from './theme-window';

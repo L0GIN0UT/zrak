@@ -14,6 +14,8 @@ import { gpuName, ThemeView } from './theme-view';
 import { resolveThemeId } from './theme-select';
 import { t } from './copy';
 import { isOwnId } from './model/own';
+import { monitorKey, type ZoneConfig } from './model/zones';
+import { ZoneWall } from './zone-wall';
 
 const REPORT_EVERY_MS = 250;
 
@@ -34,47 +36,78 @@ export async function startThemeWindow(info: LaunchInfo): Promise<void> {
   const notices = [choice.notice, info.notice].filter((n): n is string => !!n);
   if (notices.length > 0) showNotice(notices.join(' · '));
 
-  const view = new ThemeView({
-    host,
-    live: true,
-    fullWindow: true,
-    debugMarker: info.debugMarker,
-    onError: (err) => {
-      console.error(err);
-      showNotice(`Theme problem: ${err instanceof Error ? err.message : String(err)}`);
-    },
-  });
+  const onError = (err: unknown): void => {
+    console.error(err);
+    showNotice(`Theme problem: ${err instanceof Error ? err.message : String(err)}`);
+  };
+  // A wallpaper is a set of zones (one zone = the whole picture); a theme window is one view.
+  const wall = info.wallpaper
+    ? new ZoneWall({
+        host,
+        launchTheme: choice.id,
+        onError: (err) => onError(err),
+        onLoadFailed: (id, err) => {
+          console.error(err);
+          if (isOwnId(id))
+            showNotice(t('own.loadFailed')); // the file is gone or unreadable
+          else onError(err);
+        },
+      })
+    : null;
+  const single = wall
+    ? null
+    : new ThemeView({
+        host,
+        live: true,
+        fullWindow: true,
+        debugMarker: info.debugMarker,
+        onError,
+      });
+  const target = wall ?? (single as ThemeView);
+  /** The view whose numbers are reported (the wallpaper's first running zone). */
+  const reported = (): ThemeView | null => (wall ? wall.primary : single);
   let current = normalizeSettings(await settingsGet());
   let saver: PowerSaver = NO_SAVER;
+  const zonesOf = (): ZoneConfig | undefined =>
+    info.monitor ? current.zones[monitorKey(info.monitor)] : undefined;
+  let zonesKey = JSON.stringify(zonesOf() ?? null);
   const apply = (): void => {
-    view.setGate(gateFromSettings(current));
-    view.setMaxFps(saverFps(current.frameRate || undefined, saver));
+    target.setGate(gateFromSettings(current));
+    target.setMaxFps(saverFps(current.frameRate || undefined, saver));
   };
   apply();
   onShellEvent((e) => {
     if (e.type !== 'settings') return;
     current = normalizeSettings(e.settings);
     apply();
+    const key = JSON.stringify(zonesOf() ?? null);
+    if (wall && key !== zonesKey) {
+      zonesKey = key;
+      wall.setConfig(zonesOf()).catch(onError);
+    }
   });
   installPower((next) => {
     saver = next;
     apply();
   });
   try {
-    await view.setTheme(choice.id);
+    if (wall) await wall.setConfig(zonesOf());
+    else await (single as ThemeView).setTheme(choice.id);
   } catch (err) {
     if (!isOwnId(choice.id)) throw err;
     console.error(err);
     showNotice(t('own.loadFailed')); // the file is gone or unreadable: say so, keep the window
   }
   const def = THEMES[choice.id]?.theme;
-  if (def?.background) document.body.style.background = `rgb(${def.background.join(' ')})`;
+  if (!wall && def?.background) document.body.style.background = `rgb(${def.background.join(' ')})`;
 
-  installPause((paused) => view.setPaused(paused));
-  view.setActive(true);
+  installPause((paused) => target.setPaused(paused));
+  target.setActive(true);
 
   const gpu = gpuName();
   setInterval(() => {
+    const view = reported();
+    if (!view) return; // every zone is empty: nothing renders, nothing to report
     view.window.prune(performance.now());
     const s = view.window.summary();
     const grid = view.grid;

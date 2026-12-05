@@ -3,6 +3,7 @@ import { AUDIO_BANDS } from '@asci/themes';
 import type { SourceInfo } from './convert/backend';
 import { normalizeOwnStyle, parseOwnList, type OwnStyle, type OwnView } from './model/own';
 import { defaultLinks, normalizeLinks, type ReactionLink } from './model/reactions';
+import type { ZoneConfig } from './model/zones';
 
 type Invoker = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 let override: Invoker | null = null;
@@ -27,6 +28,8 @@ export interface LaunchInfo {
   themeId: string | null;
   /** This theme window is a wallpaper. */
   wallpaper: boolean;
+  /** 1-based monitor of a wallpaper (it keys the zones); null for other windows. */
+  monitor?: number | null;
   selftest: boolean;
   /** Draw a solid marker instead of the test scene (placement checks by eye). */
   debugMarker: boolean;
@@ -233,6 +236,8 @@ export interface Settings {
   batteryFps30: boolean;
   /** On battery below this charge (percent) wallpapers pause; 0 = never. */
   batteryStopBelow: number;
+  /** Wallpaper zones per monitor (key = 1-based monitor number); a monitor without one has none. */
+  zones: Readonly<Record<string, ZoneConfig>>;
 }
 
 /** The fields of `Settings` that changed (what `settings_save` takes; see `SettingsPatch` in Rust). */
@@ -248,6 +253,8 @@ export interface SettingsPatch {
   frameRate?: 0 | 30 | 60;
   batteryFps30?: boolean;
   batteryStopBelow?: number;
+  /** Changed monitors only; null removes a monitor's layout. */
+  zones?: Record<string, ZoneConfig | null>;
 }
 
 export interface MonitorInfo {

@@ -16,6 +16,7 @@ import {
 } from './ipc';
 import { overrideDayPhase } from './input';
 import { applyPatch } from './model/settings-sync';
+import { emptyConfig, isPreset, zoneCount } from './model/zones';
 
 export const MOCK_MARKER = 'ASCI_DEV_IPC_MOCK';
 
@@ -53,6 +54,8 @@ export function installMock(): void {
     frameRate: 60,
     batteryFps30: true,
     batteryStopBelow: 20,
+    // `?zones=cols|rows|main-side|grid` starts with a stored layout on monitor 1.
+    zones: mockZones(q.get('zones')),
   };
   // Own photos and videos (development only): a generated picture stands in for the file.
   const ownStyle = { palette: 'crimson', cols: 168, charset: 'symbols', weight: 500, fit: 'cover' };
@@ -255,4 +258,10 @@ export function installMock(): void {
       window.__asciEmit?.({ type: 'close-requested', themes: ['Глаз — фото'], id: 1 });
     }, 800);
   }
+}
+
+function mockZones(preset: string | null): Settings['zones'] {
+  if (!preset || !isPreset(preset) || preset === 'one') return {};
+  const themes = ['eye-photo', 'signal', null, 'rain'].slice(0, zoneCount(preset));
+  return { '1': { preset, splits: emptyConfig(preset).splits, themes } };
 }

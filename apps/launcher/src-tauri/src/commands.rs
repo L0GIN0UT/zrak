@@ -45,6 +45,8 @@ pub struct LaunchInfo {
     /// Theme windows: the theme to run and whether the window is a wallpaper.
     theme_id: Option<String>,
     wallpaper: bool,
+    /// 1-based monitor of a wallpaper (the key of its zones).
+    monitor: Option<u32>,
     selftest: bool,
     debug_marker: bool,
     /// Requested theme id (`--theme`), shape-checked; the page resolves it.
@@ -69,6 +71,7 @@ pub fn launch_info(
         },
         theme_id: run.as_ref().map(|r| r.theme_id.clone()),
         wallpaper: run.as_ref().is_some_and(|r| r.kind == RunKind::Wallpaper),
+        monitor: run.as_ref().and_then(|r| r.monitor()),
         selftest: flags.selftest,
         debug_marker: flags.debug_marker,
         theme: flags.theme.clone(),

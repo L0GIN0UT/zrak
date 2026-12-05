@@ -35,7 +35,20 @@ import {
   type Snapshot,
 } from './ipc';
 import { escTarget } from './model/esc';
-import { themeRunState } from './model/run-state';
+import { themeOnMonitor, themeRunState } from './model/run-state';
+import {
+  assignZone,
+  changePreset,
+  emptyConfig,
+  monitorKey,
+  moveDivider,
+  placeTheme,
+  removeTheme,
+  zoneCount,
+  zoneThemes,
+  type ZonePreset,
+  type ZoneConfig,
+} from './model/zones';
 import { SettingsSync } from './model/settings-sync';
 import type { ThemeItem } from './model/library';
 import { withOwn, type OwnStyle, type OwnView } from './model/own';
@@ -50,6 +63,7 @@ import {
 } from './model/settings-model';
 import {
   drawerOpen,
+  effRuns,
   hasWallpaper,
   initialState,
   reduce,
@@ -143,6 +157,80 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     dispatch({ type: 'settings', settings: next });
     persist();
   };
+  /** Writes what is pending now and resolves when the shell has it (a stop must see it). */
+  const saveNow = (): Promise<void> => {
+    window.clearTimeout(saveTimer);
+    saveTimer = 0;
+    const patch = sync.pending(store.state.settings);
+    return patch ? settingsSave(patch) : Promise.resolve();
+  };
+
+  // ---- zones -----------------------------------------------------------------------------------
+
+  /** A divider drag is sent at most this often, so the wallpaper follows it while it moves. */
+  const ZONE_SAVE_MS = 120;
+  const zoneMonitor = (s: AppState): number | null =>
+    s.monitorChoice === 'all' ? null : s.monitorChoice;
+  const zonesOf = (monitor: number): ZoneConfig | undefined =>
+    store.state.settings.zones[monitorKey(monitor)];
+  /** Stores a monitor's layout (null removes it); the wallpaper page follows through the shell. */
+  const setZones = (monitor: number, cfg: ZoneConfig | null, soon = false): void => {
+    const key = monitorKey(monitor);
+    changeSettings((s) => {
+      if (JSON.stringify(s.zones[key] ?? null) === JSON.stringify(cfg)) return s;
+      const zones = { ...s.zones };
+      if (cfg) zones[key] = cfg;
+      else delete zones[key];
+      return { ...s, zones };
+    });
+    if (soon) {
+      window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(flushSave, ZONE_SAVE_MS);
+    }
+  };
+  const wallOn = (monitor: number): boolean => themeOnMonitor(store.state.runs, monitor) !== null;
+  /** Stops the wallpaper window of a monitor (its zones hold nothing any more). */
+  const stopMonitor = (monitor: number): Promise<void> => {
+    const label = themeOnMonitor(store.state.runs, monitor);
+    if (label === null) return Promise.resolve();
+    return saveNow()
+      .then(() => themeStop(label))
+      .then(applySnapshot)
+      .catch(fail);
+  };
+  const zonePreset = (preset: ZonePreset): void => {
+    const s = store.state;
+    const monitor = zoneMonitor(s);
+    if (monitor === null) return;
+    const cfg = zonesOf(monitor);
+    if (preset === 'one' && !wallOn(monitor)) {
+      setZones(monitor, null); // nothing runs: back to the plain wallpaper, nothing stored
+    } else {
+      const running = themeOnMonitor(s.runs, monitor);
+      const seed = cfg ?? { ...emptyConfig('one'), themes: [running] };
+      let next = changePreset(seed, preset);
+      if (preset === 'one') {
+        // One zone keeps one theme: the first one that was running.
+        next = { ...next, themes: [zoneThemes(seed)[0] ?? null] };
+      }
+      setZones(monitor, next);
+    }
+    dispatch({ type: 'zone-select', zone: Math.min(s.zoneSelected, zoneCount(preset) - 1) });
+  };
+  const zoneMove = (index: number, value: number): void => {
+    const monitor = zoneMonitor(store.state);
+    const cfg = monitor === null ? undefined : zonesOf(monitor);
+    if (monitor === null || !cfg) return;
+    setZones(monitor, moveDivider(cfg, index, value), true);
+  };
+  const zoneClear = (zone: number): void => {
+    const monitor = zoneMonitor(store.state);
+    const cfg = monitor === null ? undefined : zonesOf(monitor);
+    if (monitor === null || !cfg) return;
+    const next = assignZone(cfg, zone, null);
+    setZones(monitor, next);
+    if (zoneThemes(next).length === 0) void stopMonitor(monitor);
+  };
 
   const runWindow = (): void => {
     const s = store.state;
@@ -164,23 +252,61 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     const id = s.selectedId;
     if (!id || s.attaching) return;
     const monitors = targetMonitors(s);
-    dispatch({ type: 'attach-begin', themeId: id, monitors });
+    // A monitor with a stored layout takes the theme into a zone (the selected one on a single
+    // monitor) and, when its wallpaper already runs, follows live without a new window.
+    let launchId = id;
+    const live: number[] = [];
+    for (const m of monitors) {
+      const cfg = zonesOf(m);
+      if (!cfg) continue;
+      const placed = placeTheme(cfg, id, monitors.length === 1 ? s.zoneSelected : null);
+      setZones(m, placed);
+      if (monitors.length === 1) launchId = zoneThemes(placed)[0] ?? id;
+      if (wallOn(m)) live.push(m);
+    }
+    if (live.length === monitors.length) return; // nothing to attach: the zones changed live
+    dispatch({ type: 'attach-begin', themeId: launchId, monitors });
     const monitor = s.monitorChoice === 'all' ? null : s.monitorChoice;
-    themeStartWallpaper(id, monitor, nameOf(id))
+    void saveNow()
+      .then(() => themeStartWallpaper(launchId, monitor, nameOf(launchId)))
       .then((snap) => {
-        dispatch({ type: 'attach-done', themeId: id, monitors, runs: snap.runs });
+        dispatch({ type: 'attach-done', themeId: launchId, monitors, runs: snap.runs });
       })
       .catch((err: unknown) => {
         console.error(err);
-        dispatch({ type: 'attach-failed', themeId: id });
+        dispatch({ type: 'attach-failed', themeId: launchId });
       });
   };
 
+  /**
+   * Stops a theme everywhere: its window, and every zone that runs it. A monitor whose zones end
+   * up empty loses its wallpaper; the others keep running (the shell keeps a wallpaper whose zones
+   * still hold a theme, which is why the settings are written first).
+   */
+  const stopTheme = (id: string): void => {
+    const touched = Object.entries(store.state.settings.zones).filter(([, c]) =>
+      c.themes.includes(id),
+    );
+    const labels: string[] = [];
+    for (const [key, cfg] of touched) {
+      const monitor = Number(key);
+      const next = removeTheme(cfg, id);
+      setZones(monitor, next);
+      const label = themeOnMonitor(store.state.runs, monitor);
+      if (zoneThemes(next).length === 0 && label !== null) labels.push(label);
+    }
+    if (touched.length === 0) dispatch({ type: 'stop', themeId: id });
+    void saveNow()
+      .then(() => Promise.all([id, ...labels].map((x) => themeStop(x))))
+      .then((snaps) => {
+        const last = snaps[snaps.length - 1];
+        if (last) applySnapshot(last);
+      })
+      .catch(fail);
+  };
   const runStop = (): void => {
     const id = store.state.selectedId;
-    if (!id) return;
-    dispatch({ type: 'stop', themeId: id });
-    themeStop(id).then(applySnapshot).catch(fail);
+    if (id) stopTheme(id);
   };
 
   const stopWallpapers = (): void => {
@@ -234,10 +360,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   const removeOwn = (id: string): void => {
     const item = store.state.themes.find((i) => i.id === id);
     if (!item?.own) return;
-    if (themeRunState(store.state.runs, id).kind !== 'stopped') {
-      dispatch({ type: 'stop', themeId: id });
-      themeStop(id).then(applySnapshot).catch(fail);
-    }
+    if (themeRunState(effRuns(store.state), id).kind !== 'stopped') stopTheme(id);
     ownRemove(id)
       .then((list) => {
         applyOwn(list);
@@ -329,6 +452,9 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       runStop,
       runWindow,
       runWallpaper,
+      zonePreset,
+      zoneMove,
+      zoneClear,
       toggleReaction: (row: ReactionRow) => changeSettings((s) => toggleReaction(s, row)),
       setSensitivity: (v) => changeSettings((s) => withSensitivity(s, v)),
       setPause: (on) => changeSettings((s) => ({ ...s, pauseFullscreen: on })),

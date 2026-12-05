@@ -5,6 +5,7 @@
 //! The page may ask for the file's content and replace it; every value is validated here.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -65,7 +66,7 @@ impl Default for Reactions {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct Settings {
     pub version: u32,
@@ -94,6 +95,9 @@ pub struct Settings {
     /// else): `--autostart` brings them back. Not sent to a page.
     #[serde(skip_serializing)]
     pub last_wallpapers: Vec<LastWallpaper>,
+    /// Wallpaper zones per monitor (key = 1-based monitor number as text): the layout and a theme
+    /// id per zone. Preferences only; every wallpaper page reads its own monitor's entry.
+    pub zones: BTreeMap<String, ZoneConfig>,
     /// The user's own photos and videos (paths live here and nowhere else). Never sent to a page:
     /// `skip_serializing` keeps the paths out of every page-facing copy, and the file is written
     /// through [`FileForm`], which adds them back.
@@ -117,8 +121,48 @@ impl Default for Settings {
             battery_fps30: true,
             battery_stop_below: 20,
             last_wallpapers: Vec::new(),
+            zones: BTreeMap::new(),
             own: Vec::new(),
         }
+    }
+}
+
+/// The layouts a monitor's wallpaper can be split into, as the page names them.
+const ZONE_PRESETS: [(&str, usize, usize); 5] = [
+    // (preset, zones, splits)
+    ("one", 1, 0),
+    ("cols", 2, 1),
+    ("rows", 2, 1),
+    ("main-side", 3, 2),
+    ("grid", 4, 2),
+];
+/// Divider ratios stay inside this range (a tolerance for float round trips).
+const SPLIT_RANGE: std::ops::RangeInclusive<f64> = 0.199_999..=0.800_001;
+const MAX_ZONE_MONITORS: usize = 16;
+
+/// The layout of one monitor's wallpaper and what runs in each zone (`None` = black).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ZoneConfig {
+    pub preset: String,
+    pub splits: Vec<f64>,
+    pub themes: Vec<Option<String>>,
+}
+
+impl ZoneConfig {
+    fn validate(&self) -> bool {
+        let Some(&(_, zones, splits)) = ZONE_PRESETS.iter().find(|(p, _, _)| *p == self.preset)
+        else {
+            return false;
+        };
+        self.splits.len() == splits
+            && self.themes.len() == zones
+            && self.splits.iter().all(|v| SPLIT_RANGE.contains(v))
+            && self
+                .themes
+                .iter()
+                .flatten()
+                .all(|id| crate::cli::valid_theme_id(id))
     }
 }
 
@@ -163,7 +207,7 @@ pub struct ReactionsPatch {
 /// The fields a page wants to change. The page sends only what the user changed, so a value set
 /// elsewhere in the meantime (the close dialog's "do not ask again") is never overwritten by a
 /// stale copy of the whole file.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsPatch {
     pub last_theme: Option<String>,
@@ -177,6 +221,8 @@ pub struct SettingsPatch {
     pub frame_rate: Option<u32>,
     pub battery_fps30: Option<bool>,
     pub battery_stop_below: Option<u32>,
+    /// Monitors whose layout changed; `null` removes a monitor's layout.
+    pub zones: Option<BTreeMap<String, Option<ZoneConfig>>>,
 }
 
 impl Settings {
@@ -206,6 +252,18 @@ impl Settings {
         self.frame_rate = p.frame_rate.unwrap_or(self.frame_rate);
         self.battery_fps30 = p.battery_fps30.unwrap_or(self.battery_fps30);
         self.battery_stop_below = p.battery_stop_below.unwrap_or(self.battery_stop_below);
+        if let Some(zones) = &p.zones {
+            for (key, cfg) in zones {
+                match cfg {
+                    Some(c) => {
+                        self.zones.insert(key.clone(), c.clone());
+                    }
+                    None => {
+                        self.zones.remove(key);
+                    }
+                }
+            }
+        }
     }
 
     /// Whether the pointer position may be read right now.
@@ -239,6 +297,13 @@ impl Settings {
                 .any(|w| !crate::cli::valid_theme_id(&w.theme_id) || !(1..=32).contains(&w.monitor))
         {
             return Err("lastWallpapers is not valid".into());
+        }
+        if self.zones.len() > MAX_ZONE_MONITORS
+            || self.zones.iter().any(|(key, cfg)| {
+                !key.parse::<u32>().is_ok_and(|m| (1..=32).contains(&m)) || !cfg.validate()
+            })
+        {
+            return Err("zones is not valid".into());
         }
         if let Some(id) = &self.last_theme {
             if !crate::cli::valid_theme_id(id) {
@@ -773,5 +838,99 @@ mod tests {
         }
         let s = store.get();
         assert!(!s.ask_on_close && !s.pause_fullscreen);
+    }
+
+    fn zone(preset: &str, splits: &[f64], themes: &[Option<&str>]) -> ZoneConfig {
+        ZoneConfig {
+            preset: preset.into(),
+            splits: splits.to_vec(),
+            themes: themes.iter().map(|t| t.map(str::to_owned)).collect(),
+        }
+    }
+
+    #[test]
+    fn zones_round_trip_through_the_file_and_reach_the_page() {
+        let path = temp_file("zones.json");
+        let _ = std::fs::remove_file(&path);
+        let store = SettingsStore::load(Some(path.clone()));
+        let cfg = zone(
+            "main-side",
+            &[0.5, 0.3333],
+            &[Some("eye-photo"), None, Some("signal")],
+        );
+        assert!(store
+            .update(|s| {
+                s.zones.insert("2".into(), cfg.clone());
+            })
+            .is_ok());
+        let again = SettingsStore::load(Some(path.clone())).get();
+        assert_eq!(again.zones.get("2"), Some(&cfg));
+        let page = serde_json::to_string(&again).unwrap_or_default();
+        assert!(
+            page.contains("\"zones\"") && page.contains("main-side"),
+            "{page}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_zones_patch_sets_and_removes_one_monitor_and_leaves_the_rest() {
+        let store = SettingsStore::load(None);
+        let two = zone("cols", &[0.5], &[Some("signal"), None]);
+        let patch = |key: &str, cfg: Option<ZoneConfig>| SettingsPatch {
+            zones: Some(BTreeMap::from([(key.to_owned(), cfg)])),
+            ..SettingsPatch::default()
+        };
+        assert!(store
+            .update(|s| s.apply(&patch("1", Some(two.clone()))))
+            .is_ok());
+        assert!(store
+            .update(|s| s.apply(&patch("2", Some(two.clone()))))
+            .is_ok());
+        assert!(store.update(|s| s.apply(&patch("1", None))).is_ok());
+        let now = store.get();
+        assert!(!now.zones.contains_key("1") && now.zones.get("2") == Some(&two));
+        let json = r#"{"zones":{"1":{"preset":"cols","splits":[0.5],"themes":["a",null]}}}"#;
+        assert!(serde_json::from_str::<SettingsPatch>(json).is_ok());
+    }
+
+    #[test]
+    fn broken_zone_layouts_are_refused_and_a_damaged_file_falls_back() {
+        let ok = zone("grid", &[0.5, 0.5], &[Some("a"), Some("b"), None, None]);
+        let bad = [
+            zone("diagonal", &[0.5], &[None, None]),
+            zone("cols", &[], &[None, None]),
+            zone("cols", &[0.1], &[None, None]),
+            zone("cols", &[0.9], &[None, None]),
+            zone("cols", &[f64::NAN], &[None, None]),
+            zone("cols", &[0.5], &[None]),
+            zone("grid", &[0.5, 0.5], &[None; 5]),
+            zone("cols", &[0.5], &[Some("Bad Id!"), None]),
+        ];
+        let store = SettingsStore::load(None);
+        assert!(store
+            .update(|s| {
+                s.zones.insert("1".into(), ok.clone());
+            })
+            .is_ok());
+        for cfg in bad {
+            let r = store.update(|s| {
+                s.zones.insert("1".into(), cfg.clone());
+            });
+            assert!(r.is_err(), "{cfg:?}");
+        }
+        assert_eq!(
+            store.get().zones.get("1"),
+            Some(&ok),
+            "a refused change keeps the old layout"
+        );
+        assert!(store
+            .update(|s| {
+                s.zones.insert("0".into(), ok.clone());
+            })
+            .is_err());
+        let damaged =
+            r#"{"version":1,"zones":{"1":{"preset":"cols","splits":[7],"themes":[null,null]}}}"#;
+        assert_eq!(parse(damaged), Settings::default());
     }
 }

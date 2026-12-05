@@ -3,7 +3,7 @@
 //! shows one theme. The launcher page mirrors this list (`Snapshot`); this side is the authority.
 
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::commands::{hwnd_from, on_main};
 use crate::lifecycle;
-use crate::settings::{LastWallpaper, SettingsStore};
+use crate::settings::{LastWallpaper, SettingsStore, ZoneConfig};
 use crate::stats::StatsStore;
 use crate::tray;
 use crate::util::{lock, CmdResult};
@@ -481,12 +481,27 @@ pub fn start_wallpaper_all(app: &AppHandle, theme_id: &str, title: &str) -> CmdR
     Ok(app.state::<Runs>().snapshot())
 }
 
+/// Whether a wallpaper's monitor still has a theme in its zones: such a wallpaper keeps running
+/// when the theme it was started under is stopped (the page empties the zones first, so a stop
+/// that leaves them empty is not held back).
+fn zones_keep(zones: &BTreeMap<String, ZoneConfig>, run: &Run) -> bool {
+    run.kind == RunKind::Wallpaper
+        && run
+            .monitor()
+            .and_then(|m| zones.get(&m.to_string()))
+            .is_some_and(|cfg| cfg.themes.iter().any(Option::is_some))
+}
+
 /// Stops the theme everywhere (window and wallpapers).
 pub fn stop_theme(app: &AppHandle, theme_id: &str) -> Snapshot {
     let runs = app.state::<Runs>();
     // A stop that cannot get the lock in time still has to stop: it goes ahead unserialised.
     let _ops = runs.ops().ok();
+    let zones = app.state::<SettingsStore>().get().zones;
     for run in runs.of_theme(theme_id) {
+        if zones_keep(&zones, &run) {
+            continue;
+        }
         stop_run(app, &run);
     }
     notify(app);
@@ -545,6 +560,27 @@ mod tests {
         assert_eq!(runs.of_theme("a").len(), 2);
         assert!(runs.remove("wall-1").is_some() && runs.remove("wall-1").is_none());
         assert!(!runs.is_empty());
+    }
+
+    #[test]
+    fn a_wallpaper_whose_zones_still_hold_a_theme_survives_a_stop_of_its_label() {
+        let zone = |themes: &[Option<&str>]| ZoneConfig {
+            preset: "cols".into(),
+            splits: vec![0.5],
+            themes: themes.iter().map(|t| t.map(str::to_owned)).collect(),
+        };
+        let mut zones = BTreeMap::new();
+        zones.insert("1".to_owned(), zone(&[None, Some("signal")]));
+        zones.insert("2".to_owned(), zone(&[None, None]));
+        let wall = |m| run("wall-1", "eye-photo", RunKind::Wallpaper, Some(m));
+        assert!(zones_keep(&zones, &wall(1)));
+        assert!(
+            !zones_keep(&zones, &wall(2)),
+            "empty zones: the stop goes through"
+        );
+        assert!(!zones_keep(&zones, &wall(3)), "no layout: as before");
+        let win = run("win-2", "eye-photo", RunKind::Window, None);
+        assert!(!zones_keep(&zones, &win));
     }
 
     #[test]

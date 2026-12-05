@@ -1,0 +1,217 @@
+/* Zones of a monitor's wallpaper: the toggle in the run row, the layout picker, the miniature. */
+.zones-toggle {
+  height: var(--hit-primary);
+  padding: 0 var(--sp-3);
+}
+.zones-toggle[aria-expanded='true'] {
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--text-3);
+}
+.zbadge {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--r-md);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+.zbody {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-3) 2px 2px;
+  max-width: 320px;
+}
+.zpick {
+  display: flex;
+  gap: var(--sp-2);
+}
+.zp {
+  width: 44px;
+  height: var(--hit-primary);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-2);
+  box-shadow: 0 0 0 1px var(--line-strong);
+  transition:
+    background var(--t-hover-out) var(--ease-out),
+    color var(--t-hover-out) var(--ease-out),
+    box-shadow var(--t-hover-out) var(--ease-out);
+}
+.zp:hover {
+  background: var(--raised);
+  color: var(--text);
+  transition-duration: var(--t-hover-in);
+}
+.zp:active {
+  transform: scale(0.97);
+  transition-duration: var(--t-press);
+}
+.zp[aria-checked='true'] {
+  color: var(--text);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.zpic {
+  width: 24px;
+  height: 17px;
+  fill: currentColor;
+  opacity: 0.85;
+}
+.zmini {
+  position: relative;
+  width: 100%;
+  background: #000;
+  border-radius: var(--r-md);
+  box-shadow: 0 0 0 1px var(--line-strong);
+  overflow: hidden;
+}
+.zcell {
+  position: absolute;
+  padding: 2px;
+  transition:
+    left var(--t-move) var(--ease-drawer),
+    top var(--t-move) var(--ease-drawer),
+    width var(--t-move) var(--ease-drawer),
+    height var(--t-move) var(--ease-drawer);
+}
+.zmini.dragging .zcell,
+.zmini.dragging .zdiv {
+  transition: none;
+}
+.zpick-cell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: var(--sp-2);
+  min-width: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--text);
+  text-align: left;
+  overflow: hidden;
+  transition:
+    background var(--t-hover-out) var(--ease-out),
+    box-shadow var(--t-hover-out) var(--ease-out);
+}
+.zpick-cell:hover {
+  background: var(--line);
+  transition-duration: var(--t-hover-in);
+}
+.zcell.on .zpick-cell {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.zcell.empty .zpick-cell {
+  background: transparent;
+  color: var(--text-2);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.zcell.empty.on .zpick-cell {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.znum {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+.zname {
+  max-width: 100%;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.zx {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+}
+.zx::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+} /* hit area 32 px */
+.zx:hover {
+  background: var(--bg);
+  color: var(--text);
+}
+.zx .ic {
+  width: 14px;
+  height: 14px;
+}
+/* dividers: a thin visible line with a wide grab area */
+.zdiv {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  outline-offset: -2px;
+  transition:
+    left var(--t-move) var(--ease-drawer),
+    top var(--t-move) var(--ease-drawer),
+    width var(--t-move) var(--ease-drawer),
+    height var(--t-move) var(--ease-drawer);
+}
+.zdiv.x {
+  width: 14px;
+  margin-left: -7px;
+  cursor: col-resize;
+}
+.zdiv.y {
+  height: 14px;
+  margin-top: -7px;
+  cursor: row-resize;
+}
+.zgrip {
+  border-radius: 2px;
+  background: var(--text-3);
+  transition: background var(--t-hover-out) var(--ease-out);
+}
+.zdiv.x .zgrip {
+  width: 3px;
+  height: 28px;
+}
+.zdiv.y .zgrip {
+  width: 28px;
+  height: 3px;
+}
+.zdiv:hover .zgrip,
+.zdiv:focus-visible .zgrip,
+.zmini.dragging .zdiv:focus .zgrip {
+  background: var(--accent);
+  transition-duration: var(--t-hover-in);
+}
+.zhint {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+/* short windows: the preview keeps its room, so the panel gets smaller */
+@media (max-height: 700px) {
+  .zbody {
+    max-width: 240px;
+  }
+  .zp {
+    width: 40px;
+  }
+}

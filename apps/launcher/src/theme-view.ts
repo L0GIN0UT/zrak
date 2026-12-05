@@ -66,10 +66,11 @@ export function capRenderSize(
   w: number,
   h: number,
   dpr: number,
+  maxPixels = MAX_RENDER_PIXELS,
 ): { width: number; height: number } {
   const byDpr = Math.min(1, MAX_RENDER_DPR / Math.max(1, dpr));
   const area = w * h * byDpr * byDpr;
-  const byArea = area > MAX_RENDER_PIXELS ? Math.sqrt(MAX_RENDER_PIXELS / area) : 1;
+  const byArea = area > maxPixels ? Math.sqrt(maxPixels / area) : 1;
   const k = byDpr * byArea;
   return { width: Math.max(1, Math.round(w * k)), height: Math.max(1, Math.round(h * k)) };
 }
@@ -89,6 +90,8 @@ export interface ThemeViewOptions {
   maxFps?: number | undefined;
   /** Draw a solid marker instead of the theme (placement checks by eye). */
   debugMarker?: boolean | undefined;
+  /** The owner runs the frame loop and calls `frameAt`; the view schedules no frames itself. */
+  driven?: boolean | undefined;
 }
 
 /** Which GPU the webview got (hybrid graphics): read once from a throwaway context. */
@@ -141,6 +144,9 @@ export class ThemeView {
   private paused = false;
   private running = false;
   private disposed = false;
+  /** The view is one zone of a wallpaper: the pointer is made relative to it, every click counts. */
+  private zone = false;
+  private maxPixels = MAX_RENDER_PIXELS;
 
   /** Frames drawn since the first one (stats). */
   frames = 0;
@@ -172,6 +178,7 @@ export class ThemeView {
           performance.now(),
           ticket,
           this.canvasOrigin(),
+          this.zone,
         );
       } catch (err) {
         this.pointer.applyFailure(performance.now(), ticket); // silence; the pointer keeps its place
@@ -193,9 +200,26 @@ export class ThemeView {
     return this.paused;
   }
 
+  /** Whether the view wants frames now (active, not paused). */
+  get isRunning(): boolean {
+    return this.running;
+  }
+
+  /** A zone of a wallpaper (true) or the whole window (false). */
+  setZone(on: boolean): void {
+    this.zone = on;
+  }
+
+  /** The most pixels the canvas backing store may have (a zone gets its share of the budget). */
+  setMaxPixels(pixels: number): void {
+    if (pixels === this.maxPixels) return;
+    this.maxPixels = pixels;
+    this.fit();
+  }
+
   /** Where the canvas sits inside the window's client area, physical pixels (null = all of it). */
   private canvasOrigin(): CanvasOrigin | null {
-    if (this.opts.fullWindow || !this.canvas) return null;
+    if ((this.opts.fullWindow && !this.zone) || !this.canvas) return null;
     const r = this.canvas.getBoundingClientRect();
     const k = devicePixelRatio;
     return { left: r.left * k, top: r.top * k, width: r.width * k, height: r.height * k };
@@ -494,7 +518,7 @@ export class ThemeView {
   }
 
   private resizeTo(w: number, h: number): void {
-    const size = capRenderSize(Math.max(1, w), Math.max(1, h), devicePixelRatio);
+    const size = capRenderSize(Math.max(1, w), Math.max(1, h), devicePixelRatio, this.maxPixels);
     this.renderer?.resize(size.width, size.height);
   }
 
@@ -513,7 +537,7 @@ export class ThemeView {
   private frame = (nowMs: number): void => {
     const renderer = this.renderer;
     if (!renderer) return;
-    this.rafId = requestAnimationFrame(this.frame);
+    if (!this.opts.driven) this.rafId = requestAnimationFrame(this.frame);
     const cap = this.fpsCap;
     if (cap !== undefined && cap > 0) {
       if (nowMs + 1 < this.nextDraw) return;
@@ -532,6 +556,11 @@ export class ThemeView {
     this.firstFrameEpochMs ??= performance.timeOrigin + performance.now();
     this.window.push(nowMs);
   };
+
+  /** One frame for a view whose owner runs the loop; does nothing while the view is not running. */
+  frameAt(nowMs: number): void {
+    if (this.running) this.frame(nowMs);
+  }
 
   private step(renderer: Renderer, t: number): void {
     try {
@@ -630,7 +659,7 @@ export class ThemeView {
       this.window.reset();
       this.nextDraw = 0;
       if (this.opts.live) this.poll.start();
-      this.rafId = requestAnimationFrame(this.frame);
+      if (!this.opts.driven) this.rafId = requestAnimationFrame(this.frame);
     } else {
       cancelAnimationFrame(this.rafId);
       this.poll.stop();
