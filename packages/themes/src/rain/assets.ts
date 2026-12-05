@@ -5,12 +5,9 @@ import {
   GLOW_B64,
   GLOW_H,
   GLOW_W,
-  LIGHTS_B64,
-  LIGHTS_H,
-  LIGHTS_W,
-  SKY_B64,
-  WARM_B64,
-  WATER_B64,
+  LAMP_U,
+  LAMP_V,
+  TRUNK_B64,
 } from './assets.generated';
 
 /** A greyscale layer: bytes 0..255, row-major, sampled by normalised coordinates. */
@@ -24,15 +21,13 @@ export interface Layer {
 export interface SceneAssets {
   /** The scene as ink: mip 0 is `BASE_W x BASE_H`, every further level halves both sides. */
   readonly base: readonly Layer[];
-  /** Bright sources and their reflections (soft threshold of the max-pooled luminance). */
-  readonly lights: Layer;
-  /** How orange/red a light is: the crimson accents. */
-  readonly warm: Layer;
-  /** The blurred light: where the city lights the air. */
+  /** Occluders (trunks, branches, undergrowth): 255 = solid. Same size as mip 0 of the base. */
+  readonly trunk: Layer;
+  /** The blurred light: where the fog scatters. */
   readonly glow: Layer;
-  /** Per base column: the skyline (first row below the sky) and the water surface, 0..1 of the height. */
-  readonly sky: Float32Array;
-  readonly water: Float32Array;
+  /** The lamp as shares of the width and height. */
+  readonly lampU: number;
+  readonly lampV: number;
 }
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -82,15 +77,6 @@ function halve(l: Layer): Layer {
   return { data, w, h };
 }
 
-function profile(text: string, count: number, rows: number): Float32Array {
-  const raw = decodeBase64(text);
-  const out = new Float32Array(count);
-  for (let u = 0; u < count; u++) {
-    out[u] = ((raw[2 * u] as number) | ((raw[2 * u + 1] as number) << 8)) / 16 / rows;
-  }
-  return out;
-}
-
 let cached: SceneAssets | null = null;
 
 /** The decoded layers, built on first use and shared (they are never written to). */
@@ -100,11 +86,10 @@ export function sceneAssets(): SceneAssets {
   for (let k = 0; k < 3; k++) base.push(halve(base[k] as Layer));
   cached = {
     base,
-    lights: { data: decodeBase64(LIGHTS_B64), w: LIGHTS_W, h: LIGHTS_H },
-    warm: { data: decodeBase64(WARM_B64), w: LIGHTS_W, h: LIGHTS_H },
+    trunk: { data: decodeBase64(TRUNK_B64), w: BASE_W, h: BASE_H },
     glow: { data: decodeBase64(GLOW_B64), w: GLOW_W, h: GLOW_H },
-    sky: profile(SKY_B64, BASE_W, LIGHTS_H),
-    water: profile(WATER_B64, BASE_W, LIGHTS_H),
+    lampU: LAMP_U,
+    lampV: LAMP_V,
   };
   return cached;
 }
@@ -148,17 +133,6 @@ export function areaSample(
     }
   }
   return sum / (taps * taps);
-}
-
-/** Linear sample of a per-column profile (0..1 of the width), clamped. */
-export function profileAt(p: Float32Array, u: number): number {
-  let x = u * p.length - 0.5;
-  if (x < 0) x = 0;
-  else if (x > p.length - 1) x = p.length - 1;
-  const x0 = x | 0;
-  const x1 = x0 + 1 < p.length ? x0 + 1 : x0;
-  const f = x - x0;
-  return (p[x0] as number) * (1 - f) + (p[x1] as number) * f;
 }
 
 /** The mip of the base layer whose texels are no coarser than one cell of a `cols`-wide grid. */

@@ -1,6 +1,5 @@
 import { clamp, clamp01, finiteOr, lerp, rand4, smoothstep } from '../math';
 import type { ThemeInput } from '../types';
-import { profileAt, sceneAssets } from './assets';
 import * as C from './constants';
 import { buildLattice } from './noise';
 import type { RainTables } from './tables';
@@ -22,6 +21,7 @@ export const CH = {
   BOLT: 24,
   PATTERN: 25,
   RUNOFF: 26,
+  LAMP: 27,
   NOISE: 41,
 } as const;
 
@@ -52,6 +52,8 @@ export interface RainState {
   fall1: number;
   fall2: number;
   mistT: number;
+  /** Sideways drift of the fog billows (world units). */
+  fogX: number;
 
   // streaks: near first, then mid
   readonly px: Float32Array;
@@ -177,6 +179,7 @@ export function createRain(seed: number): RainState {
     fall1: 0,
     fall2: 0,
     mistT: 0,
+    fogX: 0,
     px: new Float32Array(PARTICLES),
     py: new Float32Array(PARTICLES),
     pv: new Float32Array(PARTICLES),
@@ -446,16 +449,14 @@ function updateRunoff(s: RainState, dt: number): void {
 }
 
 /**
- * Builds the bolt: a jittered main path from the top of the sky down to the skyline under it, plus
- * short branches that stay inside the sky.
+ * Builds the bolt: a jittered main path from the top of the frame down into the trees, plus short branches.
  */
 function buildBolt(s: RainState, x: number): void {
   const serial = s.lSerial;
   const r = (k: number): number => rand4(serial, k, s.seed, CH.BOLT);
   const x0 = x + (r(0) - 0.5) * 0.2;
   const y0 = 0.01 + r(1) * 0.05;
-  const a = sceneAssets();
-  const y1 = Math.max(y0 + 0.12, profileAt(a.sky, x / C.WORLD_W) - 0.004);
+  const y1 = 0.45 + r(2) * 0.25;
   const span = y1 - y0;
   const m = C.BOLT_MAIN;
   let walk = 0;
@@ -524,6 +525,7 @@ export function updateRain(s: RainState, input: ThemeInput, dt: number): void {
   s.fall1 += byTyping(C.DRIZZLE_SPEED, ty) * dt;
   s.fall2 += byTyping(C.DRIZZLE_SPEED, ty) * 0.8 * dt;
   s.mistT += dt;
+  s.fogX += (0.012 + 0.12 * s.storm) * s.windSign * dt;
 
   // --- pointer: critically damped follow of the clamped cursor, umbrella presence ---------------------
   const rawX = finiteOr(input.pointerX, 3);

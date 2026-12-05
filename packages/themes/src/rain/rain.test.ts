@@ -3,10 +3,11 @@ import { createThemeRunner, runScript, type ThemeRunner } from '../runner';
 import { THEMES } from '../registry';
 import { makeEffects, makeSurface } from '../testing';
 import { NEUTRAL_INPUT, type InputScript, type ThemeInput } from '../types';
-import { BASE_H, BASE_W, GLOW_H, GLOW_W, LIGHTS_H, LIGHTS_W } from './assets.generated';
+import { BASE_H, BASE_W, GLOW_H, GLOW_W } from './assets.generated';
 import { sceneAssets } from './assets';
 import * as C from './constants';
 import { RAIN_SCRIPTS, rainTheme, type RainState } from './index';
+import { lampDip } from './render';
 import { wetAt } from './state';
 
 const STEP = rainTheme.step;
@@ -204,11 +205,11 @@ describe('rain theme', () => {
     });
   });
 
-  it('audio rumble pulses the clouds', () => {
+  it('audio rumble makes the halo breathe', () => {
     const quiet = drawn(run('calm', 1.55)).surface;
     const kick = drawn(run('audio-rumble', 1.55)).surface;
-    expect(regionBrightness(kick, 0, cols, 0, 24)).toBeGreaterThan(
-      regionBrightness(quiet, 0, cols, 0, 24),
+    expect(regionBrightness(kick, 50, 120, 12, 56)).toBeGreaterThan(
+      regionBrightness(quiet, 50, 120, 12, 56),
     );
   });
 
@@ -380,15 +381,22 @@ describe('rain theme', () => {
   });
 
   describe('the photographed scene', () => {
+    const lum = (s: { colors: Uint8Array }, i: number) =>
+      ((s.colors[i * 3] as number) +
+        (s.colors[i * 3 + 1] as number) +
+        (s.colors[i * 3 + 2] as number)) /
+      765;
+
     it('decodes its layers to the expected sizes', () => {
       const a = sceneAssets();
       expect(a.base[0]!.data.length).toBe(BASE_W * BASE_H);
       expect(a.base[1]!.w).toBe(BASE_W / 2);
-      expect(a.lights.data.length).toBe(LIGHTS_W * LIGHTS_H);
-      expect(a.warm.data.length).toBe(LIGHTS_W * LIGHTS_H);
+      expect(a.trunk.data.length).toBe(BASE_W * BASE_H);
       expect(a.glow.data.length).toBe(GLOW_W * GLOW_H);
-      expect(a.sky.length).toBe(BASE_W);
-      for (let u = 0; u < BASE_W; u++) expect(a.sky[u]!).toBeLessThan(a.water[u]!);
+      expect(a.lampU).toBeGreaterThan(0.3);
+      expect(a.lampU).toBeLessThan(0.7);
+      expect(a.lampV).toBeGreaterThan(0.2);
+      expect(a.lampV).toBeLessThan(0.7);
     });
 
     it('the calm frame shows the picture: cell brightness follows the base layer', () => {
@@ -403,12 +411,7 @@ describe('rain theme', () => {
       let sxy = 0;
       for (let i = 0; i < n; i++) {
         const x = t.sBase[i] as number;
-        const o = i * 3;
-        const y =
-          ((surface.colors[o] as number) +
-            (surface.colors[o + 1] as number) +
-            (surface.colors[o + 2] as number)) /
-          765;
+        const y = lum(surface, i);
         sx += x;
         sy += y;
         sxx += x * x;
@@ -420,94 +423,151 @@ describe('rain theme', () => {
       expect(corr).toBeGreaterThan(0.6);
     });
 
-    it('a flash lights the sky, then it decays back to the dark sky', () => {
-      const skyBright = (t: number) => {
-        const r = run('lightning', t);
-        const { surface } = drawn(r);
-        const sky = r.state.tables!.skyM;
-        let sum = 0;
-        for (let i = 0; i < cols * rows; i++) {
-          if ((sky[i] as number) < 1) continue;
-          const o = i * 3;
-          sum +=
-            (surface.colors[o] as number) +
-            (surface.colors[o + 1] as number) +
-            (surface.colors[o + 2] as number);
-        }
-        return sum;
-      };
-      const before = skyBright(1.5);
-      const during = skyBright(2.03);
-      const later = skyBright(3.5);
-      expect(during).toBeGreaterThan(before * 2);
-      expect(later).toBeLessThan(during * 0.5);
-    });
-
-    it('the roofline is a connected run above the lit blocks', () => {
+    it('the halo falls off with distance from the lamp (outside the trunks)', () => {
       const r = run('calm', 6);
-      drawn(r);
-      const tb = r.state.tables!;
-      const roof = (c: number) => Math.min(rows - 1, Math.floor(tb.skyRow[c] as number));
-      let lit = 0;
-      for (let c = 0; c < cols; c++) {
-        const r0 = roof(c);
-        expect(tb.sBase[r0 * cols + c]).toBeGreaterThanOrEqual(0.3);
-        if ((tb.sBase[r0 * cols + c] as number) >= 0.8) lit++;
-        if (c === 0) continue;
-        const r1 = roof(c - 1);
-        // between two roof heights the taller column's side is filled: no gap in the outline
-        const col = r1 < r0 ? c - 1 : c;
-        for (let rr = Math.min(r0, r1); rr < Math.max(r0, r1); rr++) {
-          expect(tb.sBase[rr * cols + col]).toBeGreaterThanOrEqual(0.4);
-        }
-      }
-      expect(lit).toBeGreaterThan(cols * 0.2);
-    });
-
-    it('lit blocks have windows: a regular grid of lit and blank cells', () => {
-      const r = run('calm', 6);
-      drawn(r);
-      const tb = r.state.tables!;
-      let lit = 0;
-      let blank = 0;
-      for (let rr = Math.floor(rows * 0.35); rr < Math.floor(tb.waterFrom) - 2; rr++) {
+      const { surface } = drawn(r);
+      const t = r.state.tables!;
+      const lc = (t.lampX / C.WORLD_W) * cols;
+      const lr = t.lampY * rows;
+      const bins = 6;
+      const sum = new Float64Array(bins);
+      const cnt = new Float64Array(bins);
+      for (let rr = 0; rr < rows; rr++) {
         for (let c = 0; c < cols; c++) {
-          if ((tb.skyM[rr * cols + c] as number) > 0) continue;
-          if ((tb.sBase[rr * cols + c] as number) > 0.4) lit++;
-          else blank++;
+          const i = rr * cols + c;
+          if ((t.sTrunk[i] as number) > 0.1) continue;
+          const d = Math.hypot(c - lc, (rr - lr) / 0.7 / (cols / rows / 2.27));
+          const b = Math.min(bins - 1, Math.floor(d / 14));
+          sum[b] = (sum[b] as number) + lum(surface, i);
+          cnt[b] = (cnt[b] as number) + 1;
         }
       }
-      expect(lit).toBeGreaterThan(60);
-      expect(blank).toBeGreaterThan(lit);
+      const mean = Array.from(sum, (v, k) => v / Math.max(1, cnt[k] as number));
+      for (let k = 1; k < bins; k++)
+        expect(mean[k] as number).toBeLessThanOrEqual((mean[k - 1] as number) * 1.05);
+      expect(mean[0] as number).toBeGreaterThan((mean[bins - 1] as number) * 3);
     });
 
-    it('far rain is present in calm, and the reflections reach the bottom of the water', () => {
+    it('the trunks stay dark in calm: far darker than the fog beside them', () => {
+      const r = run('calm', 6);
+      const { surface } = drawn(r);
+      const t = r.state.tables!;
+      let tr = 0;
+      let nt = 0;
+      let fog = 0;
+      let nf = 0;
+      for (let i = 0; i < cols * rows; i++) {
+        if ((t.sGlow[i] as number) < 0.1) continue;
+        if ((t.sTrunk[i] as number) > 0.8) {
+          tr += lum(surface, i);
+          nt++;
+        } else if ((t.sTrunk[i] as number) < 0.05) {
+          fog += lum(surface, i);
+          nf++;
+        }
+      }
+      expect(nt).toBeGreaterThan(40);
+      expect(tr / nt).toBeLessThan((fog / nf) * 0.55);
+    });
+
+    it('rain lives in the light: its energy is concentrated in lit cells', () => {
+      const r = run('storm', 4);
+      drawn(r);
+      const t = r.state.tables!;
+      let lit = 0;
+      let nl = 0;
+      let dark = 0;
+      let nd = 0;
+      for (let i = 0; i < cols * rows; i++) {
+        if ((t.sGlow[i] as number) > 0.15) {
+          lit += t.bA[i] as number;
+          nl++;
+        } else if ((t.sGlow[i] as number) < 0.05) {
+          dark += t.bA[i] as number;
+          nd++;
+        }
+      }
+      expect(nl).toBeGreaterThan(200);
+      expect(nd).toBeGreaterThan(200);
+      expect(lit / nl).toBeGreaterThan((dark / nd) * 3);
+    });
+
+    it('a flash turns the backdrop cold, leaves the trunks black and dims the lamp by contrast, then recovers', () => {
+      const measure = (time: number) => {
+        const r = run('lightning', time);
+        const { surface } = drawn(r);
+        const t = r.state.tables!;
+        let back = 0;
+        let nb = 0;
+        let trunk = 0;
+        let nt = 0;
+        for (let i = 0; i < cols * rows; i++) {
+          if ((t.sBack[i] as number) < 0.99) continue;
+          if ((t.sTrunk[i] as number) < 0.05 && (t.sLamp[i] as number) < 0.1) {
+            back += lum(surface, i);
+            nb++;
+          } else if ((t.sTrunk[i] as number) > 0.8) {
+            trunk += lum(surface, i);
+            nt++;
+          }
+        }
+        const lampI =
+          Math.round(t.lampY * rows) * cols + Math.round((t.lampX / C.WORLD_W) * cols) + 2;
+        return { back: back / nb, trunk: trunk / nt, lamp: lum(surface, lampI) };
+      };
+      const before = measure(1.5);
+      const during = measure(2.03);
+      const later = measure(3.6);
+      expect(during.back).toBeGreaterThan(before.back * 2);
+      expect(during.trunk).toBeLessThan(during.back * 0.3);
+      expect(during.lamp / during.back).toBeLessThan(before.lamp / before.back);
+      expect(later.back).toBeLessThan(during.back * 0.5);
+    });
+
+    it('far rain is present in calm, and the ground carries the lamp reflection', () => {
       const r = run('calm', 6);
       drawn(r);
       const tb = r.state.tables!;
       let rain = 0;
       for (let i = 0; i < cols * rows; i++) if ((tb.bA[i] as number) > 0.02) rain++;
-      expect(rain).toBeGreaterThan(300);
+      expect(rain).toBeGreaterThan(150);
       let refl = 0;
-      for (let rr = Math.floor(rows * 0.9); rr < rows; rr++) {
-        for (let c = 0; c < cols; c++) refl += tb.sBase[rr * cols + c] as number;
+      for (let i = 0; i < cols * rows; i++) {
+        if ((tb.groundM[i] as number) > 0.9 && (tb.sPool[i] as number) > 0.3)
+          refl += tb.bB[i] as number;
       }
       expect(refl).toBeGreaterThan(1);
     });
 
-    it('water exists only below the water line and sky only above the skyline', () => {
+    it('the ground exists only below the ground line', () => {
       const r = run('storm', 3);
       drawn(r);
       const tb = r.state.tables!;
-      for (let rr = 0; rr < tb.waterFrom; rr++) {
-        for (let c = 0; c < cols; c++) expect(tb.waterM[rr * cols + c]).toBe(0);
+      for (let rr = 0; rr < tb.groundFrom; rr++) {
+        for (let c = 0; c < cols; c++) expect(tb.sPool[rr * cols + c]).toBeLessThan(0.05);
       }
-      for (let c = 0; c < cols; c++) {
-        expect(tb.skyM[(rows - 1) * cols + c]).toBe(0);
-        expect(tb.waterM[c]).toBe(0);
+      expect(tb.groundFrom).toBeGreaterThan(rows * 0.7);
+      expect(tb.groundFrom).toBeLessThan(rows * 0.95);
+    });
+
+    it('the bulb flickers now and then, and only briefly', () => {
+      let on = 0;
+      let longest = 0;
+      let run0 = 0;
+      const steps = 120 / 0.02;
+      for (let k = 0; k < steps; k++) {
+        const dip = lampDip({ time: k * 0.02, seed: 1 } as RainState);
+        expect(dip).toBeGreaterThanOrEqual(0);
+        expect(dip).toBeLessThanOrEqual(1);
+        if (dip > 0.05) {
+          on++;
+          run0++;
+          longest = Math.max(longest, run0);
+        } else run0 = 0;
       }
-      expect(tb.waterFrom).toBeGreaterThan(rows * 0.4);
-      expect(tb.waterFrom).toBeLessThan(rows * 0.6);
+      expect(on / steps).toBeGreaterThan(0.01);
+      expect(on / steps).toBeLessThan(0.15);
+      expect(longest * 0.02).toBeLessThanOrEqual(C.FLICKER_LEN + 0.05);
     });
   });
 });

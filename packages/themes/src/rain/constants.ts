@@ -1,8 +1,8 @@
 import * as E from '../eye/constants';
-import { WATER_Y } from './assets.generated';
+import { GROUND_V } from './assets.generated';
 
 /**
- * Tuning constants of the `rain` theme: a night storm over a skyline across water (a photograph turned
+ * Tuning constants of the `rain` theme: a lamp in a foggy park at night, in the rain (a photograph turned
  * into layers, see ASSETS.md), driven mainly by the typing rate. World units:
  * 1 = the height of the grid, x runs 0..`WORLD_W` (the width of the 168 x 74 reference grid at its
  * cell aspect); every grid size maps the world onto its cells by fractions, so other densities draw
@@ -36,8 +36,8 @@ export const RAIN_GAMMA = 0.7;
 export const RAIN_DOMINANCE = 0.9;
 
 // --- layout (shares of the grid height) ----------------------------------------------------------------
-/** The water line (share of the grid height), from the photograph. */
-export const HORIZON = WATER_Y;
+/** Where the wet ground starts (share of the grid height), from the photograph. */
+export const HORIZON = GROUND_V;
 
 // --- typing -------------------------------------------------------------------------------------------
 /** Time constants of the eased typing rate: reaches ~90 % in 0.4 s up, ~90 % of the drop in 2.5 s. */
@@ -62,8 +62,8 @@ export const MID_LEN: readonly [number, number] = [3, 5];
 export const NEAR_PEAK = 1.5;
 export const MID_PEAK = 1.0;
 /** Landing row of the streaks (world y): the near ones land on the front of the ground plane. */
-export const NEAR_LAND: readonly [number, number] = [HORIZON + 0.3, 0.99];
-export const MID_LAND: readonly [number, number] = [HORIZON + 0.05, HORIZON + 0.45];
+export const NEAR_LAND: readonly [number, number] = [HORIZON + 0.05, 0.99];
+export const MID_LAND: readonly [number, number] = [HORIZON - 0.05, HORIZON + 0.1];
 /** Wind angle (rad from vertical): at rest, extra at full typing, gust swing in a downpour. */
 export const WIND_REST = 0.1;
 export const WIND_TYPE = 0.2;
@@ -149,19 +149,12 @@ export const RUMBLE_RELEASE_TC = 0.45;
 export const AVG_TC = 0.5;
 
 // --- the scene ------------------------------------------------------------------------------------------
-/** Reflections on the water: shimmer amplitude in cells at rest and at full typing (x, y), speed, scales. */
-export const WARP_X: readonly [number, number] = [0.45, 1.5];
-export const WARP_Y: readonly [number, number] = [0.2, 0.6];
-/** Share of the sky glow that haloes the skyline, and of the city light that rain picks up. */
-export const HALO_GAIN = 0.2;
-export const DRIZZLE_LIT = 0.16;
-/** Share of the lights that twinkle (slowly) and by how much. */
-export const TWINKLE_SHARE = 0.18;
-export const TWINKLE_DEPTH = 0.22;
-/** How much a lightning flash lifts the lit scene, the sky glow and the water. */
-export const FLASH_LIFT = 0.18;
-export const FLASH_RIM = 0.5;
-export const FLASH_WATER = 0.3;
+/** What the rain picks up from the light, scaled by the fog glow (see render). */
+export const DRIZZLE_LIT = 0;
+/** The old bulb: a stutter happens in about this share of the slots, each this long (seconds). */
+export const FLICKER_SLOT = 6;
+export const FLICKER_SHARE = 0.45;
+export const FLICKER_LEN = 0.55;
 
 // --- colour ramps (brightness 0..1 -> RGB) ------------------------------------------------------------
 type Stops = readonly (readonly [number, number, number, number])[];
@@ -174,22 +167,23 @@ export const RAIN_STOPS: Stops = [
   [0.8, 198, 222, 236],
   [1, 244, 242, 230],
 ];
-/** The lit scene: blue-violet shadows into bone-white lights. */
+/** The fog, far from the lamp: black into cold violet-blue, bone-white only at the very top. */
 export const SCENE_STOPS: Stops = [
   [0, 0, 0, 0],
-  [0.1, 14, 12, 40],
-  [0.3, 50, 46, 108],
-  [0.55, 130, 134, 192],
-  [0.8, 214, 218, 234],
+  [0.1, 12, 10, 38],
+  [0.3, 54, 52, 130],
+  [0.55, 116, 124, 206],
+  [0.8, 190, 200, 232],
   [1, 246, 242, 228],
 ];
-/** Crimson lights and their reflections, afterglow: crimson into pink. */
+/** The fog near the lamp: deep crimson through pink into a bone-white core. */
 export const WARM_STOPS: Stops = [
   [0, 0, 0, 0],
-  [0.2, 58, 10, 34],
-  [0.5, 168, 26, 70],
-  [0.8, 236, 62, 92],
-  [1, 255, 156, 152],
+  [0.12, 52, 8, 36],
+  [0.35, 160, 26, 74],
+  [0.6, 230, 62, 96],
+  [0.82, 250, 150, 150],
+  [1, 255, 238, 224],
 ];
 /** Lightning: dim steel blue, ice, bone white. */
 export const FLASH_STOPS: Stops = [

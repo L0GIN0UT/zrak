@@ -1,6 +1,6 @@
 import { rand4, smoothstep } from '../math';
 import type { ThemeSurface } from '../types';
-import { areaSample, baseLevel, profileAt, sceneAssets, type Layer } from './assets';
+import { areaSample, baseLevel, sceneAssets, type Layer } from './assets';
 import * as C from './constants';
 import { lattice } from './noise';
 
@@ -32,34 +32,35 @@ function buildColorLut(stops: Stops): Uint8Array {
 export interface RainTables {
   readonly cols: number;
   readonly rows: number;
-  /** Energy layers: rain, lit scene, warm afterglow, flash, haze (ripples, mist, halo), and the warm blend. */
+  /** Energy layers: rain, lit scene, warm afterglow, flash, haze (ripples, mist), and the warm blend. */
   readonly bA: Float32Array;
   readonly bB: Float32Array;
   readonly bC: Float32Array;
   readonly bD: Float32Array;
   readonly bF: Float32Array;
   readonly bW: Float32Array;
-  /** Dry-cone weight (1 = wet). */
+  /** Dry-zone weight (1 = wet). */
   readonly wet: Float32Array;
-  /** The photograph sampled per cell (static): scene ink, crimson share, lights, air glow. */
+  /** The photograph sampled per cell (static): scene ink, occluders, the light the rain picks up. */
   readonly sBase: Float32Array;
-  readonly sWarm: Float32Array;
-  readonly sLights: Float32Array;
+  readonly sTrunk: Float32Array;
   readonly sGlow: Float32Array;
-  /** Sky (1 above the skyline), water (1 below the water line) and the skyline rim, per cell. */
-  readonly skyM: Float32Array;
-  readonly waterM: Float32Array;
-  readonly rim: Float32Array;
-  /** The shoreline: one cell per column (index), drawn as a continuous dim line. */
-  readonly shore: Int32Array;
-  /** Per-row hash 0..1 (drifting shimmer dashes on the water). */
+  /** Distance falloff from the lamp (smooth, 0..1) and its tight core. */
+  readonly sLamp: Float32Array;
+  readonly sCore: Float32Array;
+  /** Rim light on the lamp side of the trunks, in brightness units. */
+  readonly sRim: Float32Array;
+  /** Backdrop of a flash (1 above the ground), ground weight, and the lamp's reflection pool. */
+  readonly sBack: Float32Array;
+  readonly groundM: Float32Array;
+  readonly sPool: Float32Array;
+  /** Crimson share of the light (high near the lamp, violet-blue at the edge of the fog). */
+  readonly sWarmW: Float32Array;
+  /** Per-column ray strength (0..1) that streaks the flash backdrop between the trunks. */
+  readonly ray: Float32Array;
+  /** Per-row hash 0..1 (drifting dashes in the reflection). */
   readonly rowHash: Float32Array;
-  /** Halo of the lit skyline over the sky (static): glow squared times the sky weight. */
-  readonly sHalo: Float32Array;
-  /** Cells whose light is strong enough to twinkle or pulse with the lows (indices). */
-  readonly lit: Int32Array;
-  litCount: number;
-  /** Rain brightness lift: `x^RAIN_GAMMA` as a 1024-entry table, and two hash rows for the drizzle. */
+  /** Rain brightness lift: `x^RAIN_GAMMA` as a 1024-entry table. */
   readonly gamma: Float32Array;
   /** Two tiles of drizzle streaks (`DZ_W x DZ_H`, 0..1) scrolled and sheared by the renderer. */
   readonly dzA: Float32Array;
@@ -67,17 +68,14 @@ export interface RainTables {
   /** Per-cell dither of the glyph lookup in brightness units (built for `ditherFor`). */
   readonly dither: Float32Array;
   ditherFor: number;
-  /** Row scratch of the water noise (coarse column nodes). */
+  /** Row scratch of the fog / reflection noise (coarse column nodes). */
   readonly nzA: Float32Array;
   readonly nzB: Float32Array;
-  /** Clouds that a flash reveals (static, 0..1) and the row range they cover. */
-  readonly skyShape: Float32Array;
-  skyRows: number;
-  /** Water line and skyline per column, in rows (float). */
-  readonly waterRow: Float32Array;
-  readonly skyRow: Float32Array;
-  /** First row that can hold water. */
-  waterFrom: number;
+  /** First row that can hold ground. */
+  groundFrom: number;
+  /** The lamp in world units. */
+  lampX: number;
+  lampY: number;
   /** Lightning: the bolt core, a blur scratch and the blurred glow. */
   readonly bolt: Float32Array;
   readonly blur: Float32Array;
@@ -85,9 +83,8 @@ export interface RainTables {
   /** World position of every column centre / row centre. */
   readonly colX: Float32Array;
   readonly rowY: Float32Array;
-  /** Static per-cell noise 0..255 (dither of the glyph lookup) and a second stream (light phases). */
+  /** Static per-cell noise 0..255 (dither of the glyph lookup). */
   readonly noise: Uint8Array;
-  readonly phase: Float32Array;
   readonly lutG: Uint16Array;
   readonly lutR: Uint16Array;
   /** The rain ramp with `/` and with `\` in place of `|`. */
@@ -146,137 +143,66 @@ function buildDrizzle(
 }
 
 /** Fills the static per-cell tables from the photograph layers. */
-function fillScene(t: RainTables, lat: Float32Array, seed: number): void {
-  const { cols, rows } = t;
+function fillScene(t: RainTables, lat: Float32Array): void {
+  const { cols, rows, colX, rowY } = t;
   const a = sceneAssets();
   const level = baseLevel(cols);
   const base = a.base[level] as Layer;
   const taps = Math.min(6, Math.max(1, Math.ceil(a.base[0]!.w / cols / (1 << level))));
-  const tapsL = Math.min(6, Math.max(1, Math.ceil(a.lights.w / cols)));
+  const tapsT = Math.min(6, Math.max(1, Math.ceil(a.trunk.w / cols)));
   const tapsG = Math.min(6, Math.max(1, Math.ceil(a.glow.w / cols)));
-  for (let c = 0; c < cols; c++) {
-    const u = (c + 0.5) / cols;
-    t.waterRow[c] = profileAt(a.water, u) * rows;
-    t.skyRow[c] = profileAt(a.sky, u) * rows;
-  }
-  let lo = rows;
-  let hiSky = 0;
+  const lx = a.lampU * C.WORLD_W;
+  const ly = a.lampV;
+  t.lampX = lx;
+  t.lampY = ly;
+  const H = C.HORIZON;
   for (let r = 0; r < rows; r++) {
     const v0 = r / rows;
     const v1 = (r + 1) / rows;
+    const y = rowY[r] as number;
     for (let c = 0; c < cols; c++) {
       const u0 = c / cols;
       const u1 = (c + 1) / cols;
       const i = r * cols + c;
-      t.sBase[i] = areaSample(base, u0, v0, u1, v1, taps);
-      t.sWarm[i] = areaSample(a.warm, u0, v0, u1, v1, tapsL);
-      t.sLights[i] = areaSample(a.lights, u0, v0, u1, v1, tapsL);
-      t.sGlow[i] = areaSample(a.glow, u0, v0, u1, v1, tapsG);
-      const sky = Math.min(1, Math.max(0, (t.skyRow[c] as number) - r));
-      const water = Math.min(1, Math.max(0, r + 1 - (t.waterRow[c] as number)));
-      t.skyM[i] = sky;
-      t.waterM[i] = water;
-      if (water > 0 && r < lo) lo = r;
-      if (sky > 0 && r > hiSky) hiSky = r;
+      const x = colX[c] as number;
+      const photo = areaSample(base, u0, v0, u1, v1, taps);
+      t.sTrunk[i] = smoothstep(0.2, 0.6, areaSample(a.trunk, u0, v0, u1, v1, tapsT));
+      const gl = areaSample(a.glow, u0, v0, u1, v1, tapsG);
+      const d = Math.hypot(x - lx, y - ly);
+      t.sGlow[i] = Math.pow(gl, 1.25) * (0.15 + 0.85 * Math.exp(-d / 0.28));
+      const lamp = Math.exp(-d / 0.2);
+      t.sLamp[i] = lamp;
+      // the photograph's fog panel is shaped into a halo: bright at the lamp, falling off smoothly
+      const open = 1 - Math.min(1, t.sTrunk[i] * 2);
+      t.sBase[i] = Math.min(
+        1,
+        Math.pow(photo * (0.4 + 0.8 * Math.exp(-d / 0.3)), 0.85) + 0.4 * Math.exp(-d / 0.07) * open,
+      );
+      t.sCore[i] = Math.exp(-((d / 0.03) ** 2));
+      t.sWarmW[i] = smoothstep(0.06, 0.55, lamp) * 0.85;
+      const back = 1 - smoothstep(H - 0.02, H + 0.05, y);
+      t.sBack[i] = back;
+      t.groundM[i] = 1 - back;
+      const spread = 0.05 + 0.22 * Math.max(0, y - H);
+      const dx = (x - lx) / spread;
+      t.sPool[i] = (1 - back) * Math.exp(-dx * dx) * (1 - 0.55 * smoothstep(H, 1, y));
     }
   }
-  t.waterFrom = Math.max(0, lo - 1);
-  t.skyRows = Math.min(rows, hiSky + 2);
-  let lit = 0;
-  for (let i = 0; i < t.sBase.length; i++) {
-    const gl = t.sGlow[i] as number;
-    t.sHalo[i] = gl * gl * (t.skyM[i] as number);
-    if ((t.sLights[i] as number) > 0.12) t.lit[lit++] = i;
-  }
-  t.litCount = lit;
-  // the rim: the first building cell under the sky
-  for (let r = 1; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const i = r * cols + c;
-      t.rim[i] = (t.skyM[i - cols] as number) * (1 - (t.skyM[i] as number));
-    }
-  }
-  // clouds a flash reveals: a static value-noise texture, ragged and layered
-  for (let r = 0; r < t.skyRows; r++) {
-    const y = (t.rowY[r] as number) * 1;
-    for (let c = 0; c < cols; c++) {
-      const x = t.colX[c] as number;
-      const n1 = lattice(lat, x * 2.3 + 3, y * 5.2 + 9);
-      const n2 = lattice(lat, x * 5.1 + 21, y * 11 + 5);
-      const n = 0.65 * n1 + 0.35 * n2;
-      t.skyShape[r * cols + c] = smoothstep(0.34, 0.7, n);
-    }
-  }
-  buildCity(t, seed);
-}
-
-/**
- * Gives the buildings structure: a hard roofline (one bright row along every top edge, dim vertical
- * edges where a tower meets lower sky), a regular grid of windows inside the lit blocks (some floors
- * dark, seeded per building) and black bodies; unlit buildings stay silhouettes. Also a few stars, a
- * dim cloud band near the horizon and the shoreline.
- */
-function buildCity(t: RainTables, seed: number): void {
-  const { cols, rows, sBase, skyM, skyRow, waterRow } = t;
-  const orig = sBase.slice();
-  const roof = new Int32Array(cols);
-  const floorW = new Int32Array(cols);
-  for (let c = 0; c < cols; c++) {
-    roof[c] = Math.min(rows - 1, Math.floor(skyRow[c] as number));
-    floorW[c] = Math.max(roof[c] as number, Math.floor(waterRow[c] as number));
-  }
-  const avg = (c: number, r: number): number => {
-    let sum = 0;
-    let k = 0;
-    for (let dr = -1; dr <= 1; dr++) {
-      for (let dc = -1; dc <= 1; dc++) {
-        const rr = r + dr;
-        const cc = c + dc;
-        if (rr < 0 || rr >= rows || cc < 0 || cc >= cols) continue;
-        sum += orig[rr * cols + cc] as number;
-        k++;
-      }
-    }
-    return sum / k;
-  };
-  for (let c = 0; c < cols; c++) {
-    const r0 = roof[c] as number;
-    const left = c > 0 ? (roof[c - 1] as number) : r0;
-    const right = c < cols - 1 ? (roof[c + 1] as number) : r0;
-    for (let r = r0; r < (floorW[c] as number); r++) {
-      const i = r * cols + c;
-      const a = avg(c, r);
-      let v = 0;
-      if (a > 0.09 && (c & 1) === 0 && (r & 1) === 0) {
-        const dark = rand4(r >> 1, c >> 3, seed, 46) < 0.22;
-        if (!dark && rand4(c, r, seed, 45) < 0.45 + 0.55 * Math.min(1, a * 3)) {
-          v = Math.min(1, 0.45 + 0.9 * a * (0.6 + 0.4 * rand4(c, r, seed, 48)));
-        }
-      }
-      if (r === r0) v = Math.max(v, avg(c, r + 1) > 0.08 ? 0.85 : 0.3);
-      // a tower beside lower sky: its side is a dim vertical edge
-      if (left > r || right > r) v = Math.max(v, 0.4);
-      sBase[i] = v;
-    }
-  }
+  t.groundFrom = Math.max(0, Math.floor(H * rows) - 1);
+  // the rim light: a trunk cell whose neighbour towards the lamp is open fog
+  const lc = Math.floor((lx / C.WORLD_W) * cols);
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const i = r * cols + c;
-      if ((skyM[i] as number) >= 1) {
-        // sky: stars and a dim cloud band near the horizon
-        let v = 0;
-        const above = (skyRow[c] as number) - r;
-        if (above > 4 && rand4(c, r, seed, 47) > 0.9975) v = 0.2 + 0.2 * rand4(r, c, seed, 49);
-        v += 0.14 * (t.skyShape[i] as number) * Math.exp(-above / 9) * (above < 24 ? 1 : 0);
-        sBase[i] = v < 0.07 ? 0 : v;
-      } else if (r >= (floorW[c] as number) && (sBase[i] as number) < 0.05) {
-        sBase[i] = 0;
-      }
+      if ((t.sTrunk[i] as number) < 0.5) continue;
+      const n = c < lc ? c + 1 : c > lc ? c - 1 : c;
+      if (n === c) continue;
+      const j = r * cols + n;
+      if ((t.sTrunk[j] as number) < 0.3)
+        t.sRim[i] = (t.sGlow[j] as number) * (0.35 + 0.65 * (t.sBase[j] as number));
     }
   }
-  for (let c = 0; c < cols; c++) {
-    t.shore[c] = Math.min(rows - 1, Math.max(0, Math.floor(waterRow[c] as number))) * cols + c;
-  }
+  for (let c = 0; c < cols; c++) t.ray[c] = smoothstep(0.35, 0.7, lattice(lat, c * 0.42 + 5, 3.3));
 }
 
 export function buildTables(
@@ -287,58 +213,52 @@ export function buildTables(
 ): RainTables {
   const n = cols * rows;
   const noise = new Uint8Array(n);
-  const phase = new Float32Array(n);
   for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      noise[r * cols + c] = Math.floor(rand4(c, r, seed, 41) * 256);
-      phase[r * cols + c] = rand4(c, r, seed, 42);
-    }
+    for (let c = 0; c < cols; c++) noise[r * cols + c] = Math.floor(rand4(c, r, seed, 41) * 256);
   }
   const colX = new Float32Array(cols);
   const rowY = new Float32Array(rows);
   for (let c = 0; c < cols; c++) colX[c] = ((c + 0.5) / cols) * C.WORLD_W;
   for (let r = 0; r < rows; r++) rowY[r] = (r + 0.5) / rows;
+  const f = (): Float32Array => new Float32Array(n);
   const t: RainTables = {
     cols,
     rows,
-    bA: new Float32Array(n),
-    bB: new Float32Array(n),
-    bC: new Float32Array(n),
-    bD: new Float32Array(n),
-    bF: new Float32Array(n),
-    bW: new Float32Array(n),
+    bA: f(),
+    bB: f(),
+    bC: f(),
+    bD: f(),
+    bF: f(),
+    bW: f(),
     wet: new Float32Array(n).fill(1),
-    sBase: new Float32Array(n),
-    sWarm: new Float32Array(n),
-    sLights: new Float32Array(n),
-    sGlow: new Float32Array(n),
-    skyM: new Float32Array(n),
-    waterM: new Float32Array(n),
-    rim: new Float32Array(n),
-    shore: new Int32Array(cols),
+    sBase: f(),
+    sTrunk: f(),
+    sGlow: f(),
+    sLamp: f(),
+    sCore: f(),
+    sRim: f(),
+    sBack: f(),
+    groundM: f(),
+    sPool: f(),
+    sWarmW: f(),
+    ray: new Float32Array(cols),
     rowHash: Float32Array.from({ length: rows }, (_, r) => rand4(r, 0, seed, 50)),
-    sHalo: new Float32Array(n),
-    lit: new Int32Array(n),
-    litCount: 0,
     gamma: buildGamma(),
     dzA: buildDrizzle(seed, 43, rows, C.DZ_A),
     dzB: buildDrizzle(seed, 44, rows, C.DZ_B),
-    dither: new Float32Array(n),
+    dither: f(),
     ditherFor: -1,
     nzA: new Float32Array(cols + 4),
     nzB: new Float32Array(cols + 4),
-    skyShape: new Float32Array(n),
-    skyRows: 0,
-    waterRow: new Float32Array(cols),
-    skyRow: new Float32Array(cols),
-    waterFrom: 0,
-    bolt: new Float32Array(n),
-    blur: new Float32Array(n),
-    glow: new Float32Array(n),
+    groundFrom: 0,
+    lampX: 0,
+    lampY: 0,
+    bolt: f(),
+    blur: f(),
+    glow: f(),
     colX,
     rowY,
     noise,
-    phase,
     lutG: new Uint16Array(C.LUT_N),
     lutR: new Uint16Array(C.LUT_N),
     lutRL: new Uint16Array(C.LUT_N),
@@ -353,7 +273,7 @@ export function buildTables(
     rowGlyphs: new Uint16Array(cols),
     rowColors: new Uint8Array(cols * 3),
   };
-  fillScene(t, lat, seed);
+  fillScene(t, lat);
   return t;
 }
 

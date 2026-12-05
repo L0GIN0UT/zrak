@@ -2,7 +2,6 @@ import type { MutableEffects } from '@asci/engine';
 import { DEFAULT_SPLIT_CELLS } from '../eye/constants';
 import { clamp01, lerp, rand4, smoothstep } from '../math';
 import type { ThemeSurface } from '../types';
-import { baseLevel, sampleLayer, sceneAssets, type Layer } from './assets';
 import * as C from './constants';
 import { lattice } from './noise';
 import { CH, wetAt, type RainState } from './state';
@@ -96,145 +95,156 @@ function drawWet(s: RainState, t: RainTables): void {
   }
 }
 
-// --- the scene: photograph, reflections, sky flash --------------------------------------------------
+/** The old bulb: now and then (seeded, a few seconds apart) it stutters for half a second. 0..1. */
+export function lampDip(s: RainState): number {
+  const slot = Math.floor(s.time / C.FLICKER_SLOT);
+  if (rand4(slot, 0, s.seed, CH.LAMP) > C.FLICKER_SHARE) return 0;
+  const u = s.time - (slot * C.FLICKER_SLOT + 1 + 3.5 * rand4(slot, 1, s.seed, CH.LAMP));
+  if (u < 0 || u > C.FLICKER_LEN) return 0;
+  const ph = u * 11;
+  return (ph - Math.floor(ph) < 0.45 ? 1 : 0.25) * (1 - u / C.FLICKER_LEN);
+}
+
+// --- the scene: the lamp in the fog, reflections, flash ---------------------------------------------
 /**
- * The lit scene. Above the water it is the photograph (static, precomputed per cell) with slowly
- * twinkling lights; on the water it is the photograph sampled through a travelling displacement
- * (the reflections shimmer more the harder it rains, and stay calm under the umbrella). A flash
- * lights the cloud layer, rims the skyline, flares the lit windows and is mirrored in the water.
+ * The lit scene. The photograph (static per cell) is the body: the lamp, its graded halo, the trunks
+ * as black silhouettes with a rim light, faint branches. Over it: a slow breathing of the halo (lows,
+ * storm), the rare flicker of the bulb, fog billows that drift sideways in a storm, the lamp's
+ * reflection on the wet ground (rippling, calmer under the umbrella). A flash turns the backdrop
+ * behind the trunks cold white-blue so that every trunk and branch is a hard silhouette, the lamp
+ * looks dim by contrast and the shadows lean the other way; the afterglow is crimson.
  */
 function drawScene(s: RainState, t: RainTables, st: Strike): void {
-  const { cols, rows, bB, bW, bC, bD, bF, colX, rowY, waterFrom, lit } = t;
-  const { sBase, sWarm, sLights, sGlow, skyM, waterM, rim, skyShape, phase, waterRow, sHalo } = t;
-  const a = sceneAssets();
-  const base = a.base[baseLevel(cols)] as Layer;
+  const { cols, rows, bB, bW, bC, bD, bF, wet, colX, rowY, groundFrom } = t;
+  const { sBase, sTrunk, sGlow, sLamp, sCore, sRim, sBack, sPool, sWarmW, ray, groundM } = t;
   const lat = s.lat;
   const time = s.time;
   const ty = s.typing;
-  const kx = cols / C.GRID.cols;
-  const ky = rows / C.GRID.rows;
-  const ax = lerp(C.WARP_X[0], C.WARP_X[1], ty) * kx;
-  const ay = lerp(C.WARP_Y[0], C.WARP_Y[1], ty) * ky;
-  const H = C.HORIZON;
+  const storm = s.storm;
   const flash = st.flash;
   const after = st.after;
-  const rumble = s.rumble;
-  const n = cols * rows;
-  // the photograph as it is: lit scene, crimson share, and the halo of the skyline over the sky
-  bB.set(sBase);
-  bW.set(sWarm);
-  const haloK = C.HALO_GAIN * (1 + 0.8 * flash + 0.3 * rumble);
-  for (let i = 0; i < n; i++) bF[i] = (sHalo[i] as number) * haloK;
-
-  // water: the photograph sampled through a travelling displacement (noise on a coarse column grid)
-  const cxk = 0.22 / kx;
-  const cyk = 0.7 / ky;
-  const dxk = 0.6 / kx;
-  const dyk = 1.3 / ky;
+  const dip = lampDip(s);
+  const H = C.HORIZON;
+  const kx = cols / C.GRID.cols;
+  // the halo breathes: slowly at rest, faster in a storm, with the lows
+  const breath =
+    0.05 * Math.sin(time * 0.37) + storm * 0.08 * Math.sin(time * 0.9 + 1) + 0.35 * s.rumble;
+  const lampDim = 1 - 0.55 * flash;
+  const rimK = 0.3 * (1 - 0.6 * flash);
+  const bill = 0.5 * storm;
+  const fogOn = storm > 0.03;
   const n1 = t.nzA;
   const n2 = t.nzB;
   const S1 = 3;
-  const S2 = 2;
   const nodes1 = Math.ceil((cols - 1) / S1) + 2;
+  const S2 = 2;
   const nodes2 = Math.ceil((cols - 1) / S2) + 2;
-  for (let r = waterFrom; r < rows; r++) {
-    const depth = clamp01(((rowY[r] as number) - H) / (1 - H));
+  for (let r = 0; r < rows; r++) {
     const rb = r * cols;
-    const rp = t.rowHash[r] as number;
-    const y1 = r * cyk + 11.3;
-    const y2 = r * dyk + time * 0.4 + 31.7;
-    const colOn = s.uGain > 0.002 && (rowY[r] as number) >= s.uy;
-    const colShift = s.tanA * ((rowY[r] as number) - s.uy);
-    for (let k = 0; k < nodes1; k++) n1[k] = lattice(lat, k * S1 * cxk + time * 0.31, y1);
-    for (let k = 0; k < nodes2; k++) n2[k] = lattice(lat, k * S2 * dxk - time * 0.5, y2);
+    const y = rowY[r] as number;
+    // fog billows: noise on coarse nodes, advected sideways by the wind
+    // (every other row: the noise is smooth across rows; calm fog is still, so no noise at all)
+    if (fogOn && (r & 1) === 0) {
+      for (let k = 0; k < nodes1; k++) {
+        n1[k] = lattice(
+          lat,
+          ((k * S1) / cols) * C.WORLD_W * 3 - s.fogX * 3 + 17,
+          y * 6 + time * 0.04 + 9,
+        );
+      }
+    }
     for (let c = 0; c < cols; c++) {
       const i = rb + c;
-      const wm = waterM[i] as number;
-      if (wm <= 0) continue;
       const k1 = (c / S1) | 0;
       const f1 = c / S1 - k1;
-      const v1 = (n1[k1] as number) * (1 - f1) + (n1[k1 + 1] as number) * f1;
+      const v = fogOn ? (n1[k1] as number) * (1 - f1) + (n1[k1 + 1] as number) * f1 : 0.5;
+      const lamp = sLamp[i] as number;
+      const gl = sGlow[i] as number;
+      let b = sBase[i] as number;
+      b *= 1 + breath * (0.25 + 0.75 * lamp);
+      b *= 1 - dip * (0.1 + 0.5 * (sCore[i] as number) + 0.2 * lamp);
+      if (fogOn) b *= 1 + bill * (v - 0.5) * 2 * (0.3 + gl);
+      b *= lampDim * (1 - 0.3 * (1 - (wet[i] as number)));
+      b += (sRim[i] as number) * rimK;
+      if (b > 0.8) b = 0.8 + (b - 0.8) * 0.3;
+      const core = (sCore[i] as number) * (1 - Math.min(1, (sTrunk[i] as number) * 2));
+      if (core > 0.05) b = Math.max(b, 1.05 * core * (1 - dip * 0.7) * (1 - 0.3 * flash));
+      bB[i] = b;
+      bW[i] = sWarmW[i] as number;
+      if (storm > 0.02) {
+        const m = smoothstep(0.4, 0.8, v);
+        bF[i] =
+          m * storm * (0.05 + 0.3 * gl) * (1 - 0.9 * (sTrunk[i] as number)) * (wet[i] as number);
+      }
+    }
+  }
+
+  // the lamp's reflection on the wet ground: a broken, rippling column
+  const ax = (4 + 6 * ty) * kx;
+  const cal = s.uGain > 0.002;
+  const lcol = (t.lampX / C.WORLD_W) * cols;
+  const pc0 = Math.max(0, Math.floor(lcol - 0.28 * cols * 0.5));
+  const pc1 = Math.min(cols, Math.ceil(lcol + 0.28 * cols * 0.5));
+  const pk0 = pc0 >> 1;
+  const pk1 = Math.min(nodes2, (pc1 >> 1) + 2);
+  for (let r = groundFrom; r < rows; r++) {
+    const rb = r * cols;
+    const y = rowY[r] as number;
+    const depth = clamp01((y - H) / (1 - H));
+    const rp = t.rowHash[r] as number;
+    const y2 = r * 1.3 + time * 0.4 + 31.7;
+    for (let k = pk0; k < pk1; k++) {
+      n2[k] = lattice(lat, ((k * S2) / cols) * C.WORLD_W * 5 - time * 0.5, y2);
+    }
+    const colShift = s.tanA * (y - s.uy);
+    for (let c = pc0; c < pc1; c++) {
+      const i = rb + c;
+      if ((groundM[i] as number) <= 0) continue;
       const k2 = c >> 1;
       const f2 = c * 0.5 - k2;
       const v2 = (n2[k2] as number) * (1 - f2) + (n2[k2 + 1] as number) * f2;
-      // reflections straight below the umbrella ripple a little calmer, in a column as narrow as the zone
       let calm = 1;
-      if (colOn) {
+      if (cal && y >= s.uy) {
         const dd = Math.abs((colX[c] as number) - colShift - s.ux);
         if (dd < C.DOME_R)
           calm = 1 - 0.5 * s.uGain * (1 - smoothstep(C.DOME_R - C.DOME_EDGE, C.DOME_R, dd));
       }
-      const amp = (0.25 + 0.75 * depth) * calm;
-      const m = sampleLayer(
-        base,
-        (c + 0.5 + (v1 - 0.5) * 2 * ax * amp) / cols,
-        (r + 0.5 + (v2 - 0.5) * 2 * ay * amp) / rows,
-      );
-      // sparkle: the displaced image brightens where the surface tilts toward the viewer
-      const sp = 1 + (v2 - 0.5) * 0.7 * amp * (0.4 + ty);
-      // broken dashes that drift along the rows
+      let j = c + Math.round((v2 - 0.5) * ax * (0.4 + depth) * calm);
+      j = j < 0 ? 0 : j >= cols ? cols - 1 : j;
       const du = c * 0.31 + time * (0.25 + 0.5 * rp) + rp * 23;
-      const dash = du - Math.floor(du) < 0.6 ? 1 : 0.4;
-      const mm = m * sp * (1 - (1 - dash) * (0.35 + 0.4 * depth));
-      const b0 = bB[i] as number;
-      bB[i] = b0 + (mm - b0) * wm;
+      const dash = du - Math.floor(du) < 0.6 ? 1 : 0.45;
+      let m = (sPool[rb + j] as number) * dash * (0.5 + 0.5 * v2) * 1.0;
+      m *= (1 - dip * 0.5) * lampDim * (1 + 0.3 * ty) * (1 - 0.9 * (sTrunk[i] as number));
+      if (m > (bB[i] as number)) {
+        bB[i] = m > 1 ? 1 : m;
+        bW[i] = 0.85;
+      }
     }
   }
 
-  // the shoreline: one continuous dim line
-  for (let c = 0; c < cols; c++) {
-    const i = t.shore[c] as number;
-    if ((bB[i] as number) < 0.3) bB[i] = 0.3;
-  }
-
-  // lights: a few twinkle slowly, all pulse with the lows
-  for (let k = 0; k < t.litCount; k++) {
-    const i = lit[k] as number;
-    const ph = phase[i] as number;
-    let g = 0;
-    if (ph < C.TWINKLE_SHARE) g += C.TWINKLE_DEPTH * Math.sin(time * (0.5 + ph * 5) + ph * 40);
-    if (rumble > 0.01) g += 0.4 * rumble * Math.sin(time * (7 + ph * 9) + ph * 31);
-    if (g !== 0) bB[i] = (bB[i] as number) * (1 + (sLights[i] as number) * g);
-  }
-
   if (flash <= 0.005 && after <= 0.005) return;
-  // a flash lifts the lit scene slightly, lights the cloud layer, rims the skyline and is mirrored
-  // in the water; the afterglow is crimson
-  const lightK = 1 + C.FLASH_LIFT * flash + 0.45 * after;
-  const sx = s.lX;
-  const skyRows = t.skyRows;
-  for (let i = 0; i < n; i++) {
-    if ((skyM[i] as number) < 1) bB[i] = (bB[i] as number) * lightK;
+  const sgn = s.lX < t.lampX ? 1 : -1;
+  const envC = t.nzB;
+  for (let c = 0; c < cols; c++) {
+    const d = ((colX[c] as number) - s.lX) / 0.6;
+    envC[c] = 0.5 + 0.5 * Math.exp(-d * d);
   }
   for (let r = 0; r < rows; r++) {
-    const depth = clamp01(((rowY[r] as number) - H) / (1 - H));
+    const top = 1 - 0.35 * (r / rows);
+    const shift = Math.round(r * 0.18 * sgn);
     for (let c = 0; c < cols; c++) {
       const i = r * cols + c;
-      const sm = skyM[i] as number;
-      const wm = waterM[i] as number;
-      const x = colX[c] as number;
-      if (sm > 0 && r < skyRows) {
-        const d = (x - sx) / 0.5;
-        const env = 0.35 + 0.65 * Math.exp(-d * d);
-        const top = 1 - 0.4 * (r / Math.max(1, t.skyRow[c] as number));
-        bD[i] =
-          (bD[i] as number) +
-          flash * sm * (0.02 + 0.36 * (skyShape[i] as number) * env * top + 0.04 * env);
-        bC[i] = (bC[i] as number) + after * sm * (0.1 + 0.55 * (sGlow[i] as number));
-      }
-      const rm = rim[i] as number;
-      if (rm > 0) bD[i] = (bD[i] as number) + flash * C.FLASH_RIM * rm;
-      if (wm > 0) {
-        // the sky mirrored in the water: the cloud layer, with the buildings as dark gaps
-        const mr = Math.floor(2 * (waterRow[c] as number) - r - 1);
-        if (mr >= 0 && mr < skyRows) {
-          const j = mr * cols + c;
-          const d = (x - sx) / 0.5;
-          const env = 0.35 + 0.65 * Math.exp(-d * d);
-          const refl = (skyM[j] as number) * (skyShape[j] as number) * env;
-          bD[i] = (bD[i] as number) + flash * C.FLASH_WATER * refl * (1 - 0.5 * depth) * wm;
-        }
-        bC[i] = (bC[i] as number) + after * 0.4 * (sGlow[i] as number) * wm;
+      const back = sBack[i] as number;
+      const occ = Math.min(1, (sTrunk[i] as number) * 2);
+      if (back > 0) {
+        const env = envC[c] as number;
+        const cc = (((c + shift) % cols) + cols) % cols;
+        const streak = 1 - 0.3 * (ray[cc] as number);
+        bD[i] = (bD[i] as number) + flash * back * 0.85 * env * top * streak * (1 - occ);
+        bC[i] = (bC[i] as number) + after * back * (1 - occ) * (0.08 + 0.5 * (sGlow[i] as number));
+      } else {
+        bD[i] = (bD[i] as number) + flash * 0.1 * (1 - occ);
+        bC[i] = (bC[i] as number) + after * 0.25 * (sGlow[i] as number) * (1 - occ);
       }
     }
   }
@@ -270,31 +280,8 @@ function drawDrizzle(s: RainState, t: RainTables, light: number): void {
       const d =
         gA * (dzA[rowA + (u & MW)] as number) + gB * (dzB[rowB + ((u + 97) & MW)] as number);
       if (d > 0) {
-        bA[i] = (bA[i] as number) + d * gain * (C.DRIZZLE_LIT + 0.9 * gl) * (wet[i] as number);
+        bA[i] = (bA[i] as number) + d * gain * (C.DRIZZLE_LIT + 4 * gl) * (wet[i] as number);
       }
-    }
-  }
-}
-
-// --- mist -------------------------------------------------------------------------------------------
-function drawMist(s: RainState, t: RainTables): void {
-  if (s.storm < 0.02) return;
-  const { cols, rows, bF, colX, rowY, wet, sGlow } = t;
-  const H = C.HORIZON;
-  const r0 = Math.max(0, Math.floor((H - 0.06) * rows));
-  const r1 = Math.min(rows - 1, Math.ceil((H + 0.3) * rows));
-  for (let r = r0; r <= r1; r++) {
-    const y = rowY[r] as number;
-    const wy = smoothstep(H - 0.06, H + 0.01, y) * (1 - smoothstep(H + 0.08, H + 0.3, y));
-    if (wy <= 0) continue;
-    for (let c = 0; c < cols; c++) {
-      const x = colX[c] as number;
-      const mn = lattice(s.lat, x * 4 + s.mistT * 0.2, y * 16 + s.mistT * 0.4 + 60);
-      const m = smoothstep(0.42, 0.85, mn);
-      const i = r * cols + c;
-      bF[i] =
-        (bF[i] as number) +
-        m * wy * s.storm * (0.1 + 0.3 * (sGlow[i] as number)) * (wet[i] as number);
     }
   }
 }
@@ -316,6 +303,16 @@ function drawStreaks(s: RainState, t: RainTables, light: number): void {
     const hx = s.px[i] as number;
     const hy = s.py[i] as number;
     const gy = s.pgy[i] as number;
+    // far from the light a streak is invisible: skip it
+    const cH = Math.floor((hx / C.WORLD_W) * cols);
+    const rH = Math.floor(Math.min(hy, gy) * rows);
+    const cT = Math.floor(((hx - s.sinA * len) / C.WORLD_W) * cols);
+    const rT = Math.floor(Math.min(hy - s.cosA * len, gy) * rows);
+    const glH =
+      cH >= 0 && cH < cols && rH >= 0 && rH < rows ? (sGlow[rH * cols + cH] as number) : 0;
+    const glT =
+      cT >= 0 && cT < cols && rT >= 0 && rT < rows ? (sGlow[rT * cols + cT] as number) : 0;
+    if (glH < 0.012 && glT < 0.012) continue;
     const n = Math.max(2, Math.ceil(len * rows));
     const step = len / n;
     for (let k = 0; k <= n; k++) {
@@ -330,7 +327,7 @@ function drawStreaks(s: RainState, t: RainTables, light: number): void {
       const u = 1 - k / (n + 1);
       // near streaks always catch some light; the mid ones mostly where the air is lit
       const gl = sGlow[ri * cols + ci] as number;
-      const lit = near ? 0.9 + 0.7 * gl : 0.72 + 0.9 * gl;
+      const lit = near ? 6.5 * gl : 5 * gl;
       const v = peak * 0.6 * u ** 1.1 * (wet[ri * cols + ci] as number) * lit;
       if (v > 0.002) {
         splat(bA, cols, rows, fc, fr, v, false);
@@ -345,7 +342,7 @@ function drawStreaks(s: RainState, t: RainTables, light: number): void {
 
 /** Rings on the water: bright where the surface reflects a light, a hint elsewhere. */
 function drawRipples(s: RainState, t: RainTables): void {
-  const { cols, rows, bF, colX, rowY, wet, sBase, waterM } = t;
+  const { cols, rows, bF, colX, rowY, wet, sPool, groundM } = t;
   for (let k = 0; k < C.MAX_RIPPLES; k++) {
     const age = s.rage[k] as number;
     if (age < 0) continue;
@@ -376,22 +373,26 @@ function drawRipples(s: RainState, t: RainTables): void {
         const v = open * (g1 * g1 + 0.45 * g2 * g2);
         if (v < 0.01) continue;
         const i = r * cols + c;
-        const catchLight = 0.5 + 1.4 * (sBase[i] as number);
+        const catchLight = 0.15 + 1.9 * (sPool[i] as number);
         bF[i] =
-          (bF[i] as number) + v * 0.8 * catchLight * (wet[i] as number) * (waterM[i] as number);
+          (bF[i] as number) + v * 0.8 * catchLight * (wet[i] as number) * (groundM[i] as number);
       }
     }
   }
 }
 
 function drawSplashes(s: RainState, t: RainTables): void {
-  const { cols, rows, bA } = t;
+  const { cols, rows, bA, sGlow } = t;
   for (let k = 0; k < C.MAX_SPLASH; k++) {
     const age = s.sage[k] as number;
     if (age < 0) continue;
-    const v = 0.95 * (1 - age / C.SPLASH_LIFE);
     const x = s.sx[k] as number;
     const y = s.sy[k] as number;
+    const ci = Math.floor((x / C.WORLD_W) * cols);
+    const ri = Math.floor(y * rows);
+    // a splash is seen where the light is
+    const gl = ci >= 0 && ci < cols && ri >= 0 && ri < rows ? (sGlow[ri * cols + ci] as number) : 0;
+    const v = 0.95 * (1 - age / C.SPLASH_LIFE) * Math.min(1, 0.08 + 2.2 * gl);
     splat(bA, cols, rows, (x / C.WORLD_W) * cols - 0.5, y * rows - 0.5, v, false);
     splat(
       bA,
@@ -447,6 +448,11 @@ function drawUmbrella(s: RainState, t: RainTables, light: number): void {
       const tx = ((s.dvx[k] as number) / C.WORLD_W) * cols * 0.05;
       const ty = (s.dvy[k] as number) * rows * 0.05;
       splat(bA, cols, rows, x, y, v0 * 0.85 * f, false);
+      const ci = Math.round(x);
+      const ri = Math.round(y);
+      const lit =
+        ci >= 0 && ci < cols && ri >= 0 && ri < rows ? (t.sGlow[ri * cols + ci] as number) : 0;
+      if (lit > 0.1) splat(bA, cols, rows, x + 1, y, v0 * 0.7 * f, false);
       splat(bA, cols, rows, x - tx, y - ty, v0 * 0.6 * f, false);
       splat(bA, cols, rows, x - 2 * tx, y - 2 * ty, v0 * 0.45 * f, false);
       splat(bA, cols, rows, x - 3 * tx, y - 3 * ty, v0 * 0.25 * f, false);
@@ -506,7 +512,7 @@ function boxV(
 /** The bolt: a thin clean path drawn into the sky only (its glow stops at the skyline). */
 function drawBolt(s: RainState, t: RainTables, st: Strike): void {
   if (st.bolt <= 0) return;
-  const { cols, rows, bolt, blur, glow, bD, skyM, rim } = t;
+  const { cols, rows, bolt, blur, glow, bD, sBack, sTrunk } = t;
   let minC = cols;
   let maxC = -1;
   for (let i = 0; i < C.BOLT_POINTS; i++) {
@@ -517,7 +523,7 @@ function drawBolt(s: RainState, t: RainTables, st: Strike): void {
   const c0 = Math.max(0, Math.floor(minC) - 6);
   const c1 = Math.min(cols - 1, Math.ceil(maxC) + 6);
   const r0 = 0;
-  const r1 = Math.min(rows - 1, t.skyRows + 2);
+  const r1 = Math.min(rows - 1, Math.ceil(0.8 * rows));
   for (let r = r0; r <= r1; r++) bolt.fill(0, r * cols + c0, r * cols + c1 + 1);
   for (let i = 0; i < C.BOLT_POINTS - 1; i++) {
     const w = s.bw[i] as number;
@@ -537,7 +543,7 @@ function drawBolt(s: RainState, t: RainTables, st: Strike): void {
   for (let r = r0; r <= r1; r++) {
     for (let c = c0; c <= c1; c++) {
       const i = r * cols + c;
-      const sky = Math.max(skyM[i] as number, rim[i] as number);
+      const sky = (sBack[i] as number) * (1 - Math.min(1, (sTrunk[i] as number) * 2));
       if (sky <= 0) continue;
       const v = Math.max(bolt[i] as number, (glow[i] as number) * 0.9);
       bD[i] = Math.max(bD[i] as number, v * sky);
@@ -697,7 +703,6 @@ export function renderRain(s: RainState, surface: ThemeSurface, fx: MutableEffec
   drawWet(s, t);
   drawScene(s, t, st);
   drawDrizzle(s, t, light);
-  drawMist(s, t);
   drawStreaks(s, t, light);
   drawRipples(s, t);
   drawSplashes(s, t);
