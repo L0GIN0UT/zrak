@@ -68,6 +68,7 @@ describe('sizes before saving', () => {
     mediaBytes: 100e6,
     limitBytes: 200 * 2 ** 20,
     htmlLimitBytes: 64 * 2 ** 20,
+    exeBytes: 12e6,
   };
   it('the page is base64 plus the player, and has its own, lower limit', () => {
     const s = shareSizes(info, 900_000);
@@ -76,6 +77,12 @@ describe('sizes before saving', () => {
     expect(s.html.bytes).toBeGreaterThan(133e6);
     expect(shareSizes({ ...info, mediaBytes: 30e6 }, 900_000).html.ok).toBe(true);
     expect(shareSizes({ ...info, mediaBytes: 250 * 2 ** 20 }, 0).zrak.ok).toBe(false);
+  });
+  it('a program is this program plus the setup; a code theme has no page', () => {
+    expect(shareSizes(info, 0).exe.bytes).toBeGreaterThan(112e6);
+    expect(shareSizes({ ...info, mediaBytes: 250 * 2 ** 20 }, 0).exe.ok).toBe(false);
+    expect(shareSizes({ ...info, kind: 'code', mediaBytes: 4000 }, 0).html.ok).toBe(false);
+    expect(shareSizes({ ...info, kind: 'code', mediaBytes: 4000 }, 0).zrak.ok).toBe(true);
   });
 });
 

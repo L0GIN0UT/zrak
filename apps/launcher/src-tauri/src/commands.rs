@@ -35,6 +35,8 @@ pub struct LaunchFlags {
 enum Role {
     Launcher,
     Theme,
+    /// A shared program: one setup in a resizable window.
+    Player,
 }
 
 #[derive(Serialize)]
@@ -53,29 +55,39 @@ pub struct LaunchInfo {
     theme: Option<String>,
     /// Something the user should be told (wallpaper mode failed to start, say).
     notice: Option<String>,
+    /// A player: the name of the setup it shows.
+    player_name: Option<String>,
 }
 
 #[tauri::command]
 pub fn launch_info(
+    app: AppHandle,
     window: WebviewWindow,
     flags: State<'_, LaunchFlags>,
     notice: State<'_, Notice>,
     runs: State<'_, Runs>,
 ) -> LaunchInfo {
     let run = runs.by_label(window.label());
+    let player = crate::player::state(&app).filter(|_| run.is_none());
     LaunchInfo {
         role: if run.is_some() {
             Role::Theme
+        } else if player.is_some() {
+            Role::Player
         } else {
             Role::Launcher
         },
-        theme_id: run.as_ref().map(|r| r.theme_id.clone()),
+        theme_id: run
+            .as_ref()
+            .map(|r| r.theme_id.clone())
+            .or_else(|| player.as_ref().map(|p| p.theme_id.clone())),
         wallpaper: run.as_ref().is_some_and(|r| r.kind == RunKind::Wallpaper),
         monitor: run.as_ref().and_then(|r| r.monitor()),
         selftest: flags.selftest,
         debug_marker: flags.debug_marker,
         theme: flags.theme.clone(),
         notice: notice.get(),
+        player_name: player.as_ref().map(|p| p.name.clone()),
     }
 }
 

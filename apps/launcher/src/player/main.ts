@@ -107,7 +107,7 @@ function ownSource(header: SetupHeader) {
   };
   const style = normalizeOwnStyle(header.style);
   const links = normalizeLinks(header.links) ?? defaultLinks();
-  return () => Promise.resolve({ info, style, links });
+  return () => Promise.resolve({ info, code: null, style, links });
 }
 
 async function main(): Promise<void> {

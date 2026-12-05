@@ -148,6 +148,9 @@ mod disabled {
             || cli.export_spike_spec.is_some()
             || cli.convert_check.is_some()
             || cli.convert_check_spec.is_some()
+            || cli.make_player.is_some()
+            || cli.make_player_from.is_some()
+            || cli.player_marker.is_some()
             || cli.debug_marker
         {
             fail(

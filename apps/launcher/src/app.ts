@@ -339,6 +339,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
               missing: i.own.missing,
               style: i.own.style,
               links: i.own.links,
+              ...(i.own.code ? { code: i.own.code } : {}),
             },
           ]
         : [],

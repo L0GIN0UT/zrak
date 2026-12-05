@@ -36,9 +36,11 @@
         "img-src": "'self' blob: http://asciprev.localhost",
         "media-src": "'self' blob: http://asciprev.localhost",
         "connect-src": "ipc: http://ipc.localhost",
+        "frame-src": "'self'",
+        "worker-src": "blob:",
         "object-src": "'none'",
         "base-uri": "'none'",
-        "frame-ancestors": "'none'",
+        "frame-ancestors": "'self'",
         "form-action": "'none'"
       },
       "devCsp": {
@@ -49,6 +51,8 @@
         "img-src": "'self' blob: http://asciprev.localhost",
         "media-src": "'self' blob: http://asciprev.localhost",
         "connect-src": "ipc: http://ipc.localhost ws://127.0.0.1:1420 http://127.0.0.1:1420",
+        "frame-src": "'self'",
+        "worker-src": "blob:",
         "object-src": "'none'",
         "base-uri": "'none'"
       }

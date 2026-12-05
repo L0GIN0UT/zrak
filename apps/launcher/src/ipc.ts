@@ -1,7 +1,13 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import { AUDIO_BANDS } from '@asci/themes';
+import { AUDIO_BANDS, type ThemeReaction } from '@asci/themes';
 import type { SourceInfo } from './convert/backend';
-import { normalizeOwnStyle, parseOwnList, type OwnStyle, type OwnView } from './model/own';
+import {
+  normalizeOwnStyle,
+  parseCodeMeta,
+  parseOwnList,
+  type OwnStyle,
+  type OwnView,
+} from './model/own';
 import { defaultLinks, normalizeLinks, type ReactionLink } from './model/reactions';
 import { parseSummary, type SetupKind, type SetupSummary, type ShareInfo } from './model/setup';
 import type { ZoneConfig } from './model/zones';
@@ -24,7 +30,7 @@ export const invokeApp = invoke;
 /** How the Rust side was started; decides nothing in the page except what it reports. */
 export interface LaunchInfo {
   /** The launcher window, or a theme window (separate window or wallpaper). */
-  role: 'launcher' | 'theme';
+  role: 'launcher' | 'theme' | 'player';
   /** Theme windows: which theme to run. */
   themeId: string | null;
   /** This theme window is a wallpaper. */
@@ -38,6 +44,8 @@ export interface LaunchInfo {
   theme: string | null;
   /** Something the user should be told, e.g. why wallpaper mode did not start. */
   notice: string | null;
+  /** A player (a shared program): the name of the setup it shows. */
+  playerName?: string | null;
 }
 
 /** Aggregate frame statistics the page pushes to Rust (no input data, only render numbers). */
@@ -424,17 +432,20 @@ export async function setupShareInfo(id: string): Promise<ShareInfo> {
   const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
   const kind = raw['kind'];
   return {
-    kind: (kind === 'image' || kind === 'video' ? kind : 'builtin') satisfies SetupKind,
+    kind: (kind === 'image' || kind === 'video' || kind === 'code'
+      ? kind
+      : 'builtin') satisfies SetupKind,
     mediaBytes: num(raw['mediaBytes']),
     limitBytes: num(raw['limitBytes']),
     htmlLimitBytes: num(raw['htmlLimitBytes']),
+    exeBytes: num(raw['exeBytes']),
   };
 }
 
 /** Save dialog and write, both in Rust; null when the user cancels. */
 export async function setupExport(
   id: string,
-  format: 'zrak' | 'html',
+  format: 'zrak' | 'html' | 'exe',
   name: string,
   template: string | null,
   output: string,
@@ -484,15 +495,42 @@ export const ownLinksSet = (id: string, links: readonly ReactionLink[]): Promise
   invoke<undefined>('own_links_set', { id, links });
 
 /** The entry's source (token, preview URL), look and links; rejects `source-gone: ...` when the file is gone. */
-export async function ownOpen(
-  id: string,
-): Promise<{ info: SourceInfo; style: OwnStyle; links: ReactionLink[] }> {
-  const raw = await invoke<{ info: SourceInfo; style: unknown; links?: unknown }>('own_open', {
-    id,
-  });
+export interface OwnOpened {
+  /** The picture or video; null for a code theme. */
+  info: SourceInfo | null;
+  /** The source of a code theme and what its manifest declares; null for a picture or video. */
+  code: { source: string; reacts: ThemeReaction[] } | null;
+  style: OwnStyle;
+  links: ReactionLink[];
+}
+
+export async function ownOpen(id: string): Promise<OwnOpened> {
+  const raw = await invoke<{
+    info?: SourceInfo;
+    codeSource?: unknown;
+    code?: unknown;
+    style: unknown;
+    links?: unknown;
+  }>('own_open', { id });
+  const meta = parseCodeMeta(raw.code);
   return {
-    info: raw.info,
+    info: raw.info ?? null,
+    code:
+      typeof raw.codeSource === 'string' && meta
+        ? { source: raw.codeSource, reacts: meta.reacts }
+        : null,
     style: normalizeOwnStyle(raw.style),
     links: normalizeLinks(raw.links) ?? defaultLinks(),
   };
 }
+
+/** The player's «На обои» / «Вернуть обои»; the shell adds the tray (the way out) when needed. */
+export const playerWallpaper = (on: boolean): Promise<void> =>
+  invoke<undefined>('player_wallpaper', { on });
+
+export const playerFullscreen = (on: boolean): Promise<void> =>
+  invoke<undefined>('player_fullscreen', { on });
+
+/** What the scene of a player is doing (`running`, `failed: ...`); only checks read it. */
+export const playerStatus = (scene: string): Promise<void> =>
+  invoke<undefined>('player_status', { scene });

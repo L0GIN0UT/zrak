@@ -861,6 +861,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     let app = window.app_handle();
     let main = window.label() == "main";
     match event {
+        // A player has nothing to ask: closing its window ends the program (and its wallpaper).
+        WindowEvent::CloseRequested { .. } if main && crate::player::is_active(app) => quit(app),
         WindowEvent::CloseRequested { api, .. } if main => {
             if on_launcher_close_request(app) != CloseStep::Allow {
                 api.prevent_close();

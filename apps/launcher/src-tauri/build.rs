@@ -54,6 +54,10 @@ const APP_COMMANDS: &[&str] = &[
     "setup_export",
     "setup_import_confirm",
     "setup_import_cancel",
+    // A shared program (a setup with this exe around it): wallpaper switch and a status for checks.
+    "player_wallpaper",
+    "player_status",
+    "player_fullscreen",
 ];
 
 /// What only a spike build adds: diagnostics, the transport spike and the converter check (which

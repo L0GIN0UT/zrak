@@ -18,7 +18,7 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 use crate::lifecycle;
 use crate::media::{self, DialogLabels, MediaKind};
-use crate::own::{self, OwnEntry, OwnStyle, OwnView};
+use crate::own::{self, CodeMeta, OwnEntry, OwnStyle, OwnView};
 use crate::settings::SettingsStore;
 use crate::util::{lock, CmdResult};
 
@@ -30,6 +30,8 @@ const MAX_HEADER: usize = 64 * 1024;
 pub const MAX_MEDIA: u64 = 200 * 1024 * 1024;
 /// Largest media inlined into an HTML page (base64 plus decoding in the browser).
 pub const MAX_HTML_MEDIA: u64 = 64 * 1024 * 1024;
+/// Largest source a code theme may have.
+pub const MAX_CODE: u64 = 512 * 1024;
 const MAX_TEMPLATE: usize = 8 * 1024 * 1024;
 const MAX_LINKS: usize = 24;
 const PLACEHOLDER: &str = "<!--ZRAK:SETUP-->";
@@ -94,6 +96,9 @@ pub enum Body {
         links: Option<Vec<Value>>,
         media: Range<usize>,
     },
+    /// A theme written as JavaScript. Nothing here is evaluated: the manifest (`meta`) is what the
+    /// user is told before the first run, and the code runs only in the page's sandbox.
+    Code { meta: CodeMeta, code: Range<usize> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,6 +148,41 @@ pub fn header_value(
     Value::Object(h)
 }
 
+/// The header of a code setup: the manifest travels in the header, the source is the body.
+pub fn header_code(name: &str, meta: &CodeMeta, len: u64) -> Value {
+    json!({
+        "formatVersion": FORMAT_VERSION,
+        "name": name,
+        "kind": "code",
+        "code": { "length": len, "reacts": meta.reacts, "grid": { "cols": meta.cols, "rows": meta.rows } },
+    })
+}
+
+/// The text of a code theme must be real text: not empty, within the limit, UTF-8, no NUL.
+pub fn validate_code_text(b: &[u8]) -> CmdResult<()> {
+    if b.is_empty() || b.len() as u64 > MAX_CODE {
+        return Err(bad("too-large", "the code is empty or over the limit"));
+    }
+    match std::str::from_utf8(b) {
+        Ok(t) if !t.contains('\0') => Ok(()),
+        _ => Err(bad("bad-code", "the code is not text")),
+    }
+}
+
+/// Reads a stored code theme (the file the app wrote into its own folder).
+pub fn read_code_file(path: &Path) -> CmdResult<String> {
+    let meta = std::fs::metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .ok_or_else(|| bad("source-gone", "the file does not exist any more"))?;
+    if meta.len() > MAX_CODE {
+        return Err(bad("too-large", "the code is over the limit"));
+    }
+    let bytes = std::fs::read(path).map_err(|_| bad("unreadable", "the file cannot be read"))?;
+    validate_code_text(&bytes)?;
+    String::from_utf8(bytes).map_err(|_| bad("bad-code", "the code is not text"))
+}
+
 /// A container: magic, header length, header, media.
 pub fn encode(header: &Value, media: &[u8]) -> Vec<u8> {
     let head = serde_json::to_vec(header).unwrap_or_default();
@@ -156,6 +196,11 @@ pub fn encode(header: &Value, media: &[u8]) -> Vec<u8> {
 
 /// A container for an own entry. The entry's path is never read into the header.
 pub fn container_for_entry(entry: &OwnEntry, bytes: &[u8]) -> CmdResult<Vec<u8>> {
+    if let Some(meta) = &entry.code {
+        validate_code_text(bytes)?;
+        let h = header_code(&entry.name, meta, bytes.len() as u64);
+        return Ok(encode(&h, bytes));
+    }
     let sniffed =
         sniff(bytes).ok_or_else(|| bad("unsupported", "this file type cannot be shared"))?;
     if bytes.len() as u64 > MAX_MEDIA {
@@ -377,8 +422,93 @@ pub fn parse(bytes: &[u8]) -> CmdResult<Setup> {
                 },
             })
         }
+        Some("code") => {
+            let c = h
+                .get("code")
+                .and_then(Value::as_object)
+                .ok_or_else(|| bad("damaged", "the setup has no code"))?;
+            let length = c
+                .get("length")
+                .and_then(Value::as_u64)
+                .filter(|n| *n > 0)
+                .ok_or_else(|| bad("damaged", "the code length is not valid"))?;
+            if length > MAX_CODE {
+                return Err(bad("too-large", "the code is over the limit"));
+            }
+            let length = length as usize;
+            if length > rest {
+                return Err(bad("truncated", "the file ends inside the code"));
+            }
+            if length < rest {
+                return Err(bad("damaged", "unexpected data after the code"));
+            }
+            validate_code_text(&bytes[body_at..])?;
+            Ok(Setup {
+                name,
+                body: Body::Code {
+                    meta: meta_from(c.get("reacts"), c.get("grid"))?,
+                    code: body_at..bytes.len(),
+                },
+            })
+        }
         _ => Err(bad("damaged", "the setup kind is not known")),
     }
+}
+
+/// The manifest of a code theme: declared reactions (known names, each once) and the card's grid.
+fn meta_from(reacts: Option<&Value>, grid: Option<&Value>) -> CmdResult<CodeMeta> {
+    let wrong = || {
+        bad(
+            "bad-look",
+            "the code theme declares something the app does not offer",
+        )
+    };
+    let mut meta = CodeMeta::default();
+    if let Some(r) = reacts.filter(|v| !v.is_null()) {
+        let list = r.as_array().ok_or_else(wrong)?;
+        meta.reacts = list
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned).ok_or_else(wrong))
+            .collect::<Result<_, _>>()?;
+    }
+    if let Some(g) = grid.filter(|v| !v.is_null()) {
+        let o = g.as_object().ok_or_else(wrong)?;
+        let num = |k: &str| {
+            o.get(k)
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(wrong)
+        };
+        meta.cols = num("cols")?;
+        meta.rows = num("rows")?;
+    }
+    meta.validate().map_err(|_| wrong())?;
+    Ok(meta)
+}
+
+/// A bare `.js` file: the whole file is the code, and an optional first line
+/// `// zrak-scene: {"name": "...", "reacts": ["pointer"], "grid": {"cols": 120, "rows": 50}}` is the
+/// manifest. The line is read as JSON, never run.
+pub fn parse_js(bytes: &[u8], stem: &str) -> CmdResult<Setup> {
+    validate_code_text(bytes)?;
+    let text = String::from_utf8_lossy(bytes);
+    let first = text.lines().next().unwrap_or("");
+    let manifest: Value = match first.strip_prefix("// zrak-scene:") {
+        Some(rest) => serde_json::from_str(rest.trim())
+            .map_err(|_| bad("bad-code", "the manifest line is not valid JSON"))?,
+        None => json!({}),
+    };
+    let name = match manifest.get("name") {
+        Some(v) => name_from(Some(v))?,
+        None => name_from(Some(&json!(stem)))?,
+    };
+    Ok(Setup {
+        name,
+        body: Body::Code {
+            meta: meta_from(manifest.get("reacts"), manifest.get("grid"))?,
+            code: 0..bytes.len(),
+        },
+    })
 }
 
 // ---- HTML page ----
@@ -464,29 +594,47 @@ pub struct SetupSummary {
     /// `None` = never edited (the page applies its default list).
     pub links: Option<Vec<Value>>,
     pub bytes: u64,
+    /// What a code setup declares it reacts to (empty for the other kinds).
+    pub reacts: Vec<String>,
 }
 
-fn read_limited(path: &Path) -> CmdResult<Vec<u8>> {
+fn read_limited(path: &Path, limit: u64) -> CmdResult<Vec<u8>> {
     let meta =
         std::fs::metadata(path).map_err(|_| bad("unreadable", "the file cannot be opened"))?;
     if !meta.is_file() {
         return Err(bad("unreadable", "this is not a file"));
     }
-    if meta.len() > MAX_MEDIA + MAX_HEADER as u64 + 12 {
+    if meta.len() > limit {
         return Err(bad("too-large", "the file is over the setup limit"));
     }
     std::fs::read(path).map_err(|_| bad("unreadable", "the file cannot be read"))
 }
 
+/// A setup file or a bare `.js` theme, read and checked (nothing is evaluated or copied).
+fn load_setup(path: &Path) -> CmdResult<(Vec<u8>, Setup)> {
+    if media::ext_of(path) == "js" {
+        let bytes = read_limited(path, MAX_CODE)?;
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let setup = parse_js(&bytes, &stem)?;
+        return Ok((bytes, setup));
+    }
+    let bytes = read_limited(path, MAX_MEDIA + MAX_HEADER as u64 + 12)?;
+    let setup = parse(&bytes)?;
+    Ok((bytes, setup))
+}
+
 /// Reads and checks `path`, remembers it for `setup_import_confirm`, describes it.
 pub fn stage(app: &AppHandle, path: &Path) -> CmdResult<SetupSummary> {
-    let bytes = read_limited(path)?;
-    let setup = parse(&bytes)?;
+    let (bytes, setup) = load_setup(path)?;
     let token = media::new_token();
     *lock(&app.state::<SetupState>().staged) = Some((token.clone(), path.to_path_buf()));
-    let (kind, theme_id, links) = match setup.body {
-        Body::Builtin { theme_id } => ("builtin", Some(theme_id), None),
-        Body::Media { sniffed, links, .. } => (kind_text(sniffed.kind), None, links),
+    let (kind, theme_id, links, reacts) = match setup.body {
+        Body::Builtin { theme_id } => ("builtin", Some(theme_id), None, Vec::new()),
+        Body::Media { sniffed, links, .. } => (kind_text(sniffed.kind), None, links, Vec::new()),
+        Body::Code { meta, .. } => ("code", None, None, meta.reacts),
     };
     Ok(SetupSummary {
         token,
@@ -495,6 +643,7 @@ pub fn stage(app: &AppHandle, path: &Path) -> CmdResult<SetupSummary> {
         theme_id,
         links,
         bytes: bytes.len() as u64,
+        reacts,
     })
 }
 
@@ -549,10 +698,29 @@ pub async fn setup_import_confirm(app: AppHandle, token: String) -> CmdResult<Im
                 }
             }
         };
-        let bytes = read_limited(&path)?;
-        let setup = parse(&bytes)?;
+        let (bytes, setup) = load_setup(&path)?;
         let (sniffed, style, links, range) = match setup.body {
             Body::Builtin { theme_id } => return Ok(ImportDone::Builtin { theme_id }),
+            Body::Code { meta, code } => {
+                let target = setups_dir(&app)?.join(format!("{}.js", &media::new_token()[..16]));
+                std::fs::write(&target, &bytes[code]).map_err(|e| bad("write-failed", e))?;
+                let entry = OwnEntry {
+                    id: format!("{}{}", own::ID_PREFIX, &media::new_token()[..12]),
+                    name: setup.name,
+                    path: target.to_string_lossy().into_owned(),
+                    style: OwnStyle::default(),
+                    links: None,
+                    code: Some(meta),
+                };
+                let view = own::view_of(&entry);
+                return match app.state::<SettingsStore>().update(|s| s.own.push(entry)) {
+                    Ok(_) => Ok(ImportDone::Media { view }),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&target);
+                        Err(e)
+                    }
+                };
+            }
             Body::Media {
                 sniffed,
                 style,
@@ -572,6 +740,7 @@ pub async fn setup_import_confirm(app: AppHandle, token: String) -> CmdResult<Im
                 path: real.to_string_lossy().into_owned(),
                 style,
                 links,
+                code: None,
             };
             let view = own::view_of(&entry);
             app.state::<SettingsStore>().update(|s| s.own.push(entry))?;
@@ -607,6 +776,8 @@ pub struct ShareInfo {
     pub media_bytes: u64,
     pub limit_bytes: u64,
     pub html_limit_bytes: u64,
+    /// Size of this program's file: a shared program is a copy of it plus the setup.
+    pub exe_bytes: u64,
 }
 
 fn entry_of(store: &SettingsStore, id: &str) -> CmdResult<OwnEntry> {
@@ -625,6 +796,7 @@ pub fn setup_share_info(store: State<'_, SettingsStore>, id: String) -> CmdResul
         media_bytes: 0,
         limit_bytes: MAX_MEDIA,
         html_limit_bytes: MAX_HTML_MEDIA,
+        exe_bytes: crate::player::own_exe_len(),
     };
     if !id.starts_with(own::ID_PREFIX) {
         return if crate::cli::valid_theme_id(&id) {
@@ -639,6 +811,10 @@ pub fn setup_share_info(store: State<'_, SettingsStore>, id: String) -> CmdResul
         .filter(|m| m.is_file())
         .ok_or_else(|| bad("source-gone", "the file does not exist any more"))?;
     info.media_bytes = meta.len();
+    if entry.code.is_some() {
+        info.kind = "code".into();
+        return Ok(info);
+    }
     // The kind is told by the file's own bytes, as it will be when the setup is written.
     let mut head = [0u8; 16];
     let n = std::fs::File::open(&entry.path)
@@ -655,6 +831,7 @@ pub fn setup_share_info(store: State<'_, SettingsStore>, id: String) -> CmdResul
 pub enum ShareFormat {
     Zrak,
     Html,
+    Exe,
 }
 
 #[derive(Serialize)]
@@ -691,6 +868,12 @@ pub async fn setup_export(
             None => media::sanitize_name(&name),
         };
         // Everything that can be refused is refused before the dialog opens.
+        if format == ShareFormat::Html && own_entry.as_ref().is_some_and(|e| e.code.is_some()) {
+            return Err(bad(
+                "unsupported",
+                "a code theme cannot be exported as a page",
+            ));
+        }
         let data = match &own_entry {
             Some(e) => {
                 let limit = if format == ShareFormat::Html {
@@ -711,10 +894,10 @@ pub async fn setup_export(
             }
             None => None,
         };
-        let ext = if format == ShareFormat::Zrak {
-            "zrak"
-        } else {
-            "html"
+        let ext = match format {
+            ShareFormat::Zrak => "zrak",
+            ShareFormat::Html => "html",
+            ShareFormat::Exe => "exe",
         };
         let Some(picked) = rfd::FileDialog::new()
             .set_parent(&window)
@@ -743,13 +926,19 @@ pub async fn setup_export(
                     None,
                 )
             };
+            let container = || -> CmdResult<Vec<u8>> {
+                match (&own_entry, data.as_deref()) {
+                    (Some(e), Some(d)) => container_for_entry(e, d),
+                    _ => Ok(encode(&builtin(), &[])),
+                }
+            };
             match format {
                 ShareFormat::Zrak => {
-                    let bytes = match (&own_entry, data.as_deref()) {
-                        (Some(e), Some(d)) => container_for_entry(e, d)?,
-                        _ => encode(&builtin(), &[]),
-                    };
-                    out.write_all(&bytes).map_err(|e| bad("write-failed", e))?;
+                    out.write_all(&container()?)
+                        .map_err(|e| bad("write-failed", e))?;
+                }
+                ShareFormat::Exe => {
+                    crate::player::write_player(&mut out, &container()?)?;
                 }
                 ShareFormat::Html => {
                     let template = template
@@ -817,6 +1006,7 @@ mod tests {
                 "id": "a", "source": "bass", "target": "zoom",
                 "amount": 0.5, "smooth": 0.3, "enabled": true
             })]),
+            code: None,
         }
     }
 
@@ -1114,6 +1304,125 @@ mod tests {
             assert!(b64(&mut out, input).is_ok());
             assert_eq!(String::from_utf8_lossy(&out), want);
         }
+    }
+
+    fn code_header(len: u64) -> Value {
+        json!({
+            "formatVersion": 1, "kind": "code", "name": "Wave",
+            "code": { "length": len, "reacts": ["pointer", "audio"], "grid": { "cols": 120, "rows": 50 } }
+        })
+    }
+
+    const SCENE: &[u8] = b"({ name: 'x' })";
+
+    #[test]
+    fn a_code_setup_round_trips_and_stays_text() {
+        let meta = CodeMeta {
+            reacts: vec!["pointer".into(), "typing".into()],
+            cols: 90,
+            rows: 40,
+        };
+        let mut e = entry(r"C:\Users\someone-private\scene.js", "Wave");
+        e.code = Some(meta.clone());
+        let bytes = container_for_entry(&e, SCENE).unwrap_or_default();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("someone-private") && !text.contains("Users"));
+        let Ok(Setup {
+            name,
+            body: Body::Code { meta: got, code },
+        }) = parse(&bytes)
+        else {
+            panic!("did not parse");
+        };
+        assert_eq!((name.as_str(), got), ("Wave", meta));
+        assert_eq!(&bytes[code], SCENE);
+    }
+
+    #[test]
+    fn hostile_code_setups_end_in_a_code() {
+        let ok = container(&code_header(SCENE.len() as u64), SCENE);
+        assert!(parse(&ok).is_ok());
+        let with = |f: &dyn Fn(&mut Value)| {
+            let mut h = code_header(SCENE.len() as u64);
+            f(&mut h);
+            code(parse(&container(&h, SCENE)))
+        };
+        // unknown reaction, repeated reaction, wrong types, huge or zero grid
+        assert_eq!(with(&|h| h["code"]["reacts"] = json!(["keys"])), "bad-look");
+        assert_eq!(
+            with(&|h| h["code"]["reacts"] = json!(["audio", "audio"])),
+            "bad-look"
+        );
+        assert_eq!(with(&|h| h["code"]["reacts"] = json!("audio")), "bad-look");
+        assert_eq!(with(&|h| h["code"]["reacts"] = json!([7])), "bad-look");
+        assert_eq!(
+            with(&|h| h["code"]["grid"] = json!({ "cols": 321, "rows": 10 })),
+            "bad-look"
+        );
+        assert_eq!(
+            with(&|h| h["code"]["grid"] = json!({ "cols": 0, "rows": 10 })),
+            "bad-look"
+        );
+        assert_eq!(
+            with(&|h| h["code"]["grid"] = json!({ "cols": -1, "rows": 10 })),
+            "bad-look"
+        );
+        assert_eq!(with(&|h| h["code"]["length"] = json!(0)), "damaged");
+        assert_eq!(
+            with(&|h| h["code"]["length"] = json!(10_000_000_000u64)),
+            "too-large"
+        );
+        assert_eq!(
+            with(&|h| h["code"]["length"] = json!(SCENE.len() + 5)),
+            "truncated"
+        );
+        assert_eq!(with(&|h| h["code"]["length"] = json!(3)), "damaged");
+        assert_eq!(with(&|h| h["code"] = json!("x")), "damaged");
+        // the body is not text
+        let nul = b"({ a: 1 })\0";
+        assert_eq!(
+            code(parse(&container(&code_header(nul.len() as u64), nul))),
+            "bad-code"
+        );
+        let bin = [0xFFu8, 0xFE, 0x00, 0x01];
+        assert_eq!(code(parse(&container(&code_header(4), &bin))), "bad-code");
+        // over the limit: refused before anything is read as text
+        let big = vec![b'a'; MAX_CODE as usize + 1];
+        assert_eq!(
+            code(parse(&container(&code_header(big.len() as u64), &big))),
+            "too-large"
+        );
+    }
+
+    #[test]
+    fn a_bare_js_file_may_carry_a_manifest_line_that_is_never_run() {
+        let with_line = b"// zrak-scene: {\"name\": \"Rain\", \"reacts\": [\"typing\"], \"grid\": {\"cols\": 80, \"rows\": 30}}\n({})";
+        let Ok(Setup {
+            name,
+            body: Body::Code { meta, code },
+        }) = parse_js(with_line, "file")
+        else {
+            panic!("did not parse");
+        };
+        assert_eq!(name, "Rain");
+        assert_eq!(
+            (meta.reacts, meta.cols, meta.rows),
+            (vec!["typing".to_owned()], 80, 30)
+        );
+        assert_eq!(code, 0..with_line.len());
+        // no line: the file name is the name, nothing is declared
+        let Ok(Setup {
+            name,
+            body: Body::Code { meta, .. },
+        }) = parse_js(b"({})", "my-scene")
+        else {
+            panic!("did not parse");
+        };
+        assert_eq!((name.as_str(), meta.reacts.len()), ("my-scene", 0));
+        // a broken or hostile manifest is refused, not guessed
+        assert!(parse_js(b"// zrak-scene: {nope\n({})", "x").is_err());
+        assert!(parse_js(b"// zrak-scene: {\"reacts\": [\"files\"]}\n({})", "x").is_err());
+        assert!(parse_js(b"", "x").is_err());
     }
 
     /// Writes real pages for the browser check (`apps/launcher/scripts/check-html.mjs`); skipped

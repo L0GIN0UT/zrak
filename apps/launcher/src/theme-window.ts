@@ -13,17 +13,27 @@ import { NO_SAVER, saverFps } from './model/power';
 import { gpuName, ThemeView } from './theme-view';
 import { resolveThemeId } from './theme-select';
 import { t } from './copy';
+import type { ShellEvent } from './ipc';
 import { isOwnId } from './model/own';
 import { monitorKey, type ZoneConfig } from './model/zones';
 import { ZoneWall } from './zone-wall';
 
 const REPORT_EVERY_MS = 250;
 
+/** What a player adds to a theme window: it hears the shell's events and reports the scene's state. */
+export interface ThemeWindowHooks {
+  onShell?: (event: ShellEvent) => void;
+  onSceneStatus?: (status: string) => void;
+}
+
 /**
  * A page that only runs one theme: a theme window or a wallpaper. Full window, real input, frame
  * rate of the display, reports its numbers to the shell by window label.
  */
-export async function startThemeWindow(info: LaunchInfo): Promise<void> {
+export async function startThemeWindow(
+  info: LaunchInfo,
+  hooks: ThemeWindowHooks = {},
+): Promise<void> {
   const host = document.querySelector<HTMLElement>('#theme-host');
   if (!host) throw new Error('Theme window markup is missing');
   const showNotice = (text: string): void => {
@@ -54,6 +64,7 @@ export async function startThemeWindow(info: LaunchInfo): Promise<void> {
         },
       })
     : null;
+  let sceneFailure: string | null = null;
   const single = wall
     ? null
     : new ThemeView({
@@ -62,6 +73,10 @@ export async function startThemeWindow(info: LaunchInfo): Promise<void> {
         fullWindow: true,
         debugMarker: info.debugMarker,
         onError,
+        onSceneFailure: (_id, failure) => {
+          sceneFailure = failure.message;
+          hooks.onSceneStatus?.(`failed: ${failure.message}`);
+        },
       });
   const target = wall ?? (single as ThemeView);
   /** The view whose numbers are reported (the wallpaper's first running zone). */
@@ -77,6 +92,7 @@ export async function startThemeWindow(info: LaunchInfo): Promise<void> {
   };
   apply();
   onShellEvent((e) => {
+    hooks.onShell?.(e);
     if (e.type !== 'settings') return;
     current = normalizeSettings(e.settings);
     apply();
@@ -93,7 +109,9 @@ export async function startThemeWindow(info: LaunchInfo): Promise<void> {
   try {
     if (wall) await wall.setConfig(zonesOf());
     else await (single as ThemeView).setTheme(choice.id);
+    if (sceneFailure === null) hooks.onSceneStatus?.('running');
   } catch (err) {
+    hooks.onSceneStatus?.(`failed: ${err instanceof Error ? err.message : String(err)}`);
     if (!isOwnId(choice.id)) throw err;
     console.error(err);
     showNotice(t('own.loadFailed')); // the file is gone or unreadable: say so, keep the window

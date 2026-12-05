@@ -11,7 +11,12 @@ import {
   type Renderer,
   type Style,
 } from '@asci/engine';
-import { THEMES, type MutableThemeSurface, type ThemeEntry } from '@asci/themes';
+import {
+  THEMES,
+  type MutableThemeSurface,
+  type ThemeEntry,
+  type ThemeReaction,
+} from '@asci/themes';
 import {
   OPEN_GATE,
   PointerInput,
@@ -32,6 +37,9 @@ import {
   PARALLAX_MAX,
 } from './own-reactions';
 import { fillMarker } from './scene';
+import { SandboxScene, type SceneFailure } from './sandbox/host';
+import type { SceneMeta } from './sandbox/protocol';
+import { failureText, showSceneFailure } from './ui/scene-failure';
 import { FrameWindow } from './stats';
 import { openPlayer, type Player } from './ui/converter/media';
 import { COLS_MAX, COLS_MIN, gridFor, renderConfig } from './ui/converter/style-model';
@@ -54,6 +62,14 @@ interface OwnRun {
   frame: { width: number; height: number };
   gridStep: number;
 }
+/** A code theme on the renderer: its sandbox, what it declared, and the ramp it was told about. */
+interface CodeRun {
+  id: string;
+  scene: SandboxScene;
+  meta: SceneMeta;
+  ramp: Renderer['ramp'] | null;
+}
+
 /** Pointer requests are at least this far apart (about 120 Hz); the theme smooths the gaze itself. */
 const POINTER_INTERVAL_MS = 8;
 const STATS_WINDOW_MS = 2000;
@@ -96,6 +112,10 @@ export interface ThemeViewOptions {
   pointerSource?: (() => Promise<InputSample>) | undefined;
   /** Where an own picture comes from instead of the shell (an exported page holds it itself). */
   openOwn?: typeof ownOpen | undefined;
+  /** A code theme was ended (no answer in time, an error, nonsense); the view shows the message. */
+  onSceneFailure?: ((id: string, failure: SceneFailure) => void) | undefined;
+  /** Offers «Удалить» in the failure message (the library); absent = restart only. */
+  onSceneRemove?: ((id: string) => void) | undefined;
 }
 
 /** Which GPU the webview got (hybrid graphics): read once from a throwaway context. */
@@ -136,6 +156,8 @@ export class ThemeView {
   private gate: InputGate = OPEN_GATE;
   private cellAspect = 0;
   private own: OwnRun | null = null;
+  private code: CodeRun | null = null;
+  private failureBox: HTMLElement | null = null;
   /** The newest links the page edited for an entry; they win over what the shell sent at open. */
   private linksFor: { id: string; links: readonly ReactionLink[] } | null = null;
   private themeBroken = false;
@@ -272,6 +294,7 @@ export class ThemeView {
     this.reported = false;
     const renderer = this.useRenderer(cols, rows, font, style, cellAspect, 'cover');
     this.leaveOwn(renderer);
+    this.leaveCode();
     this.entry = entry;
     this.cellAspect = cellAspect;
     this.runner = entry.createRunner(1);
@@ -330,6 +353,8 @@ export class ThemeView {
   private async setOwn(id: string): Promise<void> {
     const token = ++this.loadToken;
     const opened = await (this.opts.openOwn ?? ownOpen)(id);
+    if (opened.code) return this.setCode(id, opened.code.source, opened.code.reacts, token);
+    if (!opened.info) throw new Error('the entry has nothing to show');
     const kept = this.own !== null && this.own.id === id && this.own.token === opened.info.token;
     const player = kept ? null : await openPlayer(opened.info);
     const stale = (): boolean => token !== this.loadToken || this.disposed;
@@ -358,6 +383,7 @@ export class ThemeView {
         cfg.cellAspect,
         cfg.fit,
       );
+      this.leaveCode();
       if (player) {
         this.leaveOwn(renderer);
         player.muted = true; // never any sound
@@ -403,6 +429,116 @@ export class ThemeView {
       player?.dispose();
       throw err;
     }
+  }
+
+  // ---- code theme (runs in the sandbox, see ./sandbox) -----------------------------------------
+
+  /** Shows a code theme: the sandbox evaluates it, the renderer is set up from what it declares. */
+  private async setCode(
+    id: string,
+    source: string,
+    reacts: readonly ThemeReaction[],
+    token: number,
+  ): Promise<void> {
+    this.leaveCode();
+    const stale = (): boolean => token !== this.loadToken || this.disposed;
+    const scene = new SandboxScene({
+      parent: this.opts.host,
+      reacts,
+      onFail: (f) => this.sceneFailed(id, f),
+    });
+    let meta: SceneMeta;
+    try {
+      meta = await scene.start(source, 1);
+    } catch {
+      scene.dispose();
+      return; // the failure was reported by `onFail` (or the view was closed)
+    }
+    try {
+      const font = { family: FONT_FAMILY, weight: meta.fontWeight };
+      await loadFont(font, meta.charset);
+      if (stale()) return scene.dispose();
+      const style = {
+        ...PRESETS.crimson,
+        charset: meta.charset,
+        background: meta.background ?? ([0, 0, 0] as const),
+      };
+      this.themeBroken = false;
+      this.reported = false;
+      const renderer = this.useRenderer(
+        meta.cols,
+        meta.rows,
+        font,
+        style,
+        meta.cellAspect,
+        'cover',
+      );
+      this.leaveOwn(renderer);
+      this.code = { id, scene, meta, ramp: null };
+      this.entry = null;
+      this.runner = null;
+      this.surface = null;
+      this.surfaceRamp = null;
+      this.cellAspect = meta.cellAspect;
+      this.pointer = new PointerInput({ pointerX: 0, pointerY: 0 });
+      this.pointer.setGate(this.gate);
+      this.clock.suspend();
+      this.fit();
+      this.applyRunning();
+    } catch (err) {
+      scene.dispose();
+      throw err;
+    }
+  }
+
+  /** The sandbox ended the theme: say why, offer a restart (and a removal where there is a list). */
+  private sceneFailed(id: string, failure: SceneFailure): void {
+    this.themeBroken = true;
+    this.hideFailure();
+    this.failureBox = showSceneFailure(this.opts.host, failureText(failure.kind, failure.message), {
+      restart: () => {
+        this.hideFailure();
+        this.setTheme(id).catch((err: unknown) => this.fail(err));
+      },
+      ...(this.opts.onSceneRemove ? { remove: () => this.opts.onSceneRemove?.(id) } : {}),
+    });
+    this.opts.onSceneFailure?.(id, failure);
+  }
+
+  private hideFailure(): void {
+    this.failureBox?.remove();
+    this.failureBox = null;
+  }
+
+  /** Ends the sandbox (if any) when something else takes the renderer. */
+  private leaveCode(): void {
+    this.hideFailure();
+    const code = this.code;
+    if (!code) return;
+    this.code = null;
+    code.scene.dispose();
+    this.renderer?.setEffects(DEFAULT_EFFECTS);
+  }
+
+  /** One frame of a code theme: show the newest checked frame, ask for the next. */
+  private stepCode(renderer: Renderer, code: CodeRun, t: number): void {
+    if (code.scene.failed) return; // the last picture stays under the message
+    if (renderer.ramp !== code.ramp) {
+      code.ramp = renderer.ramp;
+      code.scene.setSurface(renderer.ramp.chars, Array.from(renderer.ramp.coverage));
+    }
+    const frame = code.scene.takeFrame();
+    const cells = renderer.cells;
+    if (
+      frame &&
+      frame.glyphs.length === cells.glyphs.length &&
+      frame.colors.length === cells.colors.length
+    ) {
+      cells.glyphs.set(frame.glyphs);
+      cells.colors.set(frame.colors);
+      renderer.setEffects(frame.effects);
+    }
+    code.scene.request(t, this.pointer.input);
   }
 
   /** The links of the own picture on screen changed: takes effect on the next frame. */
@@ -573,6 +709,10 @@ export class ThemeView {
         fillMarker(grid.glyphs, grid.colors, grid.cols, grid.rows, renderer.ramp.lut);
         return;
       }
+      if (this.code) {
+        this.stepCode(renderer, this.code, t);
+        return;
+      }
       if (this.own) {
         if (!this.themeBroken) this.stepOwn(renderer, this.own, t);
         return;
@@ -676,6 +816,7 @@ export class ThemeView {
     if (this.disposed) return;
     this.setActive(false);
     this.disposed = true;
+    this.leaveCode();
     this.own?.player.dispose();
     this.own = null;
     this.resizeObserver?.disconnect();

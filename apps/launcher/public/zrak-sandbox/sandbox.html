@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!--
+      The page that holds a code theme. The launcher frames it with sandbox="allow-scripts" only
+      (an opaque origin: no storage, no access to the launcher, no IPC). This policy is the real
+      boundary: nothing can be fetched, framed or embedded, and the only script is bridge.js; the
+      theme's worker is built from a blob, inherits this policy and cannot import anything else.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; worker-src blob:"
+    />
+    <title>Zrak scene</title>
+  </head>
+  <body>
+    <script src="bridge.js"></script>
+  </body>
+</html>

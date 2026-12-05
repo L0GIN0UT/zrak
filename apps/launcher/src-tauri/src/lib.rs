@@ -21,6 +21,7 @@ mod lifecycle;
 mod loopback;
 mod media;
 mod own;
+mod player;
 mod pointer;
 mod power;
 mod runs;
@@ -64,8 +65,34 @@ fn key_counter(cli: &cli::Cli) -> keys::KeyCounter {
 }
 
 pub fn run() {
+    // This program's own tail comes first: a shared program (a setup appended to a copy of this
+    // exe) runs as a player, and a damaged one says so before anything else starts.
+    let timed = std::env::args().any(|a| a == "--duration");
+    let found = player::detect().unwrap_or_else(|e| player::fatal(&e, timed));
+    let is_player = found.is_some();
     let cli = cli::parse(std::env::args().skip(1)).unwrap_or_else(|e| fail(2, &e));
     let diag = diag::from_cli(&cli);
+    #[cfg(feature = "spike")]
+    if let Some(out) = &cli.make_player {
+        let from = cli
+            .make_player_from
+            .as_deref()
+            .unwrap_or_else(|| fail(2, "--make-player needs --make-player-from"));
+        let done = player::temp_path(out, "exe")
+            .and_then(|o| player::temp_path(from, "zrak").map(|f| (o, f)))
+            .and_then(|(o, f)| player::make(&o, &f));
+        match done {
+            Ok(()) => std::process::exit(0),
+            Err(e) => fail(1, &e),
+        }
+    }
+    #[cfg(feature = "spike")]
+    let player_marker = cli
+        .player_marker
+        .as_deref()
+        .map(|p| player::temp_path(p, "json").unwrap_or_else(|e| fail(2, &e)));
+    #[cfg(not(feature = "spike"))]
+    let player_marker: Option<std::path::PathBuf> = None;
     let ffmpeg = ffmpeg::FfmpegManager::new().unwrap_or_else(|e| fail(1, &e));
 
     let flags = LaunchFlags {
@@ -73,8 +100,9 @@ pub fn run() {
         debug_marker: diag.debug_marker,
         theme: cli.theme.clone(),
     };
-    let wallpaper_start = cli.wallpaper;
-    let autostart = cli.autostart;
+    // A player is only a window with one setup in it: no wallpaper or autostart start-up.
+    let wallpaper_start = cli.wallpaper && !is_player;
+    let autostart = cli.autostart && !is_player;
     let selftest = diag.selftest();
     let cli_theme = cli.theme.clone();
     let duration = cli.duration_secs;
@@ -121,6 +149,9 @@ pub fn run() {
         commands::window_toggle_maximize,
         commands::window_drag,
         commands::window_close,
+        player::player_wallpaper,
+        player::player_status,
+        player::player_fullscreen,
         commands::report_stats,
         commands::report_probe,
         commands::wallpaper_state,
@@ -198,6 +229,9 @@ pub fn run() {
         commands::window_toggle_maximize,
         commands::window_drag,
         commands::window_close,
+        player::player_wallpaper,
+        player::player_status,
+        player::player_fullscreen,
         commands::report_stats,
         commands::report_probe,
         commands::wallpaper_state,
@@ -239,7 +273,7 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             // The settings file lives in the app config folder; a self-test never touches it.
-            let path = if selftest {
+            let path = if selftest || is_player {
                 None
             } else {
                 app.path()
@@ -248,12 +282,25 @@ pub fn run() {
                     .map(|d| d.join("settings.json"))
             };
             // A crash can leave `<name>.part` outputs behind; delete the ones this app listed.
-            if !selftest {
+            if !selftest && !is_player {
                 if let Ok(dir) = app.path().app_config_dir() {
                     export::sweep_stale(&handle, dir.join("export-parts.json"));
                 }
             }
             let store = SettingsStore::load(path);
+            let mut player_name = None;
+            if let Some(found) = found {
+                // The player's settings live in memory only (no path): nothing of it reaches the
+                // launcher's settings file, and sound and typing analysis stay off until the
+                // person at the keyboard switches them on.
+                let (state, entry) = player::prepare(found, player_marker)?;
+                if let Some(entry) = entry {
+                    store.update(|s| s.own.push(entry))?;
+                }
+                store.update(|s| s.first_run_done = true)?;
+                player_name = Some(state.name.clone());
+                app.manage(state);
+            }
             if selftest {
                 // Sound and typing are off by default; the self-test checks that they work.
                 let _ = store.update(|s| {
@@ -268,13 +315,23 @@ pub fn run() {
             // The window is created hidden (see tauri.conf.json): a wallpaper start never shows
             // the launcher, and a normal start shows it after the first frame so that no blank
             // frame flashes.
+            if let (Some(name), Some(window)) = (&player_name, app.get_webview_window("main")) {
+                // A resizable window with the system's frame; the page adds a small overlay.
+                let _ = window.set_decorations(true);
+                let _ = window.set_title(name);
+                let _ = window.set_size(tauri::LogicalSize::new(960.0, 540.0));
+                let _ = window.center();
+            }
             if wallpaper_start || autostart {
                 lifecycle::start_hidden();
             } else {
                 lifecycle::show_when_ready(handle.clone(), "main".into());
             }
-            // A wallpaper has no title bar: without the tray there would be no way out.
-            if let Err(e) = tray::build(app) {
+            // A wallpaper has no title bar: without the tray there would be no way out. A player
+            // has no tray until the person asks for its wallpaper.
+            if is_player {
+                // see `player_wallpaper`
+            } else if let Err(e) = tray::build(&handle) {
                 if wallpaper_start {
                     return Err(e.into());
                 }
@@ -328,6 +385,7 @@ pub fn run() {
     match built {
         Ok(app) => app.run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                player::cleanup(app);
                 export::cleanup(app);
                 #[cfg(feature = "spike")]
                 export_spike::cleanup(app);

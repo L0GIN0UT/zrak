@@ -13,6 +13,7 @@ import './styles/converter.css';
 import './styles/zones.css';
 import { startLauncher } from './app';
 import { launchInfo, reportProbe } from './ipc';
+import { startPlayer } from './player-app';
 import { startThemeWindow } from './theme-window';
 
 function showFatal(text: string): void {
@@ -30,7 +31,10 @@ async function main(): Promise<void> {
   }
   const info = await launchInfo(); // fails fast when IPC is not available (plain browser)
   try {
-    if (info.role === 'theme') {
+    if (info.role === 'player') {
+      document.body.classList.add('theme-page');
+      await startPlayer(info);
+    } else if (info.role === 'theme') {
       document.body.classList.add('theme-page');
       await startThemeWindow(info);
     } else {

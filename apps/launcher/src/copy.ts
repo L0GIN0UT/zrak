@@ -39,8 +39,8 @@ const ru = {
   'lib.reactsOn': 'Реагирует на: {names}',
   // own photos and videos
   'own.add': 'Добавить своё…',
-  'own.add.title': 'Добавить своё фото или видео (Ctrl Shift O)',
-  'own.dialog.media': 'Видео и фото',
+  'own.add.title': 'Добавить своё фото, видео, сетап или тему с кодом (Ctrl Shift O)',
+  'own.dialog.media': 'Видео, фото, сетапы (.zrak), темы с кодом (.js)',
   'own.dialog.all': 'Все файлы',
   'own.addFailed': 'Не удалось добавить файл',
   'own.remove': 'Убрать из библиотеки',
@@ -57,6 +57,13 @@ const ru = {
   'own.fit.cover': 'Заполнить',
   'own.fit.contain': 'Целиком',
   'own.loadFailed': 'Не удалось показать файл',
+  'own.desc.code':
+    'Тема с кодом. Он работает в изолированной среде: не читает файлы и не выходит в сеть. Видит только входы из списка «Реагирует на».',
+  'scene.title': 'Тема остановлена',
+  'scene.timeout': 'Она перестала отвечать, и Zrak её остановил.',
+  'scene.error': 'В коде ошибка: {message}',
+  'scene.restart': 'Перезапустить',
+  'scene.remove': 'Удалить',
   // sharing a setup and importing one
   'share.btn': 'Поделиться…',
   'share.btn.title': 'Отдать этот сетап другому человеку',
@@ -67,6 +74,11 @@ const ru = {
   'share.zrak.big': 'Больше {limit}: такой файл не передать.',
   'share.html': 'HTML-страница',
   'share.html.sub': '≈ {size} · откроется в браузере, интернет не нужен',
+  'share.exe': 'Программа (.exe)',
+  'share.exe.sub':
+    '≈ {size} · запускается двойным щелчком; нужен WebView2, а Windows предупредит, что программа не подписана.',
+  'share.html.code':
+    'Для темы с кодом страница не делается: вне изоляции Zrak её нельзя запускать.',
   'share.html.big': 'Больше {limit}: для страницы это слишком много.',
   'share.busy': 'Сохраняю…',
   'share.done': 'Сохранено: {name} · {size}',
@@ -75,6 +87,9 @@ const ru = {
   'imp.media': '{kind}, {links}. Реагирует на: {names}.',
   'imp.builtin': 'Готовая тема Zrak. Реагирует на: {names}.',
   'imp.noReaction': 'ни на что',
+  'imp.code': 'Тема с кодом. Реагирует на: {names}.',
+  'imp.codeWarn':
+    'Внутри программный код. Он запускается в изолированной среде: не читает файлы, не выходит в сеть и не видит, что вы печатаете. Получает только значения входов, перечисленных выше.',
   'imp.noCode': 'Кода внутри нет, только картинка и настройки.',
   'imp.noCodeBuiltin': 'Кода внутри нет: только имя темы, которая уже есть в Zrak.',
   'imp.kind.image': 'Картинка',
@@ -83,6 +98,15 @@ const ru = {
   'imp.add': 'Добавить в библиотеку',
   'imp.cancel': 'Отмена',
   'imp.failed': 'Не удалось добавить сетап',
+  'player.fullscreen': 'На весь экран',
+  'player.fullscreen.exit': 'Выйти из полного экрана',
+  'player.wallpaper': 'На обои',
+  'player.wallpaper.off': 'Вернуть обои',
+  'player.wallpaper.failed': 'Не удалось поставить на обои',
+  'player.close': 'Закрыть',
+  'player.audio': 'Слушать звук компьютера',
+  'player.typing': 'Считать скорость набора',
+  'player.inputs': 'Звук и набор выключены. Тема видит только курсор и щелчки.',
   'share.failed': 'Не удалось сохранить',
   'setup.err.not-setup': 'Это не файл сетапа Zrak.',
   'setup.err.truncated': 'Файл оборван. Скопируйте его заново.',
@@ -90,6 +114,7 @@ const ru = {
   'setup.err.too-large': 'Файл слишком большой для сетапа.',
   'setup.err.version-newer': 'Сетап сделан в более новой версии Zrak. Обновите приложение.',
   'setup.err.bad-media': 'Внутри не картинка и не видео, которые Zrak умеет читать.',
+  'setup.err.bad-code': 'Код в файле не читается как текст темы.',
   'setup.err.bad-look': 'В настройках сетапа есть значения, которых Zrak не знает.',
   'setup.err.unreadable': 'Файл не читается.',
   'setup.err.unsupported': 'Файл такого типа нельзя передать как сетап.',
@@ -671,8 +696,8 @@ export function reactionText(themeId: string, reaction: ThemeReactionId): string
 export const COPIED_THEMES: readonly string[] = Object.keys(THEME_DESCRIPTIONS);
 
 /** What the theme is; a theme without copy gets no sentence rather than someone else's. */
-export function themeDescription(id: string): string | null {
-  if (isOwnId(id)) return t('own.desc');
+export function themeDescription(id: string, code = false): string | null {
+  if (isOwnId(id)) return t(code ? 'own.desc.code' : 'own.desc');
   return THEME_DESCRIPTIONS[id] ?? null;
 }
 

@@ -777,8 +777,9 @@ export class LibraryView {
 
   private renderLook(item: ThemeItem | null): void {
     const own = item?.own;
-    this.look.hidden = !own;
-    if (!own) return;
+    // A code theme has no picture to restyle.
+    this.look.hidden = !own || own.code !== undefined;
+    if (!own || own.code !== undefined) return;
     const st = own.style;
     this.lookPalette.set(st.palette);
     const d = (Object.entries(OWN_DENSITY) as ['low' | 'medium' | 'high', number][]).find(
@@ -801,6 +802,8 @@ export class LibraryView {
    */
   private queueThumbnails(items: readonly ThemeItem[]): void {
     for (const item of items) {
+      // A code theme is never run just for a thumbnail: it gets the neutral placeholder.
+      if (item.own?.code) continue;
       const key = item.own ? `${item.own.missing}|${JSON.stringify(item.own.style)}` : 'static';
       if (this.thumbKeys.get(item.id) === key) continue;
       this.thumbKeys.set(item.id, key);
@@ -1347,7 +1350,7 @@ export class LibraryView {
     // A picture whose file is gone has nothing to share until it is found again.
     this.shareButton.disabled = item.own?.missing === true;
     setText(this.name, this.names(item));
-    const desc = themeDescription(item.id);
+    const desc = themeDescription(item.id, item.own?.code !== undefined);
     setText(this.desc, desc ?? '');
     const mainRow = MAIN_REACTION[item.id];
     const rowFor = mainRow === 'audio' ? 'audio' : 'typing';
@@ -1449,7 +1452,7 @@ export class LibraryView {
 
   /** The links of an own card, and the live meters while they can be seen. */
   private renderLinks(s: AppState, item: ThemeItem | null): void {
-    const own = item?.own;
+    const own = item?.own?.code === undefined ? item?.own : undefined;
     this.linksEd.root.hidden = !own;
     if (item && own) {
       this.linksEd.render(item.id, own.links, (row) => rowState(s.settings, row).checked);
@@ -1482,6 +1485,7 @@ export class LibraryView {
         host: this.previewHost,
         live: true,
         onError: (err) => this.actions.themeError(err),
+        onSceneRemove: (id) => this.actions.removeOwn(id),
       });
       this.preview.setPaused(this.paused);
     }

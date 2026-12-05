@@ -58,6 +58,34 @@ export interface OwnView {
   style: OwnStyle;
   /** The links «event -> parameter»; an entry never edited has the default list. */
   links: ReactionLink[];
+  /** Set for a code theme: what its manifest declares. */
+  code?: CodeMeta;
+}
+
+/** What a code theme declares in its manifest (nothing is read from the code itself). */
+export interface CodeMeta {
+  reacts: ThemeReactionId[];
+  cols: number;
+  rows: number;
+}
+
+const KNOWN_REACTS: readonly ThemeReactionId[] = [
+  'pointer',
+  'click',
+  'audio',
+  'typing',
+  'time',
+  'load',
+];
+
+export function parseCodeMeta(raw: unknown): CodeMeta | undefined {
+  if (!isObj(raw) || !Array.isArray(raw['reacts'])) return undefined;
+  const reacts = KNOWN_REACTS.filter((r) => (raw['reacts'] as unknown[]).includes(r));
+  const dim = (v: unknown, max: number): number =>
+    typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= max ? v : 0;
+  const cols = dim(raw['cols'], 320);
+  const rows = dim(raw['rows'], 160);
+  return cols > 0 && rows > 0 ? { reacts, cols, rows } : undefined;
 }
 
 /** The reactions an own theme can show, in display order (see `reactions.ts` for the sources). */
@@ -127,6 +155,7 @@ export function parseOwnList(raw: unknown): OwnView[] {
       style: normalizeOwnStyle(r['style']),
       // An entry saved before the links existed keeps what it did: the default list is that mapping.
       links: normalizeLinks(r['links']) ?? defaultLinks(),
+      ...(parseCodeMeta(r['code']) ? { code: parseCodeMeta(r['code']) as CodeMeta } : {}),
     });
   }
   return out;
@@ -145,6 +174,16 @@ export function ownStyleSettings(style: OwnStyle): StyleSettings {
 
 /** The list item of an entry: the grid is the 16:9 one the preview box is cut to. */
 export function ownItem(v: OwnView): ThemeItem {
+  if (v.code) {
+    // A code theme draws its own grid; what it reacts to is what its manifest says.
+    return {
+      id: v.id,
+      name: v.name,
+      reacts: v.code.reacts,
+      grid: { cols: v.code.cols, rows: v.code.rows },
+      own: { missing: v.missing, style: v.style, links: v.links, code: v.code },
+    };
+  }
   const g = gridFor(v.style.cols, FRAME_16_9, OWN_CELL_ASPECT);
   return {
     id: v.id,

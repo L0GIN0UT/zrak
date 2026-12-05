@@ -72,16 +72,27 @@ export function createSetupFlow(deps: SetupFlowDeps) {
             onClick: () => void run('zrak'),
           },
           {
+            label: t('share.exe'),
+            sub: sizes.exe.ok
+              ? t('share.exe.sub', { size: formatBytes(sizes.exe.bytes) })
+              : t('share.zrak.big', { limit: limit(info.limitBytes) }),
+            disabled: !sizes.exe.ok,
+            onClick: () => void run('exe'),
+          },
+          {
             label: t('share.html'),
-            sub: sizes.html.ok
-              ? t('share.html.sub', { size: formatBytes(sizes.html.bytes) })
-              : t('share.html.big', { limit: limit(info.htmlLimitBytes) }),
+            sub:
+              info.kind === 'code'
+                ? t('share.html.code')
+                : sizes.html.ok
+                  ? t('share.html.sub', { size: formatBytes(sizes.html.bytes) })
+                  : t('share.html.big', { limit: limit(info.htmlLimitBytes) }),
             disabled: !sizes.html.ok,
             onClick: () => void run('html'),
           },
         ],
       });
-      const run = async (format: 'zrak' | 'html'): Promise<void> => {
+      const run = async (format: 'zrak' | 'html' | 'exe'): Promise<void> => {
         show({ ...idle({ kind: 'busy', text: t('share.busy') }), busy: true });
         try {
           const done = await setupExport(
@@ -122,6 +133,8 @@ export function createSetupFlow(deps: SetupFlowDeps) {
       body = item
         ? [t('imp.builtin', { names: listOrNone(item.reacts) }), t('imp.noCodeBuiltin')]
         : [t('imp.unknownTheme', { id: summary.themeId ?? '' })];
+    } else if (summary.kind === 'code') {
+      body = [t('imp.code', { names: listOrNone(summary.reacts) }), t('imp.codeWarn')];
     } else {
       const links = describeLinks(summary.links);
       body = [

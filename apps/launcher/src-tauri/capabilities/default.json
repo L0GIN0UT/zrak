@@ -46,6 +46,9 @@
     "allow-setup-share-info",
     "allow-setup-export",
     "allow-setup-import-confirm",
-    "allow-setup-import-cancel"
+    "allow-setup-import-cancel",
+    "allow-player-wallpaper",
+    "allow-player-status",
+    "allow-player-fullscreen"
   ]
 }

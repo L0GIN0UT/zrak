@@ -124,4 +124,26 @@ describe('own entries', () => {
     expect(sameOwnStyle(DEFAULT_OWN_STYLE, { ...DEFAULT_OWN_STYLE })).toBe(true);
     expect(sameOwnStyle(DEFAULT_OWN_STYLE, { ...DEFAULT_OWN_STYLE, fit: 'contain' })).toBe(false);
   });
+
+  it('a code theme reacts to what its manifest says, not to links', () => {
+    const [v] = parseOwnList([
+      raw('own-code', { code: { reacts: ['audio', 'bogus', 'pointer'], cols: 90, rows: 40 } }),
+    ]);
+    expect(v?.code).toEqual({ reacts: ['pointer', 'audio'], cols: 90, rows: 40 });
+    const item = ownItem(v!);
+    expect(item.reacts).toEqual(['pointer', 'audio']);
+    expect(item.grid).toEqual({ cols: 90, rows: 40 });
+    expect(item.own?.code).toBeDefined();
+  });
+
+  it('a manifest with an impossible grid is no code theme at all', () => {
+    for (const code of [
+      { reacts: [], cols: 0, rows: 5 },
+      { reacts: [], cols: 5, rows: 1e6 },
+      { cols: 5, rows: 5 },
+      'x',
+    ]) {
+      expect(parseOwnList([raw('own-c', { code })])[0]?.code).toBeUndefined();
+    }
+  });
 });

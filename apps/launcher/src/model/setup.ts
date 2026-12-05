@@ -5,10 +5,10 @@
  * its validation live in `src-tauri/src/setup.rs`.
  */
 import type { ThemeReactionId } from '../copy';
-import { reactsOf } from './own';
+import { parseCodeMeta, reactsOf } from './own';
 import { defaultLinks, normalizeLinks } from './reactions';
 
-export type SetupKind = 'builtin' | 'image' | 'video';
+export type SetupKind = 'builtin' | 'image' | 'video' | 'code';
 
 /** What the shell says about a setup file waiting to be added. */
 export interface SetupSummary {
@@ -19,6 +19,8 @@ export interface SetupSummary {
   /** `null` = never edited: the default list applies. */
   links: unknown;
   bytes: number;
+  /** What a code setup declares it reacts to. */
+  reacts: ThemeReactionId[];
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
@@ -26,9 +28,9 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 /** A summary from the shell, shape-checked; null when it is not one. */
 export function parseSummary(raw: unknown): SetupSummary | null {
   if (!isObj(raw)) return null;
-  const { token, name, kind, themeId, links, bytes } = raw;
+  const { token, name, kind, themeId, links, bytes, reacts } = raw;
   if (typeof token !== 'string' || typeof name !== 'string') return null;
-  if (kind !== 'builtin' && kind !== 'image' && kind !== 'video') return null;
+  if (kind !== 'builtin' && kind !== 'image' && kind !== 'video' && kind !== 'code') return null;
   if (typeof bytes !== 'number' || !Number.isFinite(bytes)) return null;
   return {
     token,
@@ -37,6 +39,7 @@ export function parseSummary(raw: unknown): SetupSummary | null {
     themeId: typeof themeId === 'string' ? themeId : null,
     links,
     bytes,
+    reacts: parseCodeMeta({ reacts, cols: 1, rows: 1 })?.reacts ?? [],
   };
 }
 
@@ -82,11 +85,14 @@ export interface ShareInfo {
   mediaBytes: number;
   limitBytes: number;
   htmlLimitBytes: number;
+  /** Size of the program itself: a shared program is a copy of it plus the setup. */
+  exeBytes: number;
 }
 
 export interface ShareSizes {
   zrak: { bytes: number; ok: boolean };
   html: { bytes: number; ok: boolean };
+  exe: { bytes: number; ok: boolean };
 }
 
 const HEADER_SLACK = 2048;
@@ -97,7 +103,11 @@ export function shareSizes(info: ShareInfo, templateBytes: number): ShareSizes {
     zrak: { bytes: info.mediaBytes + HEADER_SLACK, ok: info.mediaBytes <= info.limitBytes },
     html: {
       bytes: Math.ceil((info.mediaBytes * 4) / 3) + templateBytes + HEADER_SLACK,
-      ok: info.mediaBytes <= info.htmlLimitBytes,
+      ok: info.mediaBytes <= info.htmlLimitBytes && info.kind !== 'code',
+    },
+    exe: {
+      bytes: info.exeBytes + info.mediaBytes + HEADER_SLACK,
+      ok: info.mediaBytes <= info.limitBytes,
     },
   };
 }
@@ -110,6 +120,7 @@ export const SETUP_ERROR_CODES = [
   'too-large',
   'version-newer',
   'bad-media',
+  'bad-code',
   'bad-look',
   'unreadable',
   'unsupported',

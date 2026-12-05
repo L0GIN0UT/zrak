@@ -36,6 +36,12 @@ pub struct Cli {
     pub no_keys: bool,
     /// `--no-audio`: no peak meter and no loopback capture; themes see level 0 and no spectrum.
     pub no_audio: bool,
+    /// `--make-player <out.exe> --make-player-from <setup.zrak>`: write a shared program without a
+    /// dialog and exit (spike builds only; both files live in the temp folder).
+    pub make_player: Option<PathBuf>,
+    pub make_player_from: Option<PathBuf>,
+    /// `--player-marker <json>`: a player reports what it is running there (spike builds only).
+    pub player_marker: Option<PathBuf>,
     /// `--no-load`: never read the CPU / GPU load; themes then get no load value.
     pub no_load: bool,
 }
@@ -73,6 +79,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
                 cli.convert_check_spec = Some(path_arg("--convert-check-spec", &mut it)?);
             }
             "--stats-file" => cli.stats_file = Some(path_arg("--stats-file", &mut it)?),
+            "--make-player" => cli.make_player = Some(path_arg("--make-player", &mut it)?),
+            "--make-player-from" => {
+                cli.make_player_from = Some(path_arg("--make-player-from", &mut it)?);
+            }
+            "--player-marker" => cli.player_marker = Some(path_arg("--player-marker", &mut it)?),
             "--wallpaper" => cli.wallpaper = true,
             "--autostart" => cli.autostart = true,
             "--debug-marker" => cli.debug_marker = true,

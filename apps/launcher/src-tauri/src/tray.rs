@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
-use tauri::{App, AppHandle, Manager, Wry};
+use tauri::{AppHandle, Manager, Wry};
 
 use crate::lifecycle;
 use crate::runs::{self, Runs};
@@ -64,8 +64,8 @@ fn build_menu(app: &AppHandle, names: &[String]) -> tauri::Result<Menu<Wry>> {
     Ok(menu)
 }
 
-pub fn build(app: &App) -> tauri::Result<()> {
-    let menu = build_menu(app.handle(), &[])?;
+pub fn build(app: &AppHandle) -> tauri::Result<()> {
+    let menu = build_menu(app, &[])?;
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Zrak")
         .menu(&menu)

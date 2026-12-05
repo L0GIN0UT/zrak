@@ -65,6 +65,47 @@ impl OwnStyle {
     }
 }
 
+/// What a code scene declares in its manifest (never read from the code itself): the inputs it
+/// may be given and the grid its card shows. The host sends a scene only the inputs listed here.
+pub const REACTS: [&str; 6] = ["pointer", "click", "audio", "typing", "time", "load"];
+pub const CODE_COLS_MAX: u32 = 320;
+pub const CODE_ROWS_MAX: u32 = 160;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CodeMeta {
+    pub reacts: Vec<String>,
+    pub cols: u32,
+    pub rows: u32,
+}
+
+impl Default for CodeMeta {
+    fn default() -> Self {
+        Self {
+            reacts: Vec::new(),
+            cols: 120,
+            rows: 50,
+        }
+    }
+}
+
+impl CodeMeta {
+    pub fn validate(&self) -> CmdResult<()> {
+        let mut seen: Vec<&str> = Vec::new();
+        for r in &self.reacts {
+            if !REACTS.contains(&r.as_str()) || seen.contains(&r.as_str()) {
+                return Err("a code theme declares a reaction the app does not offer".into());
+            }
+            seen.push(r);
+        }
+        if (1..=CODE_COLS_MAX).contains(&self.cols) && (1..=CODE_ROWS_MAX).contains(&self.rows) {
+            Ok(())
+        } else {
+            Err("a code theme has a grid the app does not offer".into())
+        }
+    }
+}
+
 const MAX_LINKS: usize = 24;
 const LINK_SOURCES: [&str; 11] = [
     "pointerX", "pointerY", "click", "sound", "bass", "mid", "treble", "typing", "daylight",
@@ -131,6 +172,9 @@ pub struct OwnEntry {
     /// The user's links «event → parameter». `None` = never edited: the page uses its default list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<Vec<serde_json::Value>>,
+    /// Set for a code theme: `path` is then the stored `.js` (in the app's own folder), not media.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<CodeMeta>,
 }
 
 impl OwnEntry {
@@ -149,6 +193,9 @@ impl OwnEntry {
         }
         if let Some(links) = &self.links {
             validate_links(links)?;
+        }
+        if let Some(code) = &self.code {
+            code.validate()?;
         }
         self.style.validate()
     }
@@ -201,6 +248,8 @@ pub struct OwnView {
     pub style: OwnStyle,
     /// `null` = never edited (the page applies its default list).
     pub links: Option<Vec<serde_json::Value>>,
+    /// Set for a code theme (its declared reactions and grid).
+    pub code: Option<CodeMeta>,
 }
 
 pub(crate) fn view_of(e: &OwnEntry) -> OwnView {
@@ -210,6 +259,7 @@ pub(crate) fn view_of(e: &OwnEntry) -> OwnView {
         missing: !Path::new(&e.path).is_file(),
         style: e.style.clone(),
         links: e.links.clone(),
+        code: e.code.clone(),
     }
 }
 
@@ -237,7 +287,14 @@ fn views(store: &SettingsStore) -> Vec<OwnView> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnOpen {
-    pub info: SourceInfo,
+    /// The picture or video; absent for a code theme.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub info: Option<SourceInfo>,
+    /// The source text of a code theme (it runs only in the page's sandbox).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<CodeMeta>,
     pub style: OwnStyle,
     pub links: Option<Vec<serde_json::Value>>,
 }
@@ -284,10 +341,10 @@ pub async fn own_add(
     let app = window.app_handle().clone();
     let labels = labels.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(picked) = media::pick_source_path(&window, &labels, &["zrak"]) else {
+        let Some(picked) = media::pick_source_path(&window, &labels, &["zrak", "js"]) else {
             return Ok(None);
         };
-        if media::ext_of(&picked) == "zrak" {
+        if matches!(media::ext_of(&picked).as_str(), "zrak" | "js") {
             // `setup-` marks the code as a setup file's, whose words differ from a picture's.
             return crate::setup::stage(&app, &picked)
                 .map(|summary| Some(OwnAdded::Staged { summary }))
@@ -307,6 +364,7 @@ pub async fn own_add(
             path,
             style: OwnStyle::default(),
             links: None,
+            code: None,
         };
         let view = view_of(&entry);
         store.update(|s| s.own.push(entry))?;
@@ -326,12 +384,23 @@ pub async fn own_relink(
     let app = window.app_handle().clone();
     let labels = labels.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<SettingsStore>();
+        if store
+            .get()
+            .own
+            .iter()
+            .any(|e| e.id == id && e.code.is_some())
+        {
+            return Err(media::err(
+                "unsupported",
+                "a code theme has no picture to find",
+            ));
+        }
         let Some(picked) = media::pick_source_path(&window, &labels, &[]) else {
             return Ok(None);
         };
         let (path, _) = probe_pick(&app, &picked)?;
         let path = path.to_string_lossy().into_owned();
-        let store = app.state::<SettingsStore>();
         let next = store.update(|s| {
             if let Some(e) = s.own.iter_mut().find(|e| e.id == id) {
                 e.path = path;
@@ -428,9 +497,20 @@ pub async fn own_open(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<OwnState>();
         let library = app.state::<Library>();
+        let path = Path::new(&entry.path);
+        if let Some(code) = &entry.code {
+            // A code theme: the text goes to the page, which only ever runs it in its sandbox.
+            let source = crate::setup::read_code_file(path)?;
+            return Ok(OwnOpen {
+                info: None,
+                code_source: Some(source),
+                code: Some(code.clone()),
+                style: entry.style,
+                links: entry.links,
+            });
+        }
         // One open at a time: two quick calls for one entry must not make two tokens.
         let mut tokens = lock(&state.tokens);
-        let path = Path::new(&entry.path);
         if !path.is_file() {
             if let Some((_, info)) = tokens.remove(&entry.id) {
                 library.release(&info.token);
@@ -443,24 +523,64 @@ pub async fn own_open(
         if let Some((cached, info)) = tokens.get(&entry.id) {
             if *cached == entry.path {
                 return Ok(OwnOpen {
-                    info: info.clone(),
+                    info: Some(info.clone()),
+                    code_source: None,
+                    code: None,
                     style: entry.style,
                     links: entry.links,
                 });
             }
         }
-        let info = media::register_path_as(&app, path, true)?;
+        // A shared player runs without ffmpeg on the recipient's PC: it knows the file by its
+        // first bytes (the setup was checked when it was read) instead of probing it.
+        let info = if crate::player::is_active(&app) {
+            register_sniffed(&app, path)?
+        } else {
+            media::register_path_as(&app, path, true)?
+        };
         if let Some((_, old)) = tokens.insert(entry.id.clone(), (entry.path, info.clone())) {
             library.release(&old.token);
         }
         Ok(OwnOpen {
-            info,
+            info: Some(info),
+            code_source: None,
+            code: None,
             style: entry.style,
             links: entry.links,
         })
     })
     .await
     .map_err(|e| media::err("internal", e))?
+}
+
+/// Registers a media file the player extracted itself, without ffprobe. The page's own player
+/// reads the real size; the numbers here are only placeholders.
+fn register_sniffed(app: &AppHandle, path: &Path) -> CmdResult<SourceInfo> {
+    let mut head = [0u8; 16];
+    let n = std::fs::File::open(path)
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+        .map_err(|_| media::err("unreadable", "the file cannot be read"))?;
+    let s = crate::setup::sniff(&head[..n])
+        .ok_or_else(|| media::err("unsupported", "this file type cannot be shown"))?;
+    let probe = media::Probe {
+        kind: s.kind,
+        width: 0,
+        height: 0,
+        fps: 0.0,
+        frames: 0,
+        duration_sec: 0.0,
+        has_audio: false,
+        codec: String::new(),
+        preview_playable: true,
+        mime: s.mime,
+    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(app
+        .state::<Library>()
+        .add_pinned_source(path.to_path_buf(), &name, probe))
 }
 
 #[cfg(test)]
@@ -478,6 +598,7 @@ mod tests {
             },
             style: OwnStyle::default(),
             links: None,
+            code: None,
         }
     }
 
@@ -520,6 +641,43 @@ mod tests {
     fn a_page_never_gets_the_path() {
         let json = serde_json::to_string(&view_of(&entry("own-aabbccddeeff"))).unwrap_or_default();
         assert!(!json.contains("clip.mp4") && json.contains("\"missing\":true"));
+    }
+
+    #[test]
+    fn a_code_theme_keeps_its_manifest_in_range() {
+        let mut e = entry("own-code");
+        e.code = Some(CodeMeta {
+            reacts: vec!["pointer".into(), "audio".into()],
+            ..CodeMeta::default()
+        });
+        assert!(e.validate().is_ok());
+        for bad in [
+            CodeMeta {
+                reacts: vec!["keys".into()],
+                ..CodeMeta::default()
+            },
+            CodeMeta {
+                reacts: vec!["audio".into(), "audio".into()],
+                ..CodeMeta::default()
+            },
+            CodeMeta {
+                cols: 0,
+                ..CodeMeta::default()
+            },
+            CodeMeta {
+                cols: CODE_COLS_MAX + 1,
+                ..CodeMeta::default()
+            },
+            CodeMeta {
+                rows: CODE_ROWS_MAX + 1,
+                ..CodeMeta::default()
+            },
+        ] {
+            e.code = Some(bad);
+            assert!(e.validate().is_err());
+        }
+        let json = serde_json::to_string(&view_of(&entry("own-aabbccddeeff"))).unwrap_or_default();
+        assert!(json.contains("\"code\":null"));
     }
 
     #[test]

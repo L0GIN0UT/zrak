@@ -91,3 +91,106 @@ body.theme-page #theme-host {
   height: auto;
   min-height: 20px;
 }
+
+/* a code theme that was ended: the message sits over the last picture, calm, in the product's colours */
+.scene-fail {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-4);
+  background: var(--scrim);
+  text-align: center;
+  animation: scene-fail-in var(--t-enter) var(--ease-out);
+}
+.scene-fail-title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  color: var(--warn);
+}
+.scene-fail-text {
+  margin: 0;
+  max-width: min(52ch, 100%);
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+}
+.scene-fail-btns {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+@keyframes scene-fail-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scene-fail {
+    animation: none;
+  }
+}
+
+/* the player's overlay: a small bar that shows on hover or focus, never over the picture otherwise */
+.player-bar {
+  position: fixed;
+  top: var(--sp-3);
+  right: var(--sp-3);
+  z-index: 40;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  max-width: calc(100vw - 2 * var(--sp-3));
+  padding: var(--sp-2);
+  background: var(--scrim);
+  box-shadow: 0 0 0 1px var(--line-strong);
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition:
+    opacity var(--t-base) var(--ease-out),
+    transform var(--t-base) var(--ease-out);
+}
+.player-bar[data-show] {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.player-bar .check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--hit);
+  padding: 0 var(--sp-2);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.player-bar .check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--select);
+}
+.player-bar .check:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.player-hint {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0 var(--sp-2);
+  text-align: right;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+@media (prefers-reduced-motion: reduce) {
+  .player-bar {
+    transition: none;
+    transform: none;
+  }
+}
