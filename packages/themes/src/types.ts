@@ -38,6 +38,12 @@ export interface ThemeSurface {
    * SAME array object while the charset is unchanged, so a theme may cache lookups by identity.
    */
   readonly chars: readonly string[];
+  /**
+   * Frozen ink coverage per character, parallel to `chars` (`coverage[0]` is 0 for the empty cell,
+   * the rest ascending), so a theme can map brightness to a glyph linearly in coverage like the
+   * engine does. Same identity rules as `chars`.
+   */
+  readonly coverage: readonly number[];
 }
 
 /** A surface whose fields a host reuses between frames. */

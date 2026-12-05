@@ -47,11 +47,11 @@ export const EYE_SCRIPTS: Readonly<Record<string, InputScript>> = Object.freeze(
   },
   /** Reference pose f76: cursor far lower right (col 147, row 65), calm, big pupil. */
   'pose-calm': () => input(0.75, 0.77, 0),
-  /** Reference pose f291: gaze up, cursor just above the surface so the pupil stays wide. */
-  'pose-up': () => input(0.23, -1.25, 0),
+  /** Reference pose f291: gaze up, cursor at col 103, row 3. */
+  'pose-up': () => input(0.23, -0.92, 0),
   /** Reference poses f378 / f227: cursor on the pupil, full threat (judge at t = 1.0-1.5, before the blink). */
   'pose-threat': () => input(-0.06, 0.01, 0),
-  /** Approach and stay for 4 s without clicking: the scheduled blink becomes an overdrive. */
+  /** Approach and stay for 4 s without clicking: hovering alone starts nothing. */
   poke: (t: number) => {
     const p = approachPath(t, 1.0, 0.5);
     return input(p.x, p.y, 0);

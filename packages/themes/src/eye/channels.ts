@@ -8,11 +8,10 @@ export const CH = {
   NOISE_B: 2,
   SKIN_PICK: 3,
   SKIN_GLYPH: 4,
-  ROW_PHASE: 5,
   TRI_OFFSET: 6,
   TRI_RUN: 7,
   SKIN_BOTTOM_ROW: 8,
-  ROW_PLUS: 10,
+  NOISE_C: 9,
   // per-spoke tables
   SPOKE_JITTER: 11,
   SPOKE_LENGTH: 12,
@@ -21,8 +20,12 @@ export const CH = {
   SPOKE_LONG: 15,
   SPOKE_CURVE: 16,
   SPOKE_TIP: 17,
+  SPOKE_DETACHED: 18,
+  SPOKE_START: 19,
   // timing and seeds
   BLINK_JITTER: 21,
+  SACCADE: 26,
+  SACCADE_GAP: 27,
   BURST_SEED: 31,
   OVERDRIVE_SEED: 32,
   // closed-lid and overdrive stroke noise
@@ -31,7 +34,6 @@ export const CH = {
   BAR_TONE: 43,
   // short-burst tears
   TEAR_COUNT: 61,
-  TEAR_AIM: 62,
   TEAR_ROW: 63,
   TEAR_LEN: 64,
   TEAR_MID: 65,
@@ -49,7 +51,17 @@ export const CH = {
   OD_LINE_GAPS: 77,
   // skin speck clusters
   SKIN_LEFT: 78,
-  SKIN_LOW: 79,
   SKIN_MID: 80,
   SKIN_RIGHT: 81,
+  SKIN_STREAK: 82,
+  // lid skin speckle (inside the almond)
+  LID_PICK: 103,
+  LID_GLYPH: 104,
+  // shading tables
+  FIBRE: 90,
+  ROW_BAND: 91,
+  SPOKE_TONE: 92,
+  BURST_BAND: 93,
+  BURST_COL: 94,
+  BURST_FULL: 95,
 } as const;

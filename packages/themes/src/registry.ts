@@ -1,5 +1,6 @@
 import { createThemeRunner, runScript, type ThemeRunner } from './runner';
 import { EYE_SCRIPTS, eyeTheme } from './eye';
+import { EYE_PHOTO_SCRIPTS, eyePhotoTheme } from './eye-photo';
 import type { InputScript, ThemeDefinition } from './types';
 
 /** A theme with its named scripts and a state-erased runner factory, for hosts that list themes. */
@@ -25,4 +26,5 @@ function entry<S>(
 
 export const THEMES: Readonly<Record<string, ThemeEntry>> = Object.freeze({
   eye: entry(eyeTheme, EYE_SCRIPTS),
+  'eye-photo': entry(eyePhotoTheme, EYE_PHOTO_SCRIPTS),
 });

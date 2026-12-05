@@ -21,5 +21,7 @@ export {
   pupilOffsetY,
 } from './eye';
 export type { EyePhase, EyeReadout, EyeState } from './eye';
+export { EYE_PHOTO_SCRIPTS, eyePhotoTheme } from './eye-photo';
+export type { PhotoState } from './eye-photo';
 export { THEMES } from './registry';
 export type { ThemeEntry } from './registry';

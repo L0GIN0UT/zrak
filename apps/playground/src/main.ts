@@ -342,6 +342,7 @@ async function start(
     glyphs: renderer.cells.glyphs,
     colors: renderer.cells.colors,
     chars: Object.freeze([...surfaceRamp.chars]),
+    coverage: Object.freeze(Array.from(surfaceRamp.coverage)),
   };
   const themeFx: MutableEffects = { ...DEFAULT_EFFECTS };
   let themeBroken = false;
@@ -382,21 +383,31 @@ async function start(
   }
   leaveTheme = (): boolean => {
     if (!runner) return false;
-    runner = null;
-    // Back to the image-mode renderer: charset, grid, cell aspect, background and weight.
+    // Back to the image-mode renderer: charset, grid, cell aspect, background and weight. The new
+    // renderer is built before the old one is disposed, so a failure never leaves a dead renderer.
+    const themeWeight = weight;
     weight = plainWeight;
+    let next: Renderer;
+    try {
+      next = makeRenderer(plainCols, plainRows, false);
+    } catch (err) {
+      fail(new Error(`grid ${plainCols}x${plainRows} rejected: ${errMessage(err)}`), true);
+      try {
+        next = makeRenderer(COLS, ROWS, false);
+      } catch (err2) {
+        weight = themeWeight; // keep the theme running on its own renderer
+        fail(err2);
+        return false;
+      }
+    }
+    runner = null;
+    renderer.dispose();
+    renderer = next;
     gridIndex = GRIDS.reduce(
       (best, g, i) =>
         Math.abs(g[0] - plainCols) < Math.abs((GRIDS[best] ?? g)[0] - plainCols) ? i : best,
       0,
     );
-    renderer.dispose();
-    try {
-      renderer = makeRenderer(plainCols, plainRows, false);
-    } catch (err) {
-      fail(new Error(`grid ${plainCols}x${plainRows} rejected: ${errMessage(err)}`), true);
-      renderer = makeRenderer(COLS, ROWS, false);
-    }
     fitCanvas(canvas.width, canvas.height);
     return true;
   };
@@ -429,6 +440,8 @@ async function start(
   });
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    // A theme owns its look (palette, weight, charset): the preset and weight keys do not apply.
+    if (runner && (PRESET_KEYS[Number(e.key) - 1] || e.key === 'b')) return;
     const index = Number(e.key) - 1;
     const name = PRESET_KEYS[index];
     if (name) guarded(() => setPreset(name));
@@ -499,6 +512,7 @@ async function start(
         if (renderer.ramp !== surfaceRamp) {
           surfaceRamp = renderer.ramp;
           themeSurface.chars = Object.freeze([...surfaceRamp.chars]);
+          themeSurface.coverage = Object.freeze(Array.from(surfaceRamp.coverage));
         }
         runner.render(themeSurface, themeFx);
       } catch (err) {
