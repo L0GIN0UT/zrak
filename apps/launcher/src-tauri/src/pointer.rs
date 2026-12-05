@@ -1,8 +1,8 @@
 //! Global pointer: cursor position and mouse button state while the app is not focused.
 //!
 //! Polling only (`GetCursorPos`, `GetAsyncKeyState` on the three mouse buttons): no hooks are
-//! installed and no keyboard key is ever queried. Nothing is stored; the caller smooths and
-//! discards the values.
+//! installed and no keyboard key is ever queried here (the one place that reads the keyboard, as a
+//! bare press count, is `keys.rs`). Nothing is stored; the caller smooths and discards the values.
 
 use serde::Serialize;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -12,7 +12,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 use crate::util::CmdResult;
@@ -23,9 +23,14 @@ pub struct PointerSample {
     /// Physical pixels in virtual-screen coordinates (negative on monitors left of/above the primary).
     pub x: i32,
     pub y: i32,
+    /// Physical left / right buttons (Windows reports the physical state regardless of the
+    /// "switch primary and secondary buttons" setting).
     pub left: bool,
     pub right: bool,
     pub middle: bool,
+    /// The user's primary button (the one that clicks): the physical right one when swapped.
+    pub primary: bool,
+    pub secondary: bool,
     pub in_virtual_screen: bool,
     /// The window's client area in the same coordinates (so the page can place the cursor on its
     /// canvas without knowing where the window is); `None` when it cannot be read.
@@ -82,18 +87,38 @@ fn is_down(vk: i32) -> bool {
     state < 0
 }
 
+/// Maps the physical buttons to (primary, secondary): swapped buttons exchange the roles.
+pub fn primary_secondary(left: bool, right: bool, swapped: bool) -> (bool, bool) {
+    if swapped {
+        (right, left)
+    } else {
+        (left, right)
+    }
+}
+
+/// True when the user switched the primary and secondary mouse buttons.
+fn buttons_swapped() -> bool {
+    // SAFETY: GetSystemMetrics takes a plain index and has no preconditions.
+    unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 }
+}
+
 /// `window` is the window whose client area is reported alongside the cursor.
 pub fn sample(window: Option<HWND>) -> CmdResult<PointerSample> {
     let mut p = POINT::default();
     // SAFETY: `p` is a valid out parameter. Fails e.g. on the secure desktop (lock screen).
     unsafe { GetCursorPos(&raw mut p) }.map_err(|e| format!("GetCursorPos: {e}"))?;
     let [vx, vy, vw, vh] = virtual_screen();
+    let left = is_down(i32::from(VK_LBUTTON.0));
+    let right = is_down(i32::from(VK_RBUTTON.0));
+    let (primary, secondary) = primary_secondary(left, right, buttons_swapped());
     Ok(PointerSample {
         x: p.x,
         y: p.y,
-        left: is_down(i32::from(VK_LBUTTON.0)),
-        right: is_down(i32::from(VK_RBUTTON.0)),
+        left,
+        right,
         middle: is_down(i32::from(VK_MBUTTON.0)),
+        primary,
+        secondary,
         in_virtual_screen: p.x >= vx && p.x < vx + vw && p.y >= vy && p.y < vy + vh,
         client: window.and_then(client_area),
     })
@@ -109,6 +134,15 @@ mod tests {
         if let Ok(s) = sample(None) {
             assert!(s.client.is_none());
         }
+    }
+
+    #[test]
+    fn swapped_buttons_exchange_primary_and_secondary() {
+        assert_eq!(primary_secondary(true, false, false), (true, false));
+        assert_eq!(primary_secondary(true, false, true), (false, true));
+        assert_eq!(primary_secondary(false, true, true), (true, false));
+        assert_eq!(primary_secondary(true, true, true), (true, true));
+        assert_eq!(primary_secondary(false, false, true), (false, false));
     }
 
     #[test]

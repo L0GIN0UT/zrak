@@ -8,8 +8,10 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
-use crate::commands::{hwnd_from, main_hwnd, on_main};
+use crate::audio::AudioMeter;
+use crate::commands::{hwnd_from, input_sample, main_hwnd, on_main};
 use crate::ffmpeg::FfmpegManager;
+use crate::keys::{self, KeyCounter};
 use crate::stats::{write_json_atomic, StatsStore, Stored};
 use crate::test_encode::TestEncodeSpec;
 use crate::util::CmdResult;
@@ -98,13 +100,18 @@ fn pause_resume(app: &AppHandle) -> Value {
     let p0 = frames();
     sleep(ms(1500));
     let frames_while_paused = frames().saturating_sub(p0);
+    // The page stops asking for samples while paused, so the key poller must have stopped too.
+    let keys = app.state::<KeyCounter>();
+    let poller_stopped = !keys.is_polling();
     let restored = window.unminimize().is_ok();
     let resumed = wait_for(app, Duration::from_secs(5), |s| {
         !s.report.paused && s.report.frames > p0 + 10
     })
     .is_some();
     json!({
-        "ok": running_frames > 10 && paused && frames_while_paused <= 1 && restored && resumed,
+        "ok": running_frames > 10 && paused && frames_while_paused <= 1 && restored && resumed
+            && poller_stopped,
+        "keyPollerStoppedWhilePaused": poller_stopped,
         "framesWhileRunning600ms": running_frames, "pausedReported": paused,
         "framesWhileMinimised1500ms": frames_while_paused, "resumedAfterRestore": resumed,
     })
@@ -139,6 +146,54 @@ fn pointer_samples() -> Value {
         "buttonSeenDown": { "left": l, "right": r, "middle": m },
         "error": last_error,
     })
+}
+
+/// Proves the audio and typing plumbing without touching the user's input: the combined sample is
+/// well-typed (level in 0..=1, press count an unsigned integer, button roles present), the counter
+/// never goes backwards, the poller runs exactly when keys are enabled, and one poll is cheap.
+/// Nothing is synthesised and no key press is inspected; the count itself is not asserted on.
+fn input_plumbing(app: &AppHandle) -> Value {
+    let keys = app.state::<KeyCounter>();
+    let meter = app.state::<AudioMeter>();
+    let sample = match input_sample(None, &keys, &meter) {
+        Ok(s) => serde_json::to_value(&s).unwrap_or(Value::Null),
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    let level = sample["audioPeak"].as_f64();
+    let typed = sample["keyPresses"].is_u64();
+    let roles = sample["primary"].is_boolean() && sample["secondary"].is_boolean();
+    let c0 = keys.presses();
+    let started = wait_for_flag(Duration::from_millis(500), || {
+        keys.touch();
+        keys.is_polling() == keys.enabled()
+    });
+    sleep(ms(300));
+    let monotonic = keys.presses() >= c0;
+    // With `--no-keys` the keyboard is not read at all, not even to time a poll.
+    let cost_us = keys
+        .enabled()
+        .then(|| keys::poll_cost(300).as_secs_f64() * 1e6);
+    let ok =
+        level.is_some_and(|l| (0.0..=1.0).contains(&l)) && typed && roles && started && monotonic;
+    json!({
+        "ok": ok, "audioPeakInRange": level.is_some_and(|l| (0.0..=1.0).contains(&l)),
+        "keyPressesIsUnsigned": typed, "primarySecondaryPresent": roles,
+        "keysEnabled": keys.enabled(), "pollerStateMatchesEnabled": started,
+        "counterMonotonic": monotonic,
+        "pollCostMicros": cost_us.map_or(json!("skipped"), |c| json!(round1(c))),
+        "estimatedCpuPercentOfOneCoreAt50Hz": cost_us.map_or(json!("skipped"), |c| json!(round2(c / 200.0))),
+    })
+}
+
+fn wait_for_flag(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + timeout;
+    while Instant::now() < end {
+        if pred() {
+            return true;
+        }
+        sleep(ms(10));
+    }
+    false
 }
 
 fn wallpaper_mode(app: &AppHandle) -> (Value, Value) {
@@ -367,11 +422,12 @@ fn run_all(app: &AppHandle) -> Value {
     let pause = pause_resume(app);
     let (wallpaper, pointer) = wallpaper_mode(app);
     let audio = audio_samples();
+    let input = input_plumbing(app);
     let cancel = ffmpeg_cancel_test(app);
     let full = ffmpeg_full_test(app);
     let ipc = ipc_probe(app);
     let ff_ok = cancel["ok"] == json!(true) && full["ok"] == json!(true);
-    let ok = [&window, &pause, &wallpaper, &pointer, &audio, &ipc]
+    let ok = [&window, &pause, &wallpaper, &pointer, &audio, &input, &ipc]
         .iter()
         .all(|v| v["ok"] == json!(true))
         && ff_ok;
@@ -379,7 +435,7 @@ fn run_all(app: &AppHandle) -> Value {
         "ok": ok,
         "totalSeconds": round1(started.elapsed().as_secs_f64()),
         "windowMode": window, "renderPause": pause, "wallpaperMode": wallpaper, "pointer": pointer,
-        "audioMeter": audio, "ffmpeg": { "ok": ff_ok, "cancel": cancel, "fullEncode": full },
+        "audioMeter": audio, "inputPlumbing": input, "ffmpeg": { "ok": ff_ok, "cancel": cancel, "fullEncode": full },
         "ipcProbe": ipc,
     })
 }

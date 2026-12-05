@@ -20,6 +20,9 @@ pub struct Cli {
     pub stats_file: Option<PathBuf>,
     /// `--theme <id>`: which theme to run (the page resolves it; unknown ids fall back there).
     pub theme: Option<String>,
+    /// `--no-keys`: never look at the keyboard at all; themes then always see a typing rate of 0.
+    /// (Without it only the number of key presses is counted, never which keys; see `keys.rs`.)
+    pub no_keys: bool,
 }
 
 /// Shape check only: lowercase letters, digits and hyphens, 1..=32 characters.
@@ -49,6 +52,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             "--stats-file" => cli.stats_file = Some(path_arg("--stats-file", &mut it)?),
             "--wallpaper" => cli.wallpaper = true,
             "--debug-marker" => cli.debug_marker = true,
+            "--no-keys" => cli.no_keys = true,
             "--theme" => {
                 let id = it.next().ok_or("--theme needs a theme id")?;
                 if !valid_theme_id(&id) {
@@ -128,6 +132,13 @@ mod tests {
         assert!(parse(args(&["--selftest"])).is_err());
         assert!(parse(args(&["--duration", "0"])).is_err());
         assert!(parse(args(&["--duration", "x"])).is_err());
+    }
+
+    #[test]
+    fn no_keys_flag_is_off_by_default() {
+        assert!(!parse(args(&[])).unwrap_or_default().no_keys);
+        assert!(parse(args(&["--no-keys"])).unwrap_or_default().no_keys);
+        assert!(parse(args(&["--no-keys", "--wallpaper"])).is_ok());
     }
 
     #[test]

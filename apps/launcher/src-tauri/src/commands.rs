@@ -5,8 +5,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use windows::Win32::Foundation::HWND;
 
-use crate::audio;
+use crate::audio::{self, AudioMeter};
 use crate::ffmpeg::{FfmpegManager, JobStatus};
+use crate::keys::KeyCounter;
 use crate::lifecycle::Notice;
 use crate::pointer::{self, PointerSample};
 use crate::stats::{PageReport, ProbeReport, StatsStore};
@@ -98,9 +99,38 @@ pub fn wallpaper_state(
     wallpaper::inspect(hwnd_of(&window)?, layout.is_some(), layout)
 }
 
+/// Everything the page samples in one request: the pointer, the system output level (0 when there
+/// is no device) and the running count of key presses (a number, never which keys).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputSample {
+    #[serde(flatten)]
+    pointer: PointerSample,
+    audio_peak: f32,
+    key_presses: u64,
+}
+
+/// Builds one combined sample. `touch` tells the key counter that the page is alive.
+pub fn input_sample(
+    window: Option<HWND>,
+    keys: &KeyCounter,
+    meter: &AudioMeter,
+) -> CmdResult<InputSample> {
+    keys.touch();
+    Ok(InputSample {
+        pointer: pointer::sample(window)?,
+        audio_peak: meter.level(),
+        key_presses: keys.presses(),
+    })
+}
+
 #[tauri::command]
-pub async fn pointer_sample(window: WebviewWindow) -> CmdResult<PointerSample> {
-    pointer::sample(window.hwnd().ok())
+pub async fn pointer_sample(
+    window: WebviewWindow,
+    keys: State<'_, KeyCounter>,
+    meter: State<'_, AudioMeter>,
+) -> CmdResult<InputSample> {
+    input_sample(window.hwnd().ok(), &keys, &meter)
 }
 
 #[tauri::command]

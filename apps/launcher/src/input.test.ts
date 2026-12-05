@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   ClickCounter,
+  LevelFollower,
   PointerInput,
+  TypingMeter,
+  followLevel,
   PollLoop,
   ThemeClock,
   mapPointer,
@@ -82,14 +85,104 @@ describe('ClickCounter', () => {
 });
 
 describe('PointerInput', () => {
-  const sample = (x: number, y: number, left: boolean, c: typeof client | null = client) => ({
+  const sample = (
+    x: number,
+    y: number,
+    primary: boolean,
+    c: typeof client | null = client,
+    extra: { audioPeak?: number; keyPresses?: number } = {},
+  ) => ({
     x,
     y,
-    left,
+    left: primary,
     right: false,
     middle: false,
+    primary,
+    secondary: false,
     inVirtualScreen: true,
     client: c,
+    audioPeak: extra.audioPeak ?? 0,
+    keyPresses: extra.keyPresses ?? 0,
+  });
+
+  it('clicks follow the primary button, not the physical left one', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    // swapped buttons: the physical right button is the primary one
+    p.apply({ ...sample(0, 0, false), right: true, primary: true }, canvas, full, 0);
+    expect(p.input.clicks).toBe(1);
+    // the physical left button is now the secondary one and does not click
+    p.apply({ ...sample(0, 0, false), left: true, primary: false }, canvas, full, 8);
+    expect(p.input.clicks).toBe(1);
+  });
+
+  it('fills audioLevel and typingRate, and zeroes them on suspend', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    p.apply(sample(0, 0, false, client, { audioPeak: 0.8, keyPresses: 0 }), canvas, full, 0);
+    expect(p.input.audioLevel).toBeCloseTo(0.8, 9);
+    for (let i = 1; i <= 40; i++) {
+      p.apply(sample(0, 0, false, client, { keyPresses: i }), canvas, full, i * 25);
+    }
+    expect(p.input.typingRate).toBeGreaterThan(0.5);
+    expect(p.input.audioLevel).toBeLessThan(0.05);
+    p.suspend();
+    expect(p.input).toMatchObject({ audioLevel: 0, typingRate: 0 });
+  });
+
+  it('lets the audio level decay when a sample fails', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    p.apply(sample(0, 0, false, client, { audioPeak: 1 }), canvas, full, 0);
+    p.applyFailure(500);
+    expect(p.input.audioLevel).toBeLessThan(0.2);
+  });
+
+  it('decays the typing rate too when samples keep failing', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    for (let i = 0; i <= 40; i++) {
+      p.apply(sample(0, 0, false, client, { keyPresses: i }), canvas, full, i * 25);
+    }
+    const typing = p.input.typingRate;
+    expect(typing).toBeGreaterThan(0.5);
+    p.applyFailure(1000 + 500);
+    p.applyFailure(1000 + 3000);
+    expect(p.input.typingRate).toBeLessThan(typing);
+    expect(p.input.typingRate).toBeLessThan(0.05);
+  });
+
+  it('ignores an answer to a request sent before a suspend', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    const ticket = p.ticket();
+    p.suspend();
+    p.apply(
+      sample(0, 0, true, client, { audioPeak: 0.9, keyPresses: 500 }),
+      canvas,
+      full,
+      10,
+      ticket,
+    );
+    p.applyFailure(20, ticket);
+    expect(p.input).toMatchObject({ audioLevel: 0, typingRate: 0, clicks: 0, pointerDown: false });
+    // a request sent after the suspend is taken, and the stale count did not become a baseline
+    const fresh = p.ticket();
+    p.apply(
+      sample(0, 0, false, client, { audioPeak: 0.5, keyPresses: 500 }),
+      canvas,
+      full,
+      30,
+      fresh,
+    );
+    expect(p.input.audioLevel).toBeCloseTo(0.5, 9);
+    expect(p.input.typingRate).toBe(0);
+  });
+
+  it('does not turn presses counted during a pause into a burst after resume', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    p.apply(sample(0, 0, false, client, { keyPresses: 10 }), canvas, full, 0);
+    p.suspend();
+    // the Rust poller kept counting for up to a second after the pause: 30 presses
+    p.apply(sample(0, 0, false, client, { keyPresses: 40 }), canvas, full, 5000);
+    expect(p.input.typingRate).toBe(0);
+    p.apply(sample(0, 0, false, client, { keyPresses: 40 }), canvas, full, 5025);
+    expect(p.input.typingRate).toBe(0);
   });
 
   it('starts parked, follows the cursor and counts presses', () => {
@@ -105,6 +198,110 @@ describe('PointerInput', () => {
     const p = new PointerInput({ pointerX: 0.5, pointerY: 0.5 });
     p.apply(sample(5, 5, true, null), canvas, full);
     expect(p.input).toMatchObject({ pointerX: 0.5, pointerY: 0.5, clicks: 1 });
+  });
+});
+
+describe('followLevel', () => {
+  it('rises with the attack time constant and falls with the release one', () => {
+    // one attack time constant covers about 63 % of the gap
+    expect(followLevel(0, 1, 20, 20, 250)).toBeCloseTo(1 - Math.exp(-1), 9);
+    expect(followLevel(1, 0, 250, 20, 250)).toBeCloseTo(Math.exp(-1), 9);
+    // attack is much faster than release for the same step
+    expect(followLevel(0, 1, 20, 20, 250)).toBeGreaterThan(1 - followLevel(1, 0, 20, 20, 250));
+  });
+
+  it('does not depend on how the time is sliced', () => {
+    let a = 0;
+    for (let i = 0; i < 10; i++) a = followLevel(a, 1, 5, 20, 250);
+    expect(a).toBeCloseTo(followLevel(0, 1, 50, 20, 250), 9);
+  });
+
+  it('is safe with bad input and stays in 0..1', () => {
+    expect(followLevel(0.5, 0.9, 0, 20, 250)).toBe(0.5);
+    expect(followLevel(0.5, 0.9, -5, 20, 250)).toBe(0.5);
+    expect(followLevel(Number.NaN, Number.NaN, 8, 20, 250)).toBe(0);
+    expect(followLevel(0, 7, 1e9, 20, 250)).toBe(1);
+    expect(followLevel(0, -3, 8, 20, 250)).toBe(0);
+    expect(followLevel(0.2, 0.8, 8, 0, 250)).toBe(0.8); // zero time constant = instant
+  });
+});
+
+describe('LevelFollower', () => {
+  it('takes the first reading as is, then follows it', () => {
+    const f = new LevelFollower(20, 250);
+    expect(f.update(0.6, 1000)).toBeCloseTo(0.6, 9);
+    const down = f.update(0, 1008);
+    expect(down).toBeLessThan(0.6);
+    expect(down).toBeGreaterThan(0.55); // slow release
+    const up = f.update(1, 1016);
+    expect(up).toBeGreaterThan(down + 0.1); // fast attack
+  });
+
+  it('reset forgets the history', () => {
+    const f = new LevelFollower(20, 250);
+    f.update(1, 0);
+    f.reset();
+    expect(f.level).toBe(0);
+    expect(f.update(0.3, 5000)).toBeCloseTo(0.3, 9);
+  });
+});
+
+describe('TypingMeter', () => {
+  const feed = (m: TypingMeter, perSecond: number, seconds: number, startMs = 0, base = 0) => {
+    let level = 0;
+    let count = base;
+    const stepMs = 8;
+    let carry = 0;
+    for (let t = 0; t <= seconds * 1000; t += stepMs) {
+      carry += (perSecond * stepMs) / 1000;
+      const whole = Math.floor(carry);
+      carry -= whole;
+      count += whole;
+      level = m.update(count, startMs + t);
+    }
+    return { level, count };
+  };
+
+  it('is 0 at rest', () => {
+    expect(feed(new TypingMeter(), 0, 3).level).toBe(0);
+  });
+
+  it('measures keys per second over the window', () => {
+    const m = new TypingMeter();
+    const { count } = feed(m, 5, 4);
+    expect(m.rate(count, 4000 + 8)).toBeCloseTo(5, 0);
+  });
+
+  it('maps 10 keys per second and more to 1, half of it to about 0.5', () => {
+    expect(feed(new TypingMeter(), 10, 5).level).toBeGreaterThan(0.95);
+    expect(feed(new TypingMeter(), 25, 5).level).toBeCloseTo(1, 9);
+    const half = feed(new TypingMeter(), 5, 5).level;
+    expect(half).toBeGreaterThan(0.4);
+    expect(half).toBeLessThan(0.6);
+  });
+
+  it('falls back to 0 after the typing stops', () => {
+    const m = new TypingMeter();
+    const { count } = feed(m, 10, 3);
+    let level = 1;
+    for (let t = 3000; t <= 3000 + 4000; t += 8) level = m.update(count, t);
+    expect(level).toBeLessThan(0.01);
+  });
+
+  it('a held-down key (counter flat) never raises it, and a counter that goes backwards is ignored', () => {
+    const m = new TypingMeter();
+    for (let t = 0; t < 3000; t += 8) m.update(7, t);
+    expect(m.level).toBe(0);
+    expect(m.rate(3, 3100)).toBe(0);
+  });
+
+  it('reset drops presses made before a pause', () => {
+    const m = new TypingMeter();
+    m.update(0, 0);
+    m.update(15, 100);
+    m.reset();
+    expect(m.update(15, 60_000)).toBe(0);
+    expect(m.update(15, 60_008)).toBe(0);
   });
 });
 
@@ -128,6 +325,37 @@ describe('ThemeClock', () => {
     const c = new ThemeClock(0.25);
     c.tick(0);
     expect(c.tick(10_000)).toBe(0.25);
+  });
+});
+
+describe('PollLoop stop / start', () => {
+  it('a request in flight at stop() does not start a second chain after start()', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const resolvers: (() => void)[] = [];
+    const loop = new PollLoop(
+      () => {
+        calls++;
+        return new Promise<void>((r) => resolvers.push(r));
+      },
+      8,
+      () => 0,
+    );
+    loop.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toBe(1);
+    loop.stop();
+    loop.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toBe(2);
+    resolvers[0]?.(); // the stale answer arrives now
+    await vi.advanceTimersByTimeAsync(50);
+    expect(calls).toBe(2); // still only the new chain, waiting on its own request
+    resolvers[1]?.();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(calls).toBe(3);
+    loop.stop();
+    vi.useRealTimers();
   });
 });
 

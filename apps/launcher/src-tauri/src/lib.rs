@@ -9,6 +9,7 @@ mod cli;
 mod commands;
 mod diag;
 mod ffmpeg;
+mod keys;
 mod lifecycle;
 mod pointer;
 #[cfg(feature = "spike")]
@@ -34,6 +35,11 @@ fn fail(code: i32, message: &str) -> ! {
     std::process::exit(code)
 }
 
+/// The key counter for this launch: `--no-keys` builds one that never reads the keyboard.
+fn key_counter(cli: &cli::Cli) -> keys::KeyCounter {
+    keys::KeyCounter::new(!cli.no_keys)
+}
+
 pub fn run() {
     let cli = cli::parse(std::env::args().skip(1)).unwrap_or_else(|e| fail(2, &e));
     let diag = diag::from_cli(&cli);
@@ -53,6 +59,8 @@ pub fn run() {
         .manage(WallpaperState::default())
         .manage(RenderPause::default())
         .manage(Notice::default())
+        .manage(key_counter(&cli))
+        .manage(audio::AudioMeter::new())
         .manage(ffmpeg)
         .manage(flags);
     #[cfg(feature = "spike")]
@@ -136,5 +144,24 @@ pub fn run() {
     match built {
         Ok(app) => app.run(|app, event| lifecycle::on_run_event(app, &event)),
         Err(e) => fail(1, &format!("could not start: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn counter_for(args: &[&str]) -> keys::KeyCounter {
+        let cli = cli::parse(args.iter().map(|a| (*a).to_string())).unwrap_or_default();
+        key_counter(&cli)
+    }
+
+    #[test]
+    fn no_keys_flag_builds_a_counter_that_never_polls() {
+        let off = counter_for(&["--no-keys"]);
+        assert!(!off.enabled());
+        off.touch();
+        assert!(!off.is_polling());
+        assert!(counter_for(&[]).enabled());
     }
 }

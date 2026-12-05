@@ -145,11 +145,26 @@ async function run(view: HTMLCanvasElement, info: LaunchInfo): Promise<void> {
   let surfaceRamp = renderer.ramp;
   let themeBroken = false;
 
-  // The global cursor and left button come from Rust by polling (no hooks, no keyboard), one request
-  // in flight at most. The loop runs only while frames are drawn.
+  // The global cursor, the primary button, the output level and a key-press COUNT come from Rust by
+  // polling (no hooks; never which keys), one request in flight at most. The loop runs only while
+  // frames are drawn, and so does the key counting on the Rust side.
   const poll = new PollLoop(async () => {
-    const sample = await pointerSample();
-    pointer.apply(sample, { width: view.width, height: view.height }, renderer.layout);
+    // An answer that arrives after a pause belongs to the past: the ticket makes it ignored.
+    const ticket = pointer.ticket();
+    try {
+      const sample = await pointerSample();
+      const grid = renderer.layout;
+      pointer.apply(
+        sample,
+        { width: view.width, height: view.height },
+        grid,
+        performance.now(),
+        ticket,
+      );
+    } catch (err) {
+      pointer.applyFailure(performance.now(), ticket); // audio and typing decay to silence; the pointer keeps its last place
+      throw err;
+    }
   }, POINTER_INTERVAL_MS);
 
   const gpu = gpuName();
@@ -207,6 +222,7 @@ async function run(view: HTMLCanvasElement, info: LaunchInfo): Promise<void> {
     if (paused) {
       cancelAnimationFrame(rafId);
       poll.stop();
+      pointer.suspend();
       clock.suspend(); // the theme continues from where it stopped
     } else {
       win.reset();

@@ -1,4 +1,4 @@
-import type { PointerSample } from './ipc';
+import type { InputSample } from './ipc';
 
 /** The theme surface (letterboxed grid rectangle) inside the canvas, in canvas pixels. */
 export interface GridRect {
@@ -24,7 +24,7 @@ export interface SurfacePointer {
  * Pure.
  */
 export function mapPointer(
-  sample: Pick<PointerSample, 'x' | 'y' | 'client'>,
+  sample: Pick<InputSample, 'x' | 'y' | 'client'>,
   canvas: { width: number; height: number },
   grid: GridRect,
 ): SurfacePointer | null {
@@ -60,6 +60,117 @@ export class ClickCounter {
   }
 }
 
+const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
+
+/**
+ * One step of an attack/release follower: moves `current` towards `target` with time constant
+ * `attackMs` when rising and `releaseMs` when falling (exponential, so it does not depend on the
+ * sample rate). Pure. Non-finite input is treated as 0; the result is always in 0..1.
+ */
+export function followLevel(
+  current: number,
+  target: number,
+  dtMs: number,
+  attackMs: number,
+  releaseMs: number,
+): number {
+  const from = clamp01(current);
+  const to = clamp01(target);
+  if (!(dtMs > 0)) return from;
+  const tau = to > from ? attackMs : releaseMs;
+  if (!(tau > 0)) return to;
+  return from + (to - from) * (1 - Math.exp(-dtMs / tau));
+}
+
+/** Attack / release of the audio level seen by themes: quick to rise, slow to fall. */
+export const AUDIO_ATTACK_MS = 20;
+export const AUDIO_RELEASE_MS = 250;
+
+/** Smooths a stream of timestamped 0..1 readings with [`followLevel`]. */
+export class LevelFollower {
+  private value = 0;
+  private last: number | null = null;
+
+  constructor(
+    private readonly attackMs: number,
+    private readonly releaseMs: number,
+  ) {}
+
+  /** Feeds a reading taken at `nowMs`; returns the smoothed level. */
+  update(target: number, nowMs: number): number {
+    // The first reading is taken as is; later ones follow with attack / release.
+    this.value =
+      this.last === null
+        ? clamp01(target)
+        : followLevel(this.value, target, nowMs - this.last, this.attackMs, this.releaseMs);
+    this.last = nowMs;
+    return this.value;
+  }
+
+  /** Forgets the history (the frame loop stopped): the next reading is taken as is. */
+  reset(): void {
+    this.value = 0;
+    this.last = null;
+  }
+
+  get level(): number {
+    return this.value;
+  }
+}
+
+/** Length of the window over which key presses are turned into a rate. */
+export const TYPING_WINDOW_MS = 1500;
+/** Keys per second that map to a typing rate of 1. */
+export const TYPING_FULL_RATE = 10;
+
+/**
+ * Turns a monotonic key-press COUNT (never which keys) into keys per second over a sliding window,
+ * then into 0..1 (`TYPING_FULL_RATE` keys/s and above = 1). Pure apart from its own history, which
+ * is a handful of (time, count) pairs.
+ */
+export class TypingMeter {
+  private readonly history: { t: number; n: number }[] = [];
+  private readonly follower = new LevelFollower(120, 450);
+
+  constructor(
+    private readonly windowMs = TYPING_WINDOW_MS,
+    private readonly fullRate = TYPING_FULL_RATE,
+  ) {}
+
+  /** Raw keys per second over the window ending at `nowMs`. */
+  rate(count: number, nowMs: number): number {
+    const h = this.history;
+    h.push({ t: nowMs, n: count });
+    // Keep exactly one sample at or before the window start as the baseline.
+    let drop = 0;
+    while (drop + 1 < h.length && (h[drop + 1] as { t: number }).t <= nowMs - this.windowMs) drop++;
+    if (drop > 0) h.splice(0, drop);
+    const base = h[0] as { t: number; n: number };
+    const pressed = Math.max(0, count - base.n);
+    return pressed / (this.windowMs / 1000);
+  }
+
+  /** Feeds the current counter value; returns the smoothed typing rate in 0..1. */
+  update(count: number, nowMs: number): number {
+    return this.follower.update(clamp01(this.rate(count, nowMs) / this.fullRate), nowMs);
+  }
+
+  /** No fresh count is available: the level decays towards 0, the press history stays. */
+  decay(nowMs: number): number {
+    return this.follower.update(0, nowMs);
+  }
+
+  /** Drops the history (the frame loop stopped), so presses before a pause never leak into after. */
+  reset(): void {
+    this.history.length = 0;
+    this.follower.reset();
+  }
+
+  get level(): number {
+    return this.follower.level;
+  }
+}
+
 /** The values a theme receives, mutable so the host reuses one object. */
 export interface LiveInput {
   pointerX: number;
@@ -77,6 +188,10 @@ export interface LiveInput {
 export class PointerInput {
   readonly input: LiveInput;
   private readonly counter = new ClickCounter();
+  private readonly audio = new LevelFollower(AUDIO_ATTACK_MS, AUDIO_RELEASE_MS);
+  private readonly typing = new TypingMeter();
+  /** Bumped by every `suspend`; a ticket from before it marks a request that is now stale. */
+  private epoch = 0;
 
   constructor(parked: { pointerX: number; pointerY: number }) {
     this.input = {
@@ -89,14 +204,53 @@ export class PointerInput {
     };
   }
 
-  apply(sample: PointerSample, canvas: { width: number; height: number }, grid: GridRect): void {
+  /** Take before sending a request; pass to `apply` / `applyFailure` with its answer. */
+  ticket(): number {
+    return this.epoch;
+  }
+
+  /**
+   * Applies one sample. With a `ticket` taken before the request was sent, an answer that arrives
+   * after a `suspend` is ignored: it would carry a stale audio level and a press count from before
+   * the pause.
+   */
+  apply(
+    sample: InputSample,
+    canvas: { width: number; height: number },
+    grid: GridRect,
+    nowMs: number = performance.now(),
+    ticket: number = this.epoch,
+  ): void {
+    if (ticket !== this.epoch) return;
     const p = mapPointer(sample, canvas, grid);
     if (p) {
       this.input.pointerX = p.x;
       this.input.pointerY = p.y;
     }
-    this.input.clicks = this.counter.update(sample.left);
+    // `primary` follows the user's "swap mouse buttons" setting.
+    this.input.clicks = this.counter.update(sample.primary);
     this.input.pointerDown = this.counter.down;
+    this.input.audioLevel = this.audio.update(sample.audioPeak, nowMs);
+    this.input.typingRate = this.typing.update(sample.keyPresses, nowMs);
+  }
+
+  /**
+   * A sample could not be taken: the audio level and the typing rate decay towards silence, the
+   * pointer and the click state stay.
+   */
+  applyFailure(nowMs: number = performance.now(), ticket: number = this.epoch): void {
+    if (ticket !== this.epoch) return;
+    this.input.audioLevel = this.audio.update(0, nowMs);
+    this.input.typingRate = this.typing.decay(nowMs);
+  }
+
+  /** The frame loop stopped: forget smoothing and press history so resuming starts clean. */
+  suspend(): void {
+    this.epoch++;
+    this.audio.reset();
+    this.typing.reset();
+    this.input.audioLevel = 0;
+    this.input.typingRate = 0;
   }
 }
 
@@ -135,6 +289,8 @@ export class PollLoop {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private startedAt = 0;
+  /** Bumped by `stop`: an answer to a request sent before it must not restart the loop. */
+  private epoch = 0;
 
   constructor(
     private readonly request: () => Promise<void>,
@@ -150,6 +306,7 @@ export class PollLoop {
 
   stop(): void {
     this.running = false;
+    this.epoch++;
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
   }
@@ -159,10 +316,12 @@ export class PollLoop {
       this.timer = null;
       if (!this.running) return;
       this.startedAt = this.now();
+      const epoch = this.epoch;
       void this.request()
         .catch(() => undefined) // a failed sample (locked desktop) keeps the last values
         .then(() => {
-          if (!this.running) return;
+          // After stop() (even if start() ran again) the restarted loop owns the schedule.
+          if (!this.running || epoch !== this.epoch) return;
           this.schedule(Math.max(0, this.minIntervalMs - (this.now() - this.startedAt)));
         });
     }, delayMs);
