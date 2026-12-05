@@ -50,6 +50,10 @@ export interface RainTables {
   readonly skyM: Float32Array;
   readonly waterM: Float32Array;
   readonly rim: Float32Array;
+  /** The shoreline: one cell per column (index), drawn as a continuous dim line. */
+  readonly shore: Int32Array;
+  /** Per-row hash 0..1 (drifting shimmer dashes on the water). */
+  readonly rowHash: Float32Array;
   /** Halo of the lit skyline over the sky (static): glow squared times the sky weight. */
   readonly sHalo: Float32Array;
   /** Cells whose light is strong enough to twinkle or pulse with the lows (indices). */
@@ -142,7 +146,7 @@ function buildDrizzle(
 }
 
 /** Fills the static per-cell tables from the photograph layers. */
-function fillScene(t: RainTables, lat: Float32Array): void {
+function fillScene(t: RainTables, lat: Float32Array, seed: number): void {
   const { cols, rows } = t;
   const a = sceneAssets();
   const level = baseLevel(cols);
@@ -203,6 +207,76 @@ function fillScene(t: RainTables, lat: Float32Array): void {
       t.skyShape[r * cols + c] = smoothstep(0.34, 0.7, n);
     }
   }
+  buildCity(t, seed);
+}
+
+/**
+ * Gives the buildings structure: a hard roofline (one bright row along every top edge, dim vertical
+ * edges where a tower meets lower sky), a regular grid of windows inside the lit blocks (some floors
+ * dark, seeded per building) and black bodies; unlit buildings stay silhouettes. Also a few stars, a
+ * dim cloud band near the horizon and the shoreline.
+ */
+function buildCity(t: RainTables, seed: number): void {
+  const { cols, rows, sBase, skyM, skyRow, waterRow } = t;
+  const orig = sBase.slice();
+  const roof = new Int32Array(cols);
+  const floorW = new Int32Array(cols);
+  for (let c = 0; c < cols; c++) {
+    roof[c] = Math.min(rows - 1, Math.floor(skyRow[c] as number));
+    floorW[c] = Math.max(roof[c] as number, Math.floor(waterRow[c] as number));
+  }
+  const avg = (c: number, r: number): number => {
+    let sum = 0;
+    let k = 0;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        const rr = r + dr;
+        const cc = c + dc;
+        if (rr < 0 || rr >= rows || cc < 0 || cc >= cols) continue;
+        sum += orig[rr * cols + cc] as number;
+        k++;
+      }
+    }
+    return sum / k;
+  };
+  for (let c = 0; c < cols; c++) {
+    const r0 = roof[c] as number;
+    const left = c > 0 ? (roof[c - 1] as number) : r0;
+    const right = c < cols - 1 ? (roof[c + 1] as number) : r0;
+    for (let r = r0; r < (floorW[c] as number); r++) {
+      const i = r * cols + c;
+      const a = avg(c, r);
+      let v = 0;
+      if (a > 0.09 && (c & 1) === 0 && (r & 1) === 0) {
+        const dark = rand4(r >> 1, c >> 3, seed, 46) < 0.22;
+        if (!dark && rand4(c, r, seed, 45) < 0.45 + 0.55 * Math.min(1, a * 3)) {
+          v = Math.min(1, 0.45 + 0.9 * a * (0.6 + 0.4 * rand4(c, r, seed, 48)));
+        }
+      }
+      if (r === r0) v = Math.max(v, avg(c, r + 1) > 0.08 ? 0.85 : 0.3);
+      // a tower beside lower sky: its side is a dim vertical edge
+      if (left > r || right > r) v = Math.max(v, 0.4);
+      sBase[i] = v;
+    }
+  }
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i = r * cols + c;
+      if ((skyM[i] as number) >= 1) {
+        // sky: stars and a dim cloud band near the horizon
+        let v = 0;
+        const above = (skyRow[c] as number) - r;
+        if (above > 4 && rand4(c, r, seed, 47) > 0.9975) v = 0.2 + 0.2 * rand4(r, c, seed, 49);
+        v += 0.14 * (t.skyShape[i] as number) * Math.exp(-above / 9) * (above < 24 ? 1 : 0);
+        sBase[i] = v < 0.07 ? 0 : v;
+      } else if (r >= (floorW[c] as number) && (sBase[i] as number) < 0.05) {
+        sBase[i] = 0;
+      }
+    }
+  }
+  for (let c = 0; c < cols; c++) {
+    t.shore[c] = Math.min(rows - 1, Math.max(0, Math.floor(waterRow[c] as number))) * cols + c;
+  }
 }
 
 export function buildTables(
@@ -241,6 +315,8 @@ export function buildTables(
     skyM: new Float32Array(n),
     waterM: new Float32Array(n),
     rim: new Float32Array(n),
+    shore: new Int32Array(cols),
+    rowHash: Float32Array.from({ length: rows }, (_, r) => rand4(r, 0, seed, 50)),
     sHalo: new Float32Array(n),
     lit: new Int32Array(n),
     litCount: 0,
@@ -277,7 +353,7 @@ export function buildTables(
     rowGlyphs: new Uint16Array(cols),
     rowColors: new Uint8Array(cols * 3),
   };
-  fillScene(t, lat);
+  fillScene(t, lat, seed);
   return t;
 }
 

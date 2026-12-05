@@ -415,9 +415,10 @@ export function updateRain(s: RainState, input: ThemeInput, dt: number): void {
       const gain = smoothstep(th, th + 0.12, near ? nearD : midD);
       const n = s.pcount[i] as number;
       const roll = rand4(i, n, s.seed, CH.RIPPLE);
-      if (gain > 0.3 && roll < (near ? 1 : 0.15) && wetAt(s, nx, gy) > 0.5) {
+      if (gain > 0.3 && roll < (near ? 1 : 0.3) && wetAt(s, nx, gy) > 0.5) {
         spawnRipple(s, nx, gy, roll);
-        if (s.storm > 0.2 && rand4(i, n, s.seed, CH.SPLASH) < 0.4 + 0.6 * s.storm)
+        if (near && rand4(i, n, s.seed, CH.SPLASH) < 0.35 + 0.6 * s.storm) spawnSplash(s, nx, gy);
+        else if (s.storm > 0.2 && rand4(i, n, s.seed, CH.SPLASH) < 0.4 + 0.6 * s.storm)
           spawnSplash(s, nx, gy);
       }
     }

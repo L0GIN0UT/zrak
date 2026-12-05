@@ -27,13 +27,13 @@ export const RAIN_RAMP_CHARS: readonly string[] = [...".':|"];
 /** Past this slant (tan of the wind angle) the `|` of the rain ramp becomes `\` or `/`. */
 export const SLANT_GLYPH_FROM = 0.15;
 export const LUT_N = 1024;
-export const EMPTY_L = 0.04;
+export const EMPTY_L = 0.07;
 /** Static dither of the glyph lookup, in ramp steps. */
 export const DITHER_STEPS = 0.6;
 /** Rain brightness is lifted by this power before it is shaded (faint streaks stay legible). */
 export const RAIN_GAMMA = 0.7;
 /** Rain dominates a cell when its energy exceeds this multiple of everything else. */
-export const RAIN_DOMINANCE = 1.4;
+export const RAIN_DOMINANCE = 0.9;
 
 // --- layout (shares of the grid height) ----------------------------------------------------------------
 /** The water line (share of the grid height), from the photograph. */
@@ -49,21 +49,21 @@ export const STORM_TO = 0.85;
 
 // --- rain streaks -------------------------------------------------------------------------------------
 export const NEAR_N = 56;
-export const MID_N = 340;
+export const MID_N = 560;
 /** Share of each layer visible at rest and at full typing. */
 export const NEAR_REST = 0.12;
-export const MID_REST = 0.4;
+export const MID_REST = 0.5;
 /** Fall speed (world units / s) at rest and at full typing; per streak x 0.85..1.15. */
 export const NEAR_SPEED: readonly [number, number] = [1.7, 3.6];
 export const MID_SPEED: readonly [number, number] = [0.95, 2.1];
 /** Streak length in rows (at rest scale; it stretches with the speed). */
-export const NEAR_LEN: readonly [number, number] = [6, 12];
-export const MID_LEN: readonly [number, number] = [3, 6];
+export const NEAR_LEN: readonly [number, number] = [4, 8];
+export const MID_LEN: readonly [number, number] = [3, 5];
 export const NEAR_PEAK = 1.5;
 export const MID_PEAK = 1.0;
 /** Landing row of the streaks (world y): the near ones land on the front of the ground plane. */
 export const NEAR_LAND: readonly [number, number] = [HORIZON + 0.3, 0.99];
-export const MID_LAND: readonly [number, number] = [HORIZON + 0.06, HORIZON + 0.34];
+export const MID_LAND: readonly [number, number] = [HORIZON + 0.05, HORIZON + 0.45];
 /** Wind angle (rad from vertical): at rest, extra at full typing, gust swing in a downpour. */
 export const WIND_REST = 0.1;
 export const WIND_TYPE = 0.2;
@@ -80,8 +80,8 @@ export interface DrizzleLayer {
   readonly len: readonly [number, number];
   readonly gain: number;
 }
-export const DZ_A: DrizzleLayer = { share: 0.55, len: [5, 11], gain: 1.0 };
-export const DZ_B: DrizzleLayer = { share: 0.6, len: [3, 7], gain: 0.75 };
+export const DZ_A: DrizzleLayer = { share: 0.85, len: [4, 8], gain: 1.0 };
+export const DZ_B: DrizzleLayer = { share: 0.9, len: [2, 5], gain: 0.8 };
 
 // --- ground -------------------------------------------------------------------------------------------
 export const MAX_RIPPLES = 56;
@@ -96,7 +96,7 @@ export const SPLASH_GRAVITY = 3.2;
 // --- lightning ----------------------------------------------------------------------------------------
 export const BOLT_MAIN = 26;
 export const BOLT_BRANCHES = 3;
-export const BOLT_BRANCH_LEN = 9;
+export const BOLT_BRANCH_LEN = 6;
 export const BOLT_POINTS = BOLT_MAIN + BOLT_BRANCHES * BOLT_BRANCH_LEN;
 export const BOLT_FRAMES: readonly [number, number] = [4, 8];
 /** Minimum time between two strikes, and the crimson afterglow length. */

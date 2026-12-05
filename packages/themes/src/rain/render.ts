@@ -139,6 +139,7 @@ function drawScene(s: RainState, t: RainTables, st: Strike): void {
   for (let r = waterFrom; r < rows; r++) {
     const depth = clamp01(((rowY[r] as number) - H) / (1 - H));
     const rb = r * cols;
+    const rp = t.rowHash[r] as number;
     const y1 = r * cyk + 11.3;
     const y2 = r * dyk + time * 0.4 + 31.7;
     for (let k = 0; k < nodes1; k++) n1[k] = lattice(lat, k * S1 * cxk + time * 0.31, y1);
@@ -162,9 +163,19 @@ function drawScene(s: RainState, t: RainTables, st: Strike): void {
       );
       // sparkle: the displaced image brightens where the surface tilts toward the viewer
       const sp = 1 + (v2 - 0.5) * 0.7 * amp * (0.4 + ty);
+      // broken dashes that drift along the rows
+      const du = c * 0.31 + time * (0.25 + 0.5 * rp) + rp * 23;
+      const dash = du - Math.floor(du) < 0.6 ? 1 : 0.4;
+      const mm = m * sp * (1 - (1 - dash) * (0.35 + 0.4 * depth));
       const b0 = bB[i] as number;
-      bB[i] = b0 + (m * sp - b0) * wm;
+      bB[i] = b0 + (mm - b0) * wm;
     }
+  }
+
+  // the shoreline: one continuous dim line
+  for (let c = 0; c < cols; c++) {
+    const i = t.shore[c] as number;
+    if ((bB[i] as number) < 0.3) bB[i] = 0.3;
   }
 
   // lights: a few twinkle slowly, all pulse with the lows
@@ -296,7 +307,7 @@ function drawStreaks(s: RainState, t: RainTables, light: number): void {
     const hx = s.px[i] as number;
     const hy = s.py[i] as number;
     const gy = s.pgy[i] as number;
-    const n = Math.max(2, Math.ceil(len * rows * 1.25));
+    const n = Math.max(2, Math.ceil(len * rows));
     const step = len / n;
     for (let k = 0; k <= n; k++) {
       const wyp = hy - s.cosA * k * step;
@@ -407,7 +418,20 @@ function drawUmbrella(s: RainState, t: RainTables, light: number): void {
       if (ring < 0.02 || ey > 0.12) continue;
       const spark = smoothstep(0.5, 0.9, lattice(s.lat, ex * 6 + 3, s.time * 5 + 70));
       bA[r * cols + c] =
-        (bA[r * cols + c] as number) + ring * (0.1 + 0.55 * spark) * g * dens * light * 0.9;
+        (bA[r * cols + c] as number) + ring * (0.3 + 0.7 * spark) * g * dens * light * 0.9;
+    }
+  }
+  // the edge of the dry cone: a bright run of streaks along both sides
+  const wetA = t.wet;
+  const rr0 = Math.max(0, Math.floor(cy * rows));
+  for (let r = rr0; r < rows; r++) {
+    for (let c = c0; c <= c1; c++) {
+      const w = wetA[r * cols + c] as number;
+      if (w > 0.04 && w < 0.96) {
+        const e = 1 - Math.abs(2 * w - 1);
+        const spark = smoothstep(0.35, 0.8, lattice(s.lat, c * 0.9, r * 0.35 + s.time * 6 + 90));
+        bA[r * cols + c] = (bA[r * cols + c] as number) + e * g * light * (0.25 + 0.6 * spark);
+      }
     }
   }
   // runoff: drops slide down the dome and leave its rim as brighter streams
@@ -528,14 +552,13 @@ function drawBolt(s: RainState, t: RainTables, st: Strike): void {
     }
   }
   boxH(bolt, blur, cols, 1, c0, c1, r0, r1);
-  boxH(blur, glow, cols, 1, c0, c1, r0, r1);
-  boxV(glow, blur, cols, rows, 1, c0, c1, r0, r1);
+  boxV(blur, glow, cols, rows, 1, c0, c1, r0, r1);
   for (let r = r0; r <= r1; r++) {
     for (let c = c0; c <= c1; c++) {
       const i = r * cols + c;
       const sky = Math.max(skyM[i] as number, rim[i] as number);
       if (sky <= 0) continue;
-      const v = Math.max(bolt[i] as number, (blur[i] as number) * 1.2);
+      const v = Math.max(bolt[i] as number, (glow[i] as number) * 0.9);
       bD[i] = Math.max(bD[i] as number, v * sky);
     }
   }
@@ -618,7 +641,8 @@ function compose(t: RainTables, slant: number, glyphs: Uint16Array, colors: Uint
     const d0 = bD[i] as number;
     const f0 = bF[i] as number;
     const a = a0 > 0 ? (gamma[a0 >= 1 ? 1023 : (a0 * 1023) | 0] as number) : 0;
-    const b = b0 > 1 ? 1 : b0;
+    // rain is in front of the scene: it dims what it crosses
+    const b = (b0 > 1 ? 1 : b0) * (1 - 0.6 * a);
     const c = c0 > 1 ? 1 : c0;
     const d = d0 > 1 ? 1 : d0;
     const f = f0 > 1 ? 1 : f0;
@@ -633,7 +657,7 @@ function compose(t: RainTables, slant: number, glyphs: Uint16Array, colors: Uint
     }
     const kk = ((L + (dither[i] as number)) * top + 0.5) | 0;
     const k = kk > top ? top : kk < 1 ? 1 : kk;
-    glyphs[i] = (a > (b + c + d + f) * C.RAIN_DOMINANCE ? lutR[k] : lutG[k]) as number;
+    glyphs[i] = (a > 0.4 || a > (b + c + d + f) * C.RAIN_DOMINANCE ? lutR[k] : lutG[k]) as number;
     let cr = 0;
     let cg = 0;
     let cb = 0;

@@ -38,7 +38,9 @@ GLOW_W, GLOW_H = GRID_COLS // 2, GRID_ROWS // 2
 SUPER = 4  # supersampling of the working copy per base texel
 
 # ----- tone ------------------------------------------------------------------------------------------------
-Y_FLOOR, Y_TOP, INK_GAMMA = 0.028, 0.42, 0.55  # linear luminance -> ink: black below the floor
+Y_FLOOR, Y_TOP, INK_GAMMA = 0.036, 0.42, 0.55
+WATER_STRETCH = 0.78  # the reflections are stretched down: source row = water + (row - water) * this
+WATER_FADE = 0.45  # share of the ink the lowest water rows lose  # linear luminance -> ink: black below the floor
 LIGHT_LO, LIGHT_HI = 0.10, 0.55
 SKY_BLD = 0.075  # linear luminance that marks a lit building against the sky
 SKY_FLOOR, SKY_RANGE, SKY_INK_MAX = 0.019, 0.05, 0.24
@@ -114,8 +116,8 @@ def sky_line(Y: np.ndarray, water: np.ndarray) -> np.ndarray:
         hit = np.nonzero(col > SKY_BLD)[0]
         top = hit[0] - 1.0 if len(hit) else water[u]
         out[u] = min(top, water[u] - MIN_BUILDING_ROWS * TEXELS)
-    k = np.ones(3) / 3
-    return np.convolve(np.pad(out, 1, mode="edge"), k, mode="valid")
+    pad = np.pad(out, 2, mode="edge")
+    return np.median(np.stack([pad[k:k + len(out)] for k in range(5)]), axis=0)  # median of 5: a clean roofline
 
 
 # ----- layers --------------------------------------------------------------------------------------------------
@@ -133,11 +135,33 @@ def warm_mask(lin: np.ndarray, Y: np.ndarray) -> np.ndarray:
     return hue * smoothstep(0.015, 0.1, Y)
 
 
+def stretch_water(lin: np.ndarray, water: np.ndarray) -> np.ndarray:
+    """Stretches the picture below the water line so that the reflections reach the bottom of the frame."""
+    h = lin.shape[0]
+    out = lin.copy()
+    for u in range(lin.shape[1]):
+        w = water[u]
+        rows = np.arange(int(np.ceil(w)), h)
+        src = w + (rows - w) * WATER_STRETCH
+        i0 = np.clip(np.floor(src).astype(int), 0, h - 1)
+        i1 = np.clip(i0 + 1, 0, h - 1)
+        f = (src - i0)[:, None]
+        out[rows, u] = lin[i0, u] * (1 - f) + lin[i1, u] * f
+    return out
+
+
 def build(src: Path):
     lin = load(src)
     Y = luminance(lin)
     water = water_line(Y)
     sky = sky_line(Y, water)
+    lin = stretch_water(lin, water)
+    Y = luminance(lin)
+    # the lowest water rows fade out
+    depth = np.clip((np.arange(BASE_H)[:, None] - water[None, :]) / (BASE_H - water[None, :]), 0, 1)
+    fade = 1 - WATER_FADE * depth ** 2
+    Y = Y * fade
+    lin = lin * fade[..., None]
 
     ink = ink_curve(Y)
     # the sky is flat: no noise or stars, only a faint horizon haze and the thin clouds, so that the

@@ -365,6 +365,58 @@ describe('rain theme', () => {
       expect(later).toBeLessThan(during * 0.5);
     });
 
+    it('the roofline is a connected run above the lit blocks', () => {
+      const r = run('calm', 6);
+      drawn(r);
+      const tb = r.state.tables!;
+      const roof = (c: number) => Math.min(rows - 1, Math.floor(tb.skyRow[c] as number));
+      let lit = 0;
+      for (let c = 0; c < cols; c++) {
+        const r0 = roof(c);
+        expect(tb.sBase[r0 * cols + c]).toBeGreaterThanOrEqual(0.3);
+        if ((tb.sBase[r0 * cols + c] as number) >= 0.8) lit++;
+        if (c === 0) continue;
+        const r1 = roof(c - 1);
+        // between two roof heights the taller column's side is filled: no gap in the outline
+        const col = r1 < r0 ? c - 1 : c;
+        for (let rr = Math.min(r0, r1); rr < Math.max(r0, r1); rr++) {
+          expect(tb.sBase[rr * cols + col]).toBeGreaterThanOrEqual(0.4);
+        }
+      }
+      expect(lit).toBeGreaterThan(cols * 0.2);
+    });
+
+    it('lit blocks have windows: a regular grid of lit and blank cells', () => {
+      const r = run('calm', 6);
+      drawn(r);
+      const tb = r.state.tables!;
+      let lit = 0;
+      let blank = 0;
+      for (let rr = Math.floor(rows * 0.35); rr < Math.floor(tb.waterFrom) - 2; rr++) {
+        for (let c = 0; c < cols; c++) {
+          if ((tb.skyM[rr * cols + c] as number) > 0) continue;
+          if ((tb.sBase[rr * cols + c] as number) > 0.4) lit++;
+          else blank++;
+        }
+      }
+      expect(lit).toBeGreaterThan(60);
+      expect(blank).toBeGreaterThan(lit);
+    });
+
+    it('far rain is present in calm, and the reflections reach the bottom of the water', () => {
+      const r = run('calm', 6);
+      drawn(r);
+      const tb = r.state.tables!;
+      let rain = 0;
+      for (let i = 0; i < cols * rows; i++) if ((tb.bA[i] as number) > 0.02) rain++;
+      expect(rain).toBeGreaterThan(300);
+      let refl = 0;
+      for (let rr = Math.floor(rows * 0.9); rr < rows; rr++) {
+        for (let c = 0; c < cols; c++) refl += tb.sBase[rr * cols + c] as number;
+      }
+      expect(refl).toBeGreaterThan(1);
+    });
+
     it('water exists only below the water line and sky only above the skyline', () => {
       const r = run('storm', 3);
       drawn(r);
