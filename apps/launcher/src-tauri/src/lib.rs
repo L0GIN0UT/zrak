@@ -1,4 +1,4 @@
-//! asci_render launcher, Phase 0 shell spike: a Tauri 2 window that renders the engine and exposes
+//! Zrak launcher, Phase 0 shell spike: a Tauri 2 window that renders the engine and exposes
 //! the four OS capabilities the product needs (wallpaper mode, global pointer, system audio level,
 //! ffmpeg child process) behind small typed commands.
 //!

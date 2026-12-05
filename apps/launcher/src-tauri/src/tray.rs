@@ -46,7 +46,7 @@ fn build_menu(app: &AppHandle, names: &[String]) -> tauri::Result<Menu<Wry>> {
     menu.append(&MenuItem::with_id(
         app,
         OPEN,
-        "Открыть asci_render",
+        "Открыть Zrak",
         true,
         None::<&str>,
     )?)?;
@@ -67,7 +67,7 @@ fn build_menu(app: &AppHandle, names: &[String]) -> tauri::Result<Menu<Wry>> {
 pub fn build(app: &App) -> tauri::Result<()> {
     let menu = build_menu(app.handle(), &[])?;
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("asci_render")
+        .tooltip("Zrak")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {

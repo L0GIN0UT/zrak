@@ -1,4 +1,4 @@
-# Схемы asci_render
+# Схемы Zrak
 
 Схемы написаны на [Mermaid](https://mermaid.js.org/) в блоках ` ```mermaid ` и рисуются прямо на GitHub и в редакторах с предпросмотром Markdown — отдельных картинок не нужно.
 

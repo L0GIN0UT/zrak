@@ -4,7 +4,7 @@
  */
 
 const ru = {
-  appName: 'asci_render',
+  appName: 'Zrak',
   // title bar
   'tab.library': 'Библиотека',
   'tab.converter': 'Конвертер',

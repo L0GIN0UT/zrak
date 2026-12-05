@@ -245,7 +245,7 @@ pub fn clean_title(raw: &str) -> String {
         .trim()
         .to_owned();
     if t.is_empty() {
-        "asci_render".into()
+        "Zrak".into()
     } else {
         t
     }
@@ -307,7 +307,7 @@ pub fn start_window(app: &AppHandle, theme_id: &str, title: &str) -> CmdResult<S
         None,
     )));
     let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
-        .title(format!("asci_render - {title}"))
+        .title(format!("Zrak - {title}"))
         .inner_size(1280.0, 720.0)
         .min_inner_size(480.0, 270.0)
         .center()
@@ -388,7 +388,7 @@ pub(crate) fn start_wallpaper_locked(
         }
     };
     let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
-        .title("asci_render")
+        .title("Zrak")
         .inner_size(800.0, 450.0)
         .decorations(false)
         .skip_taskbar(true)
@@ -633,7 +633,7 @@ mod tests {
     #[test]
     fn titles_are_cleaned() {
         assert_eq!(clean_title("  Глаз\n— фото "), "Глаз— фото");
-        assert_eq!(clean_title("\u{7}"), "asci_render");
+        assert_eq!(clean_title("\u{7}"), "Zrak");
         assert_eq!(clean_title(&"x".repeat(200)).chars().count(), 60);
     }
 }
