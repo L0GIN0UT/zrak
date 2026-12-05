@@ -1,31 +1,21 @@
+import { buildColorLut } from '../common/color';
+import { buildRampLut, checkCoverageFinite, checkRampShape, coverageMatches } from '../common/ramp';
 import { rand4, smoothstep } from '../math';
 import type { ThemeSurface } from '../types';
+import { lattice } from '../common/noise';
 import { areaSample, baseLevel, sceneAssets, type Layer } from './assets';
 import * as C from './constants';
-import { lattice } from './noise';
+import { CH } from './channels';
 
 /** The glyphs the theme draws with: the printable ASCII set (the ramps pick by brightness). */
 export const RAIN_CHARSET = ` ${Array.from({ length: 94 }, (_, i) => String.fromCharCode(33 + i)).join('')}`;
 
-type Stops = readonly (readonly [number, number, number, number])[];
-
-/** Colour ramp as a 256-entry RGB table. */
-function buildColorLut(stops: Stops): Uint8Array {
-  const lut = new Uint8Array(256 * 3);
-  let j = 0;
-  for (let i = 0; i < 256; i++) {
-    const v = i / 255;
-    while (j < stops.length - 2 && v > (stops[j + 1] as readonly number[])[0]!) j++;
-    const a = stops[j] as readonly [number, number, number, number];
-    const b = stops[j + 1] as readonly [number, number, number, number];
-    const m = Math.min(1, Math.max(0, (v - a[0]) / (b[0] - a[0])));
-    for (let k = 0; k < 3; k++) {
-      lut[i * 3 + k] = Math.round(
-        (a[k + 1] as number) + ((b[k + 1] as number) - (a[k + 1] as number)) * m,
-      );
-    }
-  }
-  return lut;
+/** Light of the current strike: bolt amplitude, sky flash, crimson afterglow, bolt frame (-1 = none). */
+export interface StrikeLight {
+  bolt: number;
+  flash: number;
+  after: number;
+  frame: number;
 }
 
 /** Per-surface scratch and lookups, built once so that `render` only reads them. */
@@ -104,6 +94,8 @@ export interface RainTables {
   readonly lutRL: Uint16Array;
   readonly lutRR: Uint16Array;
   lutStep: number;
+  /** The surface coverage the lookups were built for, as 32-bit floats (replaced when its length changes). */
+  lutCoverage: Float32Array;
   readonly rain: Uint8Array;
   readonly scene: Uint8Array;
   readonly warm: Uint8Array;
@@ -114,6 +106,10 @@ export interface RainTables {
   /** Scratch rows for glitch slips. */
   readonly rowGlyphs: Uint16Array;
   readonly rowColors: Uint8Array;
+  /** Light of the current strike (scratch of one render). */
+  readonly strike: StrikeLight;
+  /** Argument scratch of `splat` (cell position and value). */
+  readonly splat: Float64Array;
 }
 
 function buildGamma(): Float32Array {
@@ -169,7 +165,7 @@ export function shaftTable(
 ): void {
   const n = out.length;
   for (let b = 0; b < n; b++) {
-    const v = lattice(lat, b * 0.2 + shift * 4, 7.7 + flicker * time * 0.5);
+    const v = lattice(lat, C.LAT, b * 0.2 + shift * 4, 7.7 + flicker * time * 0.5);
     out[b] = smoothstep(0.3, 0.7, v);
   }
 }
@@ -219,6 +215,9 @@ function fillScene(t: RainTables, lat: Float32Array, seed: number): void {
   // black at the edges, and the trunks cut out of all of it
   const lcF = (lx / C.WORLD_W) * cols - 0.5;
   const lrF = ly * rows - 0.5;
+  // the soft occlusion of every cell (static), so the ray march below only looks it up
+  const occS = new Float64Array(cols * rows);
+  for (let i = 0; i < occS.length; i++) occS[i] = smoothstep(0.15, 0.7, t.sOcc[i] as number);
   const sh0 = new Float32Array(C.SHAFT_N);
   shaftTable(sh0, lat, 0, 0, 0);
   const TAU = Math.PI * 2;
@@ -240,14 +239,14 @@ function fillScene(t: RainTables, lat: Float32Array, seed: number): void {
           const f = k / steps;
           const cc = Math.round(c + (lcF - c) * f);
           const rr = Math.round(r + (lrF - r) * f);
-          vis *= 1 - 0.3 * smoothstep(0.15, 0.7, t.sOcc[rr * cols + cc] as number);
+          vis *= 1 - 0.3 * (occS[rr * cols + cc] as number);
         }
         if (vis < 0.1) vis = 0.1;
       }
       const bin =
         Math.floor(((Math.atan2(y - ly, x - lx) + Math.PI) / TAU) * C.SHAFT_N) % C.SHAFT_N;
       t.sAng[i] = bin;
-      const noise = 0.85 + 0.3 * (lattice(lat, x * 5 + 3, y * 9 + 7) - 0.5) * 2;
+      const noise = 0.85 + 0.3 * (lattice(lat, C.LAT, x * 5 + 3, y * 9 + 7) - 0.5) * 2;
       const haloRaw = 1.15 * Math.exp(-Math.pow(dEl / C.SRC_R, 1.25));
       const halo = haloRaw * vis * noise;
       const amb = 0.5 * edge * (0.5 + 0.9 * Math.pow(t.bB[i] as number, 0.7));
@@ -270,11 +269,11 @@ function fillScene(t: RainTables, lat: Float32Array, seed: number): void {
       const i = r * cols + c;
       if ((t.sOcc[i] as number) < 0.3 || (t.sOcc[i] as number) > 0.75) continue;
       if ((t.sGlow[i] as number) < 0.25) continue;
-      if (rand4(c, r, seed, 52) > 0.012) continue;
+      if (rand4(c, r, seed, CH.DRIP_PICK) > 0.012) continue;
       t.dripX[nd] = colX[c] as number;
       t.dripY[nd] = rowY[r] as number;
       t.dripL[nd] = t.sGlow[i] as number;
-      t.dripP[nd] = rand4(c, r, seed, 53);
+      t.dripP[nd] = rand4(c, r, seed, CH.DRIP_PHASE);
       nd++;
     }
   }
@@ -293,7 +292,8 @@ function fillScene(t: RainTables, lat: Float32Array, seed: number): void {
         t.sRim[i] = (t.sGlow[j] as number) * (0.35 + 0.65 * (t.sBase[j] as number));
     }
   }
-  for (let c = 0; c < cols; c++) t.ray[c] = smoothstep(0.35, 0.7, lattice(lat, c * 0.42 + 5, 3.3));
+  for (let c = 0; c < cols; c++)
+    t.ray[c] = smoothstep(0.35, 0.7, lattice(lat, C.LAT, c * 0.42 + 5, 3.3));
 }
 
 export function buildTables(
@@ -305,7 +305,8 @@ export function buildTables(
   const n = cols * rows;
   const noise = new Uint8Array(n);
   for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) noise[r * cols + c] = Math.floor(rand4(c, r, seed, 41) * 256);
+    for (let c = 0; c < cols; c++)
+      noise[r * cols + c] = Math.floor(rand4(c, r, seed, CH.NOISE) * 256);
   }
   const colX = new Float32Array(cols);
   const rowY = new Float32Array(rows);
@@ -342,10 +343,10 @@ export function buildTables(
     dripL: new Float32Array(C.DRIPS_N),
     dripP: new Float32Array(C.DRIPS_N),
     dripN: 0,
-    rowHash: Float32Array.from({ length: rows }, (_, r) => rand4(r, 0, seed, 50)),
+    rowHash: Float32Array.from({ length: rows }, (_, r) => rand4(r, 0, seed, CH.ROW_HASH)),
     gamma: buildGamma(),
-    dzA: buildDrizzle(seed, 43, rows, C.DZ_A),
-    dzB: buildDrizzle(seed, 44, rows, C.DZ_B),
+    dzA: buildDrizzle(seed, CH.DRIZZLE_A, rows, C.DZ_A),
+    dzB: buildDrizzle(seed, CH.DRIZZLE_B, rows, C.DZ_B),
     dither: f(),
     ditherFor: -1,
     nzA: new Float32Array(cols + 4),
@@ -364,6 +365,7 @@ export function buildTables(
     lutRL: new Uint16Array(C.LUT_N),
     lutRR: new Uint16Array(C.LUT_N),
     lutStep: 0.1,
+    lutCoverage: new Float32Array(0),
     rain: buildColorLut(C.RAIN_STOPS),
     scene: buildColorLut(C.SCENE_STOPS),
     warm: buildColorLut(C.WARM_STOPS),
@@ -372,66 +374,30 @@ export function buildTables(
     coverage: null,
     rowGlyphs: new Uint16Array(cols),
     rowColors: new Uint8Array(cols * 3),
+    strike: { bolt: 0, flash: 0, after: 0, frame: -1 },
+    splat: new Float64Array(3),
   };
   fillScene(t, lat, seed);
   return t;
-}
-
-/**
- * Fills `lut` so that entry `k` is the glyph of `list` whose coverage is nearest to `k / (LUT_N - 1)`
- * of the densest one (ties go to the denser glyph), never the empty cell for `k > 0`. Returns the
- * ramp step (one glyph as a share of full brightness).
- */
-function buildLut(
-  lut: Uint16Array,
-  list: readonly string[],
-  chars: readonly string[],
-  coverage: readonly number[],
-): number {
-  const cand: number[] = [];
-  for (const ch of list) {
-    const index = chars.indexOf(ch);
-    if (index > 0) cand.push(index);
-  }
-  if (cand.length < 2) throw new Error('rain theme: the surface charset lacks the ramp glyphs');
-  cand.sort((a, b) => (coverage[a] as number) - (coverage[b] as number) || a - b);
-  const max = coverage[cand[cand.length - 1] as number] as number;
-  lut[0] = 0;
-  let j = 0;
-  for (let k = 1; k < C.LUT_N; k++) {
-    const goal = (k / (C.LUT_N - 1)) * max;
-    while (
-      j < cand.length - 1 &&
-      Math.abs((coverage[cand[j + 1] as number] as number) - goal) <=
-        Math.abs((coverage[cand[j] as number] as number) - goal)
-    ) {
-      j++;
-    }
-    lut[k] = cand[j] as number;
-  }
-  return 1 / (cand.length - 1);
 }
 
 /** Makes the brightness lookups match the surface ramp (identity check: a no-op while it is unchanged). */
 export function ensureLut(t: RainTables, surface: ThemeSurface): void {
   const { chars, coverage } = surface;
   if (t.chars === chars && t.coverage === coverage) return;
-  if (coverage.length < 2) throw new Error('rain theme: the surface has no glyph coverage');
-  if (chars.length !== coverage.length) {
-    throw new Error(
-      `rain theme: ${chars.length} characters but ${coverage.length} coverage values`,
-    );
+  checkRampShape('rain', chars, coverage);
+  // Same values behind a new array (a host that hands over doubles each frame): nothing to rebuild.
+  if (!coverageMatches(t.lutCoverage, coverage)) {
+    checkCoverageFinite('rain', coverage);
+    if (t.lutCoverage.length !== coverage.length) t.lutCoverage = new Float32Array(coverage.length);
+    for (let i = 0; i < coverage.length; i++) t.lutCoverage[i] = coverage[i] as number;
+    t.lutStep = buildRampLut('rain', t.lutG, C.RAMP_CHARS, chars, coverage);
+    buildRampLut('rain', t.lutR, C.RAIN_RAMP_CHARS, chars, coverage);
+    const slanted = (ch: string): readonly string[] =>
+      C.RAIN_RAMP_CHARS.map((c) => (c === '|' ? ch : c));
+    buildRampLut('rain', t.lutRL, slanted('/'), chars, coverage);
+    buildRampLut('rain', t.lutRR, slanted('\\'), chars, coverage);
   }
-  for (let i = 0; i < coverage.length; i++) {
-    if (!Number.isFinite(coverage[i]))
-      throw new Error('rain theme: a coverage value is not finite');
-  }
-  t.lutStep = buildLut(t.lutG, C.RAMP_CHARS, chars, coverage);
-  buildLut(t.lutR, C.RAIN_RAMP_CHARS, chars, coverage);
-  const slanted = (ch: string): readonly string[] =>
-    C.RAIN_RAMP_CHARS.map((c) => (c === '|' ? ch : c));
-  buildLut(t.lutRL, slanted('/'), chars, coverage);
-  buildLut(t.lutRR, slanted('\\'), chars, coverage);
   t.chars = chars;
   t.coverage = coverage;
 }

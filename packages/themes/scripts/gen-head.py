@@ -2,7 +2,11 @@
 
 Usage:
     uv run --with numpy==2.5.5 --with scipy==1.17.1 --with pillow==13.0.0 python -I \
-        packages/themes/scripts/gen-head.py <statue|skull> <mesh.stl> [out.ts] [--preview DIR]
+        packages/themes/scripts/gen-head.py <statue|skull> <mesh.stl> [out.ts] [--preview DIR] [--lean DEG]
+
+The input file is checked against the SHA-1 recorded for the subject (see the ASSETS.md next to the
+theme); a different file stops the run. `--lean` overrides the statue's pitch correction in degrees
+(default: the value in CONFIGS); nothing is read from the environment.
 
 The mesh is sampled by area, pooled into a uniform point set (one point per voxel: mean position and
 mean normal), lit by a view based ambient occlusion pass and quantised. The theme rasterises the
@@ -10,6 +14,7 @@ points itself each frame (z-buffer in typed arrays), so the file holds no triang
 Deterministic: seeded sampling, no clock. Units of the output are rows of the design grid.
 """
 import base64
+import hashlib
 import sys
 from pathlib import Path
 
@@ -19,7 +24,6 @@ SAMPLES = 900_000
 AO_DIRS = 40
 AO_RES = 640
 ROWS = 74
-LEAN = float(__import__('os').environ.get('HEAD_LEAN', '-19'))  # degrees, head pitch correction
 
 CONFIGS = {
     # Head and neck of Hera Barberini (cast, Statens Museum for Kunst, KAS622). Model: z up, face toward -y.
@@ -27,7 +31,8 @@ CONFIGS = {
         up=(0, 0, 1),
         front=(0.0, -1.0, 0.0),
         keep=lambda p: p[:, 2] > 52.0,
-        lean=LEAN,
+        lean=-19.0,  # degrees, head pitch correction (the cast bows forward)
+        sha1="603ce42eadf3e88295ae2618b9f62e273925a6ea",
         front_share=0.72,  # only the front +-45 degrees is ever shown: spend the points there
         cut=60.0,
         points=15000,
@@ -40,6 +45,7 @@ CONFIGS = {
         up=(0, 0, 1),
         front=(0.0, -1.0, 0.0),
         keep=None,
+        sha1="ce83b44f46449ce9b8d2697af9ba865486b854ee",
         points=17000,
         height=66.0,
         split=True,
@@ -47,6 +53,15 @@ CONFIGS = {
         ao_gain=1.0,
     ),
 }
+
+
+def check_sha1(path, expected):
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    if h.hexdigest() != expected:
+        sys.exit(f"{path}: SHA-1 {h.hexdigest()} does not match the expected {expected}; wrong or damaged mesh")
 
 
 def load_stl(path):
@@ -209,10 +224,18 @@ def main():
         i = argv.index("--preview")
         preview = Path(argv[i + 1])
         del argv[i : i + 2]
+    lean = None
+    if "--lean" in argv:
+        i = argv.index("--lean")
+        lean = float(argv[i + 1])
+        del argv[i : i + 2]
     if len(argv) < 2 or argv[0] not in CONFIGS:
         sys.exit(__doc__)
     name = argv[0]
-    cfg = CONFIGS[name]
+    cfg = dict(CONFIGS[name])
+    if lean is not None:
+        cfg["lean"] = lean
+    check_sha1(argv[1], cfg["sha1"])
     out = Path(argv[2]) if len(argv) > 2 else Path(__file__).resolve().parents[1] / f"src/{name}/assets.generated.ts"
     tri = load_stl(argv[1])
     part_of_tri = np.zeros(len(tri), np.int8)

@@ -3,7 +3,7 @@ import { TAU, clamp, clamp01, finiteOr, hash4, lerp, rand4, smoothstep } from '.
 import type { HeadConfig } from './config';
 import { MAX_IMPACTS, createCrackField, startCrack, stepCrack, type CrackField } from './crack';
 import type { HeadModel } from './model';
-import { buildMatrix, lightInModel, transformPoints } from './pose';
+import { buildMatrix } from './pose';
 import type { HeadCache } from './render';
 
 // --- tuning -----------------------------------------------------------------------------------
@@ -128,6 +128,11 @@ export interface HeadState {
   readonly lm: Float64Array;
   /** Statue: the cracks of the last click, in model coordinates. */
   readonly crack: CrackField;
+  /** Scratch of the state machine (per instance): spring output, click pick. */
+  readonly spr: Float64Array;
+  readonly pick: Float64Array;
+  /** Cosine and sine of the jaw angle of the current pose (set by `transformPoints`). */
+  readonly jaw: Float64Array;
   /** Per-surface caches of the renderer. */
   cache: HeadCache | null;
 }
@@ -200,6 +205,9 @@ export function createHead(cfg: HeadConfig, seed: number): HeadState {
     wz: new Float32Array(n),
     wl: new Float32Array(n),
     lm: new Float64Array(3),
+    spr: new Float64Array(2),
+    pick: new Float64Array(3),
+    jaw: new Float64Array(2),
     crack: createCrackField(cfg.kind === 'statue' ? n : 0),
     cache: null,
   };
@@ -236,7 +244,6 @@ function spring(
   out[0] = x + nv * dt;
   out[1] = nv;
 }
-const SPRING = new Float64Array(2);
 /** Pupils: spring rate (faster than the head) and how far past the head's own turn they look. */
 export const EYE_OMEGA = 60;
 const EYE_LEAD = 1.7;
@@ -249,27 +256,43 @@ const SACCADE_SHARE = 0.25;
 const BLINK_LEN = 0.45;
 const FLARE_TIME = 0.45;
 
-/** Statue: the visible point nearest to the cursor; the cracks start there. Writes `PICK`. */
-const PICK = new Float64Array(3);
+/**
+ * Statue: the visible point nearest to the cursor; the cracks start there. Transforms points on
+ * the fly (only what the choice needs) into `s.pick`, so a click costs a fraction of a frame.
+ */
 function pickPoint(s: HeadState): void {
   const wantX = (s.tx * HALF_W) / s.cfg.scale;
   const wantY = (-s.ty * HALF_H - s.cfg.offsetY) / s.cfg.scale;
   const md = s.model;
+  const m = s.m;
+  const m0 = m[0] as number;
+  const m1 = m[1] as number;
+  const m2 = m[2] as number;
+  const m3 = m[3] as number;
+  const m4 = m[4] as number;
+  const m5 = m[5] as number;
+  const m6 = m[6] as number;
+  const m7 = m[7] as number;
+  const m8 = m[8] as number;
   let best = 1e18;
   let bi = 0;
   for (let i = 0; i < md.n; i++) {
-    if ((s.wz[i] as number) < 0.3) continue;
-    const dx = (s.vx[i] as number) - wantX;
-    const dy = (s.vy[i] as number) - wantY;
-    const d = dx * dx + dy * dy - 0.05 * (s.vz[i] as number);
+    const wz = m6 * (md.nx[i] as number) + m7 * (md.ny[i] as number) + m8 * (md.nz[i] as number);
+    if (wz < 0.3) continue;
+    const x = md.px[i] as number;
+    const y = md.py[i] as number;
+    const z = md.pz[i] as number;
+    const dx = m0 * x + m1 * y + m2 * z - wantX;
+    const dy = m3 * x + m4 * y + m5 * z - wantY;
+    const d = dx * dx + dy * dy - 0.05 * (m6 * x + m7 * y + m8 * z);
     if (d < best) {
       best = d;
       bi = i;
     }
   }
-  PICK[0] = md.px[bi] as number;
-  PICK[1] = md.py[bi] as number;
-  PICK[2] = md.pz[bi] as number;
+  s.pick[0] = md.px[bi] as number;
+  s.pick[1] = md.py[bi] as number;
+  s.pick[2] = md.pz[bi] as number;
 }
 
 function onClick(s: HeadState): void {
@@ -278,19 +301,15 @@ function onClick(s: HeadState): void {
   s.burstSeed = hash4(s.clickCount, 0, s.seed, 30);
   if (s.cfg.kind === 'statue') {
     s.joltV = JOLT_V * (s.clickCount % 2 === 0 ? -1 : 1);
-    buildMatrix(s);
-    lightInModel(s, 0, 0, 1);
-    transformPoints(s);
     pickPoint(s);
     startCrack(
       s.crack,
-      s.model,
       (s.clickCount - 1) % MAX_IMPACTS,
       hash4(s.clickCount, 1, s.seed, 31),
       s.time,
-      PICK[0] as number,
-      PICK[1] as number,
-      PICK[2] as number,
+      s.pick[0] as number,
+      s.pick[1] as number,
+      s.pick[2] as number,
     );
   }
 }
@@ -383,12 +402,12 @@ export function updateHead(s: HeadState, input: ThemeInput, dt: number): void {
     const drift = 0.025 * Math.sin((t / 5.3) * TAU) + 0.012 * s.flicker;
     const goalYaw = lerp(clamp(s.tx, -1, 1) * cfg.yawMax, swayYaw, away) + drift;
     const goalPitch = lerp(clamp(s.ty, -1, 1) * cfg.pitchMax, swayPitch, away) + 0.4 * drift;
-    spring(s.yaw, s.yawV, goalYaw, cfg.omega, dt, SPRING);
-    s.yaw = SPRING[0] as number;
-    s.yawV = SPRING[1] as number;
-    spring(s.pitch, s.pitchV, goalPitch, cfg.omega, dt, SPRING);
-    s.pitch = SPRING[0] as number;
-    s.pitchV = SPRING[1] as number;
+    spring(s.yaw, s.yawV, goalYaw, cfg.omega, dt, s.spr);
+    s.yaw = s.spr[0] as number;
+    s.yawV = s.spr[1] as number;
+    spring(s.pitch, s.pitchV, goalPitch, cfg.omega, dt, s.spr);
+    s.pitch = s.spr[0] as number;
+    s.pitchV = s.spr[1] as number;
     s.roll = 0.5 * s.yawV * 0.02;
     const jm = cfg.jawMax;
     let drop = 0;
@@ -421,12 +440,12 @@ export function updateHead(s: HeadState, input: ThemeInput, dt: number): void {
     const gazeY = clamp((lookY + s.pitch) / EYE_RANGE, -1, 1) * reachY;
     const goalX = clamp(gazeX + s.sacX, -reachX, reachX);
     const goalY = clamp(gazeY + s.sacY, -reachY, reachY);
-    spring(s.eyeX, s.eyeVX, away > 0.5 ? s.sacX : goalX, EYE_OMEGA, dt, SPRING);
-    s.eyeX = SPRING[0] as number;
-    s.eyeVX = SPRING[1] as number;
-    spring(s.eyeY, s.eyeVY, away > 0.5 ? s.sacY : goalY, EYE_OMEGA, dt, SPRING);
-    s.eyeY = SPRING[0] as number;
-    s.eyeVY = SPRING[1] as number;
+    spring(s.eyeX, s.eyeVX, away > 0.5 ? s.sacX : goalX, EYE_OMEGA, dt, s.spr);
+    s.eyeX = s.spr[0] as number;
+    s.eyeVX = s.spr[1] as number;
+    spring(s.eyeY, s.eyeVY, away > 0.5 ? s.sacY : goalY, EYE_OMEGA, dt, s.spr);
+    s.eyeY = s.spr[0] as number;
+    s.eyeVY = s.spr[1] as number;
     const near = 1 - smoothstep(0.1, 0.7, Math.hypot(s.tx, s.ty));
     const flare = ct < FLARE_TIME ? Math.exp(-ct / (FLARE_TIME * 0.35)) : 0;
     s.eyeSize = 1 - 0.18 * near * (1 - away) + 0.7 * flare;

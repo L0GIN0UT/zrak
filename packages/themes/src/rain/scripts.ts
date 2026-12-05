@@ -1,3 +1,4 @@
+import { through } from '../common/ease';
 import { AUDIO_BANDS, type InputScript, type ThemeInput } from '../types';
 
 /** Pointer parked outside the surface (no umbrella), with the given typing rate and sound level. */
@@ -9,17 +10,6 @@ const parked = (typingRate: number, audioLevel = 0): ThemeInput => ({
   audioLevel,
   typingRate,
 });
-
-/** Linear ramp of `t` through the points (time, value), held before the first and after the last. */
-function through(t: number, points: readonly (readonly [number, number])[]): number {
-  let [pt, pv] = points[0] as readonly [number, number];
-  if (t <= pt) return pv;
-  for (const [nt, nv] of points) {
-    if (t <= nt) return pv + ((nv - pv) * (t - pt)) / (nt - pt);
-    [pt, pv] = [nt, nv];
-  }
-  return pv;
-}
 
 /** A kick every 2 s over a quiet bed: the lows carry it, the highs only a little (fresh bands). */
 function audioRumble(t: number): ThemeInput {

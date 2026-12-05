@@ -2,8 +2,7 @@ import type { MutableEffects } from '@asci/engine';
 import type { ThemeSurface } from '../types';
 import { clamp, clamp01, hash4, lerp, rand4, smoothstep as smooth01, TAU } from '../math';
 import * as K from '../eye/constants';
-import { put } from '../eye/render';
-import { LUT_N, RAMP_CHARS } from '../eye/tables';
+import { EYE_CHARSET, LUT_N, RAMP_CHARS } from '../eye/tables';
 import { CRACK_REACH, MAX_IMPACTS } from './crack';
 import { lightInModel, transformPoints, viewNormal } from './pose';
 import { BURST_LEN, CRACK_HEAL, CRACK_HOLD, CRACK_SPEED, type HeadState } from './state';
@@ -32,6 +31,9 @@ const STATUE_FX_LEN = 0.18;
 export const BG_CAP = 0.24;
 const BG_HAZE = 0.06;
 const BG_DOTS = 0.2;
+/** Background particles: motes (statue) or rising embers (skull), and constants stored for each. */
+const BG_PARTICLES = 40;
+const BG_STRIDE = 5;
 /** Resolution of the tone curve table (steps per unit of brightness). */
 const GAMMA_SCALE = 512;
 /** Cells dimmer than this get a static scatter of this width around the empty threshold. */
@@ -62,24 +64,34 @@ export interface HeadCache {
   readonly noise: Uint8Array;
   readonly rowShift: Int16Array;
   readonly lut: Uint16Array;
-  readonly lutCoverage: Float32Array;
+  lutCoverage: Float32Array;
   lutBuilt: boolean;
   lutStep: number;
+  /** Per-instance scratch: view normal of the shaded point, fracture state of the shaded point. */
+  readonly nrm: Float64Array;
+  /** Static per-particle constants of the background (see `drawBackground`), `BG_STRIDE` each. */
+  readonly bg: Float64Array;
+  /** Palette sampled at `PAL_N` coordinates, RGB triples (0..255 floats). */
+  readonly pal: Float32Array;
+  readonly ck: Float64Array;
   /** Light and shadow basis (view space), set once per cache. */
   readonly lx: Float64Array;
 }
 
-function buildCache(s: HeadState, surface: ThemeSurface): HeadCache {
-  const { cols, rows } = surface;
+/** Everything that depends only on the grid: buffers, light basis, haze, noise. */
+export function buildCache(
+  s: HeadState,
+  cols: number,
+  rows: number,
+  cellAspect: number,
+  coverageLength: number,
+): HeadCache {
   const n = cols * rows;
-  const asp =
-    Number.isFinite(surface.cellAspect) && surface.cellAspect > 0
-      ? surface.cellAspect
-      : K.CELL_ASPECT;
+  const asp = Number.isFinite(cellAspect) && cellAspect > 0 ? cellAspect : K.CELL_ASPECT;
   const c: HeadCache = {
     cols,
     rows,
-    cellAspect: surface.cellAspect,
+    cellAspect,
     zb: new Float32Array(n),
     win: new Int32Array(n),
     smap: new Float32Array(SM * SM),
@@ -93,10 +105,14 @@ function buildCache(s: HeadState, surface: ThemeSurface): HeadCache {
     noise: new Uint8Array(n),
     rowShift: new Int16Array(rows),
     lut: new Uint16Array(LUT_N),
-    lutCoverage: new Float32Array(surface.coverage.length),
+    lutCoverage: new Float32Array(coverageLength),
     lutBuilt: false,
     lutStep: 0.1,
     lx: new Float64Array(9),
+    nrm: new Float64Array(3),
+    bg: new Float64Array(BG_PARTICLES * BG_STRIDE),
+    pal: buildPalette(),
+    ck: new Float64Array(2),
   };
   // Light and the basis of the shadow map.
   const [x, y, z] = s.cfg.light;
@@ -135,14 +151,43 @@ function buildCache(s: HeadState, surface: ThemeSurface): HeadCache {
   return c;
 }
 
+/** Palette coordinates in the colour table (the coordinate is quantised to 1 / (PAL_N - 1)). */
+const PAL_N = 512;
+
+/** `K.PALETTE` sampled evenly: coordinate 0 (white) .. 1 (crimson) through its stops. */
+function buildPalette(): Float32Array {
+  const P = K.PALETTE;
+  const last = P.length - 1;
+  const out = new Float32Array(PAL_N * 3);
+  for (let n = 0; n < PAL_N; n++) {
+    const q = n / (PAL_N - 1);
+    const x = q * last;
+    const i = x >= last ? last - 1 : Math.floor(x);
+    const m = x - i;
+    const a = P[i] as readonly [number, number, number];
+    const b = P[i + 1] as readonly [number, number, number];
+    for (let ch = 0; ch < 3; ch++)
+      out[n * 3 + ch] = (a[ch] as number) + ((b[ch] as number) - (a[ch] as number)) * m;
+  }
+  return out;
+}
+
 /** Brightness -> glyph lookup, linear in measured coverage (as the engine's, restricted to the ramp). */
-function ensureLut(c: HeadCache, coverage: readonly number[], chars: readonly string[]): void {
+export function ensureLut(
+  c: HeadCache,
+  coverage: readonly number[],
+  chars: readonly string[],
+): void {
   const n = coverage.length;
   if (n < 2) throw new Error('head theme: the surface has no glyph coverage');
   if (chars.length !== n) throw new Error('head theme: characters and coverage differ in length');
   let same = c.lutBuilt && c.lutCoverage.length === n;
-  for (let i = 0; same && i < n; i++) if (c.lutCoverage[i] !== coverage[i]) same = false;
+  // the table stores Float32: compare against the rounded value, or a host passing doubles
+  // would rebuild it every frame
+  for (let i = 0; same && i < n; i++)
+    if (c.lutCoverage[i] !== Math.fround(coverage[i] as number)) same = false;
   if (same) return;
+  if (c.lutCoverage.length !== n) c.lutCoverage = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     if (!Number.isFinite(coverage[i])) throw new Error('head theme: non-finite glyph coverage');
     c.lutCoverage[i] = coverage[i] as number;
@@ -170,12 +215,6 @@ function ensureLut(c: HeadCache, coverage: readonly number[], chars: readonly st
   }
   c.lutStep = 1 / (cand.length - 1);
   c.lutBuilt = true;
-}
-
-/** Palette coordinate of a tone: bone white for lit planes, through pink to crimson in the shadows. */
-function toneQ(v: number): number {
-  const t = clamp01((0.5 - v) / 0.45);
-  return t * t * (3 - 2 * t);
 }
 
 /** Row displacement table of the ambient slip glitch for this frame (zeros when none is active). */
@@ -222,15 +261,14 @@ function setEffects(s: HeadState, fx: MutableEffects): void {
   }
 }
 
-/** Fracture state of the point being shaded (set by `crackAt`): dark hairline and warm glow. */
-const CK = { line: 0, glow: 0 };
+/** Fracture state of the point being shaded (set by `crackAt` into `c.ck`): dark hairline and warm glow. */
 /** Hairline width (rows) of the dark fracture, and the part of it that glows. */
 const CK_WIDTH = 0.42;
 const CK_GLOW_TIME = 1.4;
 
-function crackAt(s: HeadState, i: number): void {
-  CK.line = 0;
-  CK.glow = 0;
+function crackAt(s: HeadState, ck: Float64Array, i: number): void {
+  let outLine = 0;
+  let outGlow = 0;
   const f = s.crack;
   for (let k = 0; k < MAX_IMPACTS; k++) {
     const t0 = f.t0[k] as number;
@@ -250,11 +288,13 @@ function crackAt(s: HeadState, i: number): void {
     const w = clamp01((key + 0.1 - heal * 1.1) / 0.1);
     if (w <= 0) continue;
     const line = clamp01((1 - e / width) * 1.8) * w;
-    if (line > CK.line) CK.line = line;
+    if (line > outLine) outLine = line;
     // only the deepest (near the impact) glow faintly, and only for a moment
     const glow = line * clamp01((scale - 0.45) / 0.4) * Math.exp(-age / CK_GLOW_TIME);
-    if (glow > CK.glow) CK.glow = glow;
+    if (glow > outGlow) outGlow = glow;
   }
+  ck[0] = outLine;
+  ck[1] = outGlow;
 }
 
 /** Dust falling from the fractures and small chips that drop a few rows. */
@@ -312,19 +352,15 @@ function drawDust(
   }
 }
 
-const NRM = new Float64Array(3);
-
 export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffects): void {
   const cfg = s.cfg;
+  const asp =
+    Number.isFinite(surface.cellAspect) && surface.cellAspect > 0
+      ? surface.cellAspect
+      : K.CELL_ASPECT;
   let c = s.cache;
-  if (
-    c === null ||
-    c.cols !== surface.cols ||
-    c.rows !== surface.rows ||
-    c.cellAspect !== surface.cellAspect ||
-    c.lutCoverage.length !== surface.coverage.length
-  ) {
-    c = buildCache(s, surface);
+  if (c === null || c.cols !== surface.cols || c.rows !== surface.rows || c.cellAspect !== asp) {
+    c = buildCache(s, surface.cols, surface.rows, asp, surface.coverage.length);
     s.cache = c;
   }
   ensureLut(c, surface.coverage, surface.chars);
@@ -333,10 +369,8 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
 
   const { cols, rows } = c;
   const { zb, win, vf, qf, smap, gammaLut } = c;
-  const asp =
-    Number.isFinite(surface.cellAspect) && surface.cellAspect > 0
-      ? surface.cellAspect
-      : K.CELL_ASPECT;
+  const NRM = c.nrm;
+  const CK = c.ck;
   const vs = (rows / DESIGN_ROWS) * cfg.scale;
   const hs = vs / asp;
   const cx = cols / 2;
@@ -365,11 +399,17 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
   const hy = Math.max(0.5, SPLAT_Y * vs);
   const smScale = (SM * 0.5) / (md.radius * 1.05);
   const smHalf = SM / 2 - 1;
+  const pvx = s.vx;
+  const pvy = s.vy;
+  const pvz = s.vz;
+  const pwz = s.wz;
+  const pwl = s.wl;
   for (let i = 0; i < n; i++) {
-    const x = s.vx[i] as number;
-    const y = s.vy[i] as number;
-    const z = s.vz[i] as number;
-    if ((s.wz[i] as number) >= CULL) {
+    if ((pwz[i] as number) < CULL) continue;
+    const x = pvx[i] as number;
+    const y = pvy[i] as number;
+    const z = pvz[i] as number;
+    {
       const fx0 = cx + x * hs - 0.5;
       const fy0 = cy - y * vs - 0.5;
       let c0 = Math.ceil(fx0 - hx);
@@ -390,7 +430,7 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
         }
       }
     }
-    if ((s.wl[i] as number) >= -0.3) {
+    if ((pwl[i] as number) >= -0.3) {
       const iu = Math.floor((x * u0 + y * u1 + z * u2) * smScale + smHalf);
       const iw = Math.floor((x * w0 + y * w1 + z * w2) * smScale + smHalf);
       if (iu >= 0 && iw >= 0 && iu < SM - 1 && iw < SM - 1) {
@@ -431,7 +471,11 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
   const hg = BG_HAZE * (0.72 + 0.28 * breath) * pulse;
   const gamTop = gammaLut.length - 1;
   for (let r = 0; r < rows; r++) {
-    const fade = cfg.kind === 'statue' ? 1 - smooth01(fadeFrom, fadeTo, r + 0.5) : 1;
+    let fade = 1;
+    if (cfg.kind === 'statue') {
+      const ft = Math.min(1, Math.max(0, (r + 0.5 - fadeFrom) / (fadeTo - fadeFrom)));
+      fade = 1 - ft * ft * (3 - 2 * ft);
+    }
     for (let col = 0; col < cols; col++) {
       const cell = r * cols + col;
       const wi = win[cell] as number;
@@ -495,17 +539,24 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
       const gi = Math.round(v * GAMMA_SCALE);
       v = gi <= 0 ? 0 : (gammaLut[gi > gamTop ? gamTop : gi] as number);
       // colour by light: key -> bone white, fill -> crimson, rim -> pale pink
-      const share = (fill + 0.6 * rim) / total;
-      let q = 0.95 * smooth01(0.2, 0.8, share) * (rim > 0.5 * fill ? 0.55 : 1);
-      if (q < toneQ(v) * 0.7) q = toneQ(v) * 0.7;
+      // (smoothstep and toneQ are written out here: a call returning a double allocates a heap
+      // number per cell once the optimiser stops inlining in a function this large)
+      let sh = ((fill + 0.6 * rim) / total - 0.2) * (1 / 0.6);
+      sh = sh < 0 ? 0 : sh > 1 ? 1 : sh;
+      let q = 0.95 * (sh * sh * (3 - 2 * sh)) * (rim > 0.5 * fill ? 0.55 : 1);
+      let tq = (0.5 - v) * (1 / 0.45);
+      tq = tq < 0 ? 0 : tq > 1 ? 1 : tq;
+      tq = tq * tq * (3 - 2 * tq) * 0.7;
+      if (q < tq) q = tq;
       if (crackLive) {
-        crackAt(s, i);
-        if (CK.line > 0.02) {
-          const k = CK.line;
-          v *= 1 - 0.92 * k;
-          if (CK.glow > 0.02) {
-            v += 0.2 * CK.glow * glowPulse;
-            q = q * (1 - CK.glow) + 0.95 * CK.glow;
+        crackAt(s, CK, i);
+        const line = CK[0] as number;
+        if (line > 0.02) {
+          v *= 1 - 0.92 * line;
+          const glow = CK[1] as number;
+          if (glow > 0.02) {
+            v += 0.2 * glow * glowPulse;
+            q = q * (1 - glow) + 0.95 * glow;
           }
         }
       }
@@ -598,6 +649,7 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
   // --- emit the glyphs ---------------------------------------------------------------------------------
   const { glyphs, colors } = surface;
   const lut = c.lut;
+  const pal = c.pal;
   const ditherK = DITHER_STEPS * c.lutStep;
   for (let row = 0; row < rows; row++) {
     const sh = c.rowShift[row] as number;
@@ -619,14 +671,17 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
       const d = v + ((c.noise[i] as number) / 255 - 0.5) * ditherK;
       const idx = d <= 0 ? 0 : d >= 1 ? LUT_N - 1 : Math.round(d * (LUT_N - 1));
       const g = lut[idx] as number;
-      put(
-        glyphs,
-        colors,
-        i,
-        g === 0 ? 1 : g,
-        qf[j] as number,
-        K.COLOR_K + K.COLOR_K_SPAN * (v > 1 ? 1 : v),
-      );
+      glyphs[i] = g === 0 ? 1 : g;
+      const q = qf[j] as number;
+      const pi = (q <= 0 ? 0 : q >= 1 ? PAL_N - 1 : Math.round(q * (PAL_N - 1))) * 3;
+      const k = K.COLOR_K + K.COLOR_K_SPAN * (v > 1 ? 1 : v);
+      const o = i * 3;
+      const r8 = (pal[pi] as number) * k + 0.5;
+      const g8 = (pal[pi + 1] as number) * k + 0.5;
+      const b8 = (pal[pi + 2] as number) * k + 0.5;
+      colors[o] = r8 >= 255 ? 255 : r8 | 0;
+      colors[o + 1] = g8 >= 255 ? 255 : g8 | 0;
+      colors[o + 2] = b8 >= 255 ? 255 : b8 | 0;
     }
   }
 }
@@ -766,13 +821,13 @@ function drawBackground(
       }
     }
     for (let k = 0; k < 34; k++) {
-      const radius = 40 + rand4(k, 0, s.seed, 71) * 20;
-      const y0 = (rand4(k, 1, s.seed, 71) * 2 - 1) * 32;
-      const sp = (0.05 + rand4(k, 2, s.seed, 71) * 0.16) * (rand4(k, 3, s.seed, 71) < 0.5 ? -1 : 1);
-      const a = rand4(k, 4, s.seed, 71) * TAU + t * sp;
+      const o = k * BG_STRIDE;
+      const radius = c.bg[o] as number;
+      const y0 = c.bg[o + 1] as number;
+      const a = (c.bg[o + 3] as number) + t * (c.bg[o + 2] as number);
       const x = radius * Math.cos(a);
       const z0 = radius * Math.sin(a);
-      const bob = 1.6 * Math.sin(t * (0.3 + rand4(k, 5, s.seed, 71) * 0.4) + k);
+      const bob = 1.6 * Math.sin(t * (c.bg[o + 4] as number) + k);
       const yy = y0 + bob;
       const yv = yy * ct - z0 * st;
       const zv = yy * st + z0 * ct;
@@ -782,12 +837,12 @@ function drawBackground(
   } else {
     // Embers rising from below, drifting sideways, fading as they climb.
     for (let k = 0; k < 40; k++) {
-      const speed = 0.035 + rand4(k, 0, s.seed, 72) * 0.07;
-      const life = (t * speed + rand4(k, 1, s.seed, 72)) % 1;
-      const x0 = (rand4(k, 2, s.seed, 72) * 2 - 1) * 46;
-      const sway = 4 * Math.sin(t * (0.4 + rand4(k, 3, s.seed, 72) * 0.5) + k * 1.7);
+      const o = k * BG_STRIDE;
+      const life = (t * (c.bg[o] as number) + (c.bg[o + 1] as number)) % 1;
+      const x0 = c.bg[o + 2] as number;
+      const sway = 4 * Math.sin(t * (c.bg[o + 3] as number) + k * 1.7);
       const yy = -40 + life * 84;
-      const z0 = -40 + rand4(k, 4, s.seed, 72) * 70;
+      const z0 = c.bg[o + 4] as number;
       const fade = Math.sin(life * Math.PI) ** 1.5 * (1 - 0.55 * life);
       dot(c, Math.floor(cx + (x0 + sway) * hs), Math.floor(cy - yy * vs), z0, dotB * fade);
     }
@@ -799,3 +854,35 @@ export function formatHead(s: HeadState): string {
   const f = (v: number): string => v.toFixed(2);
   return `yaw ${f(s.yaw)} pitch ${f(s.pitch)} jaw ${f(s.jawAngle)} typing ${f(s.typing)} env ${f(s.env)} click ${s.clickCount}`;
 }
+
+/**
+ * Builds the grid caches for the theme's own grid and renders one throwaway frame on a synthetic
+ * surface, so the first real frame pays neither the buffers nor the JIT warm-up. Touches only the
+ * cache (the simulation state is untouched).
+ */
+export function warmUp(s: HeadState): void {
+  const { cols, rows } = K.GRID;
+  const chars = Object.freeze([...EYE_CHARSET]);
+  const coverage = Object.freeze(
+    chars.map((ch, i) => (ch === ' ' ? 0 : 0.01 + (i / chars.length) * 0.34)),
+  );
+  const surface: ThemeSurface = {
+    cols,
+    rows,
+    cellAspect: K.CELL_ASPECT,
+    glyphs: new Uint16Array(cols * rows),
+    colors: new Uint8Array(cols * rows * 3),
+    chars,
+    coverage,
+  };
+  const fx: MutableEffects = { ...DEFAULT_EFFECTS_SHAPE };
+  for (let i = 0; i < 3; i++) renderHead(s, surface, fx);
+}
+
+const DEFAULT_EFFECTS_SHAPE: MutableEffects = {
+  tear: 0,
+  split: 0,
+  scan: 0,
+  seed: 0,
+  splitCells: 0,
+};

@@ -1,29 +1,11 @@
+import { buildLattice } from '../common/noise';
 import { clamp, clamp01, finiteOr, lerp, rand4, smoothstep } from '../math';
 import type { ThemeInput } from '../types';
 import * as C from './constants';
-import { buildLattice } from './noise';
-import type { RainTables } from './tables';
+import { CH } from './channels';
+import { buildTables, type RainTables } from './tables';
 
-/** Hash channels (the fourth argument of `rand4`): every use has its own stream. */
-export const CH = {
-  LATTICE: 11,
-  P_X: 12,
-  P_Y: 13,
-  P_V: 14,
-  P_TH: 15,
-  P_LEN: 16,
-  P_GY: 17,
-  PHASE: 18,
-  RIPPLE: 20,
-  SPLASH: 21,
-  STRIKE_GAP: 22,
-  STRIKE_X: 23,
-  BOLT: 24,
-  PATTERN: 25,
-  RUNOFF: 26,
-  LAMP: 27,
-  NOISE: 41,
-} as const;
+export { CH };
 
 /** Audio strikes keep at least this long apart (a kick drum must not strobe the sky). */
 export const AUDIO_GAP = 2.5;
@@ -166,7 +148,7 @@ export function createRain(seed: number): RainState {
     seed: sd,
     time: 0,
     steps: 0,
-    lat: buildLattice(sd, CH.LATTICE),
+    lat: buildLattice(sd, CH.LATTICE, C.LAT),
     typing: 0,
     storm: 0,
     windSign: rand4(0, 0, sd, CH.PHASE) < 0.5 ? -1 : 1,
@@ -245,6 +227,9 @@ export function createRain(seed: number): RainState {
     strikes: 0,
     tables: null,
   };
+  // The scene tables of the theme grid are built here (not on the first frame): the build costs
+  // about 100 ms. A surface with another grid replaces them lazily in the first render.
+  s.tables = buildTables(sd, C.GRID.cols, C.GRID.rows, s.lat);
   setWind(s);
   for (let i = 0; i < PARTICLES; i++) {
     const near = i < C.NEAR_N;
@@ -363,26 +348,26 @@ function updateRunoff(s: RainState, dt: number): void {
     while (s.dAcc >= 1) {
       s.dAcc -= 1;
       const n = s.dCount++;
-      const r = (j: number): number => rand4(n, j, s.seed, CH.RUNOFF);
-      const side = r(0) < 0.5 ? -1 : 1;
-      if (shake > 0 && r(1) < 0.55 * shake + 0.1) {
+      const side = rand4(n, 0, s.seed, CH.RUNOFF) < 0.5 ? -1 : 1;
+      if (shake > 0 && rand4(n, 1, s.seed, CH.RUNOFF) < 0.55 * shake + 0.1) {
         // thrown off the rim, sideways and along the move
-        const vxo = side * (0.12 + 0.35 * r(2) * (0.4 + shake)) + s.vx * 0.3;
+        const vxo =
+          side * (0.12 + 0.35 * rand4(n, 2, s.seed, CH.RUNOFF) * (0.4 + shake)) + s.vx * 0.3;
         spawnRunoff(
           s,
           1,
           s.ux + side * R,
           s.uy,
           vxo,
-          -0.1 * r(3),
+          -0.1 * rand4(n, 3, s.seed, CH.RUNOFF),
           0,
           side,
-          between(r(4), C.RUNOFF_LIFE),
+          between(rand4(n, 4, s.seed, CH.RUNOFF), C.RUNOFF_LIFE),
         );
       } else {
-        const th = r(2) * 0.55;
+        const th = rand4(n, 2, s.seed, CH.RUNOFF) * 0.55;
         spawnRunoff(s, 0, s.ux, s.uy - H, 0, 0, th, side, 3);
-        if (r(5) < 0.15 + 0.5 * s.storm) {
+        if (rand4(n, 5, s.seed, CH.RUNOFF) < 0.15 + 0.5 * s.storm) {
           const sx = s.ux + side * R * Math.sin(th);
           const sy = s.uy - H * Math.cos(th);
           spawnRunoff(
@@ -390,8 +375,8 @@ function updateRunoff(s: RainState, dt: number): void {
             2,
             sx,
             sy - 0.004,
-            side * 0.18 * r(6) + s.vx * 0.2,
-            -0.3 - 0.25 * r(7),
+            side * 0.18 * rand4(n, 6, s.seed, CH.RUNOFF) + s.vx * 0.2,
+            -0.3 - 0.25 * rand4(n, 7, s.seed, CH.RUNOFF),
             0,
             side,
             C.SPARK_LIFE,
@@ -448,42 +433,48 @@ function updateRunoff(s: RainState, dt: number): void {
   }
 }
 
+/** Seeded value of the bolt `serial` at slot `k`. */
+const boltRand = (s: RainState, serial: number, k: number): number =>
+  rand4(serial, k, s.seed, CH.BOLT);
+
 /**
  * Builds the bolt: a jittered main path from the top of the frame down into the trees, plus short branches.
  */
 function buildBolt(s: RainState, x: number): void {
   const serial = s.lSerial;
-  const r = (k: number): number => rand4(serial, k, s.seed, CH.BOLT);
-  const x0 = x + (r(0) - 0.5) * 0.2;
-  const y0 = 0.01 + r(1) * 0.05;
-  const y1 = 0.45 + r(2) * 0.25;
+  const x0 = x + (boltRand(s, serial, 0) - 0.5) * 0.2;
+  const y0 = 0.01 + boltRand(s, serial, 1) * 0.05;
+  const y1 = 0.45 + boltRand(s, serial, 2) * 0.25;
   const span = y1 - y0;
   const m = C.BOLT_MAIN;
   let walk = 0;
   let last = 0;
   for (let i = 0; i < m; i++) {
-    walk += (r(10 + i) - 0.5) * (r(40 + i) < 0.18 ? 0.05 : 0.018) * (span / 0.35);
+    walk +=
+      (boltRand(s, serial, 10 + i) - 0.5) *
+      (boltRand(s, serial, 40 + i) < 0.18 ? 0.05 : 0.018) *
+      (span / 0.35);
     s.bx[i] = walk; // temporarily the raw walk
     last = walk;
   }
   for (let i = 0; i < m; i++) {
     const t = i / (m - 1);
     s.bx[i] = lerp(x0, x, t) + ((s.bx[i] as number) - t * last);
-    s.by[i] = lerp(y0, y1, t) + (r(70 + i) - 0.5) * 0.008;
+    s.by[i] = lerp(y0, y1, t) + (boltRand(s, serial, 70 + i) - 0.5) * 0.008;
     s.bw[i] = i < m - 1 ? 1 : 0;
   }
   for (let b = 0; b < C.BOLT_BRANCHES; b++) {
     const base = m + b * C.BOLT_BRANCH_LEN;
-    const from = 3 + Math.floor(r(100 + b) * 14);
-    const dir = r(110 + b) < 0.5 ? -1 : 1;
+    const from = 3 + Math.floor(boltRand(s, serial, 100 + b) * 14);
+    const dir = boltRand(s, serial, 110 + b) < 0.5 ? -1 : 1;
     let bxv = s.bx[from] as number;
     let byv = s.by[from] as number;
     for (let j = 0; j < C.BOLT_BRANCH_LEN; j++) {
       s.bx[base + j] = bxv;
       s.by[base + j] = Math.min(byv, y1);
       s.bw[base + j] = j < C.BOLT_BRANCH_LEN - 1 ? 0.8 * (1 - 0.5 * (j / C.BOLT_BRANCH_LEN)) : 0;
-      bxv += dir * 0.01 + (r(120 + b * 16 + j) - 0.5) * 0.012;
-      byv += (0.008 + r(160 + b * 16 + j) * 0.008) * (span / 0.35);
+      bxv += dir * 0.01 + (boltRand(s, serial, 120 + b * 16 + j) - 0.5) * 0.012;
+      byv += (0.008 + boltRand(s, serial, 160 + b * 16 + j) * 0.008) * (span / 0.35);
     }
   }
 }
@@ -510,6 +501,8 @@ function strike(s: RainState, x: number): void {
 }
 
 export function updateRain(s: RainState, input: ThemeInput, dt: number): void {
+  // a zero, negative or NaN step would turn the velocity division below into NaN for good
+  if (!(dt > 0)) return;
   s.time += dt;
   s.steps++;
   const rate = clamp01(finiteOr(input.typingRate, 0));
@@ -626,11 +619,16 @@ export function updateRain(s: RainState, input: ThemeInput, dt: number): void {
     s.lAge += dt;
     if (s.lAge >= s.lFrames * C.FRAME + C.AFTER_S) s.lAge = -1;
   }
+  // The host counter is sanitised like the other inputs; a counter that goes backwards (a host
+  // reset) is adopted, so later clicks still register.
+  const clicks = Math.trunc(finiteOr(input.clicks, 0));
   if (!s.clicksPrimed) {
     s.clicksPrimed = true;
-    s.clicksSeen = input.clicks;
-  } else if (input.clicks > s.clicksSeen) {
-    s.clicksSeen = input.clicks;
+    s.clicksSeen = clicks;
+  } else if (clicks < s.clicksSeen) {
+    s.clicksSeen = clicks;
+  } else if (clicks > s.clicksSeen) {
+    s.clicksSeen = clicks;
     s.pendingClick = true;
     s.pendingX =
       ((clamp(finiteOr(input.pointerX, 0), -1, 1) + 1) / 2) * C.WORLD_W +

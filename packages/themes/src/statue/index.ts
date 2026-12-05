@@ -42,7 +42,7 @@ const config: HeadConfig = {
 /** A marble bust that turns slowly on its plinth; a click cracks it and the cracks heal. */
 export const statueTheme = createHeadTheme(
   'statue',
-  'Статуя',
+  'Statue',
   ['pointer', 'click', 'audio', 'typing'],
   config,
 );

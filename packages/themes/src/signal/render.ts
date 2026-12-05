@@ -1,10 +1,9 @@
 import type { MutableEffects } from '@asci/engine';
-import { DEFAULT_SPLIT_CELLS } from '../eye/constants';
 import { TAU, rand4, smoothstep } from '../math';
 import type { ThemeSurface } from '../types';
 import * as C from './constants';
 import { CH, G_CHROMA, G_CLICK, G_NONE, type SignalState } from './state';
-import { ensureLut, ensureTables, type SignalTables } from './tables';
+import { ensureLut, ensureTables, type Layout, type SignalTables } from './tables';
 
 const byte = (v: number): number => (v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v));
 
@@ -50,29 +49,9 @@ function text(
 }
 
 // --- layout ---------------------------------------------------------------------------------------
-interface Layout {
-  on: boolean;
-  heatTop: number;
-  eqTop: number;
-  base: number;
-  refl: number;
-  scale: number;
-  /** Rows of the analyser panel (top row to baseline, inclusive). */
-  eqH: number;
-}
-
-const LAYOUT: Layout = {
-  on: false,
-  heatTop: 0,
-  eqTop: 0,
-  base: 0,
-  refl: 0,
-  scale: 0,
-  eqH: 1,
-};
-
-function layoutFor(cols: number, rows: number): Layout {
-  const L = LAYOUT;
+/** Fills (and returns) the panel layout kept in the tables of this surface. */
+function layoutFor(t: SignalTables, cols: number, rows: number): Layout {
+  const L = t.layout;
   L.on = rows >= 24 && cols >= 48;
   if (!L.on) return L;
   const sy = rows / C.GRID.rows;
@@ -101,37 +80,32 @@ function fillHeatTables(t: SignalTables, L: Layout): void {
   }
 }
 
-/** Glyph for brightness `v` (static dither); 0 when the cell stays empty. */
-function glyphFor(t: SignalTables, o: number, v: number): number {
-  if (!(v > 0)) return 0;
-  const w = v + ((t.noise[o] as number) * (1 / 255) - 0.5) * C.DITHER_STEPS * t.lutStep;
-  if (w < C.EMPTY_L) return 0;
-  const g = t.lut[w >= 1 ? C.LUT_N - 1 : Math.round(w * (C.LUT_N - 1))] as number;
-  return g === 0 ? (t.lut[1] as number) : g;
-}
-
-function rgb(colors: Uint8Array, o: number, r: number, g: number, b: number): void {
-  colors[o * 3] = byte(r);
-  colors[o * 3 + 1] = byte(g);
-  colors[o * 3 + 2] = byte(b);
-}
-
 // --- the field ------------------------------------------------------------------------------------
 const SQ = (f: number): number => {
   const x = f < 0.25 ? 0 : f > 0.75 ? 1 : (f - 0.25) * 2;
   return x * x * (3 - 2 * x);
 };
 
-/** Two-entry cache of `heatE` (one frame): band and distance above the tip, and the value. */
-const HC = { b0: -1, d0: 0, v0: 0, b1: -1, d1: 0, v1: 0, flip: 0 };
-
 /**
  * Heat of one band at `d` rows above its tip: the band energy that many seconds ago (the age grows
  * with the distance) times the cooling. Neighbouring columns of a bar ask for the same value.
+ * The distance goes in through `t.heat.f[HEAT_D]` and the value comes out in `f[HEAT_OUT]`: doubles
+ * passed or returned by a call that is not inlined are boxed on the heap, once per cell.
  */
-function heatE(t: SignalTables, s: SignalState, band: number, d: number): number {
-  if (HC.b0 === band && HC.d0 === d) return HC.v0;
-  if (HC.b1 === band && HC.d1 === d) return HC.v1;
+const HEAT_D = 0;
+const HEAT_OUT = 1;
+function heatE(t: SignalTables, s: SignalState, band: number): void {
+  const HC = t.heat;
+  const hf = HC.f;
+  const d = hf[HEAT_D] as number;
+  if (HC.b0 === band && hf[2] === d) {
+    hf[HEAT_OUT] = hf[3] as number;
+    return;
+  }
+  if (HC.b1 === band && hf[4] === d) {
+    hf[HEAT_OUT] = hf[5] as number;
+    return;
+  }
   const k0 = d | 0;
   const fk = d - k0;
   const a0 = t.ageT[k0] as number;
@@ -159,15 +133,15 @@ function heatE(t: SignalTables, s: SignalState, band: number, d: number): number
   const v = e * cool;
   if (HC.flip === 0) {
     HC.b0 = band;
-    HC.d0 = d;
-    HC.v0 = v;
+    hf[2] = d;
+    hf[3] = v;
   } else {
     HC.b1 = band;
-    HC.d1 = d;
-    HC.v1 = v;
+    hf[4] = d;
+    hf[5] = v;
   }
   HC.flip ^= 1;
-  return v;
+  hf[HEAT_OUT] = v;
 }
 
 /** Idle embers: a seeded spark leaves a bar tip, rises a few cells and fades (a pure function of the flow clock). */
@@ -202,13 +176,10 @@ function drawEmbers(
     glyphs[o] = t.ascii[ch] as number;
     const i = Math.round((0.15 + 0.7 * (1 - u)) * 255) * 3;
     const k = 1 - C.SCAN_DEPTH * (row & 1);
-    rgb(
-      colors,
-      o,
-      (t.hot[i] as number) * k,
-      (t.hot[i + 1] as number) * k,
-      (t.hot[i + 2] as number) * k,
-    );
+    const o3 = o * 3;
+    colors[o3] = Math.round((t.hot[i] as number) * k);
+    colors[o3 + 1] = Math.round((t.hot[i + 1] as number) * k);
+    colors[o3 + 2] = Math.round((t.hot[i + 2] as number) * k);
   }
 }
 
@@ -223,7 +194,7 @@ function drawField(
   sy: number,
 ): void {
   const B = C.BANDS;
-  const L = layoutFor(cols, rows);
+  const L = layoutFor(t, cols, rows);
   const { base, eqH, refl, heatTop } = L;
   const eqSpan = Math.max(1, eqH - 1);
   let liveTop = heatTop;
@@ -276,7 +247,6 @@ function drawField(
       const hb = Math.pow(lvl, 0.92) * (eqSpan - 0.5);
       const pk = Math.pow(s.peak[b] as number, 0.92) * (eqSpan - 0.5);
       t.bandH[b] = hb;
-      t.bandPeak[b] = pk;
       t.bandCapR[b] = pk > hb + 0.9 ? base - Math.round(pk) : -1;
       t.bandCore0[b] = Math.min(C.CORE_MAX, C.CORE_GAIN * Math.pow(lvl, C.CORE_POW));
       t.bandCoreLen[b] = (C.CORE_LEN0 + C.CORE_LEN1 * lvl) * sy;
@@ -312,7 +282,7 @@ function drawField(
       t.colCoreLen[c] = coreLen;
     }
     fillHeatTables(t, L);
-    HC.b0 = HC.b1 = -1;
+    t.heat.b0 = t.heat.b1 = -1;
     // How far above a tip anything can still be lit: the trail has cooled below the cut, the core is over.
     let k = 0;
     const kMax = Math.max(1, base - heatTop);
@@ -325,7 +295,6 @@ function drawField(
       if (r1 > reach) reach = r1;
     }
     liveTop = Math.max(heatTop, base - Math.ceil(reach));
-    t.eqE.fill(0, heatTop * cols, liveTop * cols);
     trailK = k + 1;
   }
 
@@ -340,9 +309,14 @@ function drawField(
   const lr1 = Math.min(rows - 1, Math.ceil(lensRw + lensR));
   const eq = t.eq;
   const hot = t.hot;
+  const hf = t.heat.f;
   const GL_BODY = t.ascii[35] as number;
   const GL_TIP = t.ascii[64] as number;
   const GL_CAP = t.ascii[61] as number;
+  const lut = t.lut;
+  const lutTop = C.LUT_N - 1;
+  const lut1 = lut[1] as number;
+  const ditherAmp = C.DITHER_STEPS * t.lutStep;
 
   for (let r = 0; r < rows; r++) {
     const panel = L.on && r >= heatTop && r <= base;
@@ -367,7 +341,6 @@ function drawField(
         const b = t.colBand[c] as number;
         const isGap = b >= 0 && t.colGap[c] === 1;
         const d = b >= 0 ? base - r - (t.colTip[c] as number) : 99;
-        t.eqE[o] = 0;
         if (b >= 0 && !isGap && r === t.bandCapR[b]) {
           // The cap: a bright one-row line.
           gl = GL_CAP;
@@ -412,17 +385,24 @@ function drawField(
           pb = pb < 0 ? 0 : pb > B - 1.0001 ? B - 1.0001 : pb;
           const b0 = pb | 0;
           const ft = SQ(pb - b0);
-          const e =
-            ft <= 0
-              ? heatE(t, s, b0, dp)
-              : ft >= 1
-                ? heatE(t, s, b0 + 1, dp)
-                : heatE(t, s, b0, dp) * (1 - ft) + heatE(t, s, b0 + 1, dp) * ft;
+          hf[HEAT_D] = dp;
+          let e: number;
+          if (ft <= 0) {
+            heatE(t, s, b0);
+            e = hf[HEAT_OUT] as number;
+          } else if (ft >= 1) {
+            heatE(t, s, b0 + 1);
+            e = hf[HEAT_OUT] as number;
+          } else {
+            heatE(t, s, b0);
+            const e0 = hf[HEAT_OUT] as number;
+            heatE(t, s, b0 + 1);
+            e = e0 * (1 - ft) + (hf[HEAT_OUT] as number) * ft;
+          }
           const x = e * (1 - aliK * (t.colAlign[c] as number)) * fade * wh - C.HEAT_CUT;
           if (x > 0 && x * C.HEAT_GAIN > lum) lum = x * C.HEAT_GAIN;
           if (lum >= C.HEAT_SHOW) {
             if (lum > 1) lum = 1;
-            t.eqE[o] = lum;
             const i = Math.round(lum * 255) * 3;
             cr = hot[i] as number;
             cg = hot[i + 1] as number;
@@ -474,15 +454,38 @@ function drawField(
         cb += (248 - cb) * w;
       }
 
-      if (gl === 0) gl = glyphFor(t, o, v);
+      if (gl === 0 && v > 0) {
+        // glyph for brightness v (static dither); the cell stays empty below EMPTY_L
+        const w = v + ((t.noise[o] as number) * (1 / 255) - 0.5) * ditherAmp;
+        if (w >= C.EMPTY_L) {
+          const g = lut[w >= 1 ? lutTop : Math.round(w * lutTop)] as number;
+          gl = g === 0 ? lut1 : g;
+        }
+      }
       if (gl === 0) continue;
       glyphs[o] = gl;
-      const k = scan;
-      rgb(colors, o, cr * k, cg * k, cb * k);
+      // colour bytes, written inline: a call with double arguments would box them on the heap
+      const o3 = o * 3;
+      const xr = cr * scan;
+      const xg = cg * scan;
+      const xb = cb * scan;
+      colors[o3] = xr <= 0 ? 0 : xr >= 255 ? 255 : Math.round(xr);
+      colors[o3 + 1] = xg <= 0 ? 0 : xg >= 255 ? 255 : Math.round(xg);
+      colors[o3 + 2] = xb <= 0 ? 0 : xb >= 255 ? 255 : Math.round(xb);
     }
   }
   if (L.on) drawEmbers(s, t, glyphs, colors, cols, L, sy);
 }
+
+/** Frequency labels of the scale: band index and text. */
+const SCALE_LABELS: readonly (readonly [number, string])[] = [
+  [2, '60'],
+  [9, '250'],
+  [17, '1k'],
+  [24, '4k'],
+  [31, '16k'],
+];
+const MAJOR_BANDS: readonly number[] = SCALE_LABELS.map((l) => l[0]);
 
 /** The analyser's frequency scale: a rule with ticks at every band and labels at a few decades. */
 function drawScale(
@@ -497,23 +500,17 @@ function drawScale(
   for (let c = C.EQ_MARGIN; c < cols - C.EQ_MARGIN; c++) {
     ink(t, glyphs, colors, cols, rows, L.scale, c, '-', 0.2);
   }
-  const labels: readonly [number, string][] = [
-    [2, '60'],
-    [9, '250'],
-    [17, '1k'],
-    [24, '4k'],
-    [31, '16k'],
-  ];
   for (let b = 0; b < B; b++) {
     const c0 = t.bandC0[b] as number;
     const c1 = t.bandC1[b] as number;
     if (c0 < 0) continue;
     const mid = (c0 + c1) >> 1;
-    const major = labels.some((l) => l[0] === b);
+    const major = MAJOR_BANDS.includes(b);
     ink(t, glyphs, colors, cols, rows, L.scale, mid, '+', major ? 0.95 : 0.5);
   }
   if (cols < 90) return;
-  for (const [b, label] of labels) {
+  for (let li = 0; li < SCALE_LABELS.length; li++) {
+    const [b, label] = SCALE_LABELS[li] as readonly [number, string];
     const c0 = t.bandC0[b] as number;
     const c1 = t.bandC1[b] as number;
     if (c0 < 0) continue;
@@ -522,6 +519,14 @@ function drawScale(
     text(t, glyphs, colors, cols, rows, L.scale + 1, start, label, 0.75);
   }
 }
+
+/** Top-left tag and the level meter strings `[|||...]` for 0..METER_N lit cells (built once). */
+const TAG = '+- SIGNAL -+';
+const METER_N = 12;
+const METERS: readonly string[] = Array.from(
+  { length: METER_N + 1 },
+  (_, lit) => `[${'|'.repeat(lit)}${'.'.repeat(METER_N - lit)}]`,
+);
 
 // --- HUD ------------------------------------------------------------------------------------------
 function drawHud(
@@ -533,13 +538,14 @@ function drawHud(
   rows: number,
 ): void {
   const a = s.audio;
-  const L = layoutFor(cols, rows);
+  const L = layoutFor(t, cols, rows);
   if (L.on) drawScale(t, glyphs, colors, cols, rows, L);
   if (cols < 40) return;
 
   // Corner brackets of the analyser: in the side margins, so they never cut the heat above the bars.
   if (L.on) {
-    for (const r of [L.eqTop, L.base]) {
+    for (let i = 0; i < 2; i++) {
+      const r = i === 0 ? L.eqTop : L.base;
       ink(t, glyphs, colors, cols, rows, r, 0, '+', 0.9);
       ink(t, glyphs, colors, cols, rows, r, 1, '-', 0.9);
       ink(t, glyphs, colors, cols, rows, r, cols - 1, '+', 0.9);
@@ -554,13 +560,9 @@ function drawHud(
   }
 
   // Tag, top left, and a level meter, top right (derived level only).
-  const tag = '+- SIGNAL -+';
-  text(t, glyphs, colors, cols, rows, 0, 1, tag, 0.95);
-  const n = 12;
-  const lit = Math.round(Math.min(1, a.fast * 1.15) * n);
-  let meter = '[';
-  for (let i = 0; i < n; i++) meter += i < lit ? '|' : '.';
-  meter += ']';
+  text(t, glyphs, colors, cols, rows, 0, 1, TAG, 0.95);
+  const lit = Math.round(Math.min(1, a.fast * 1.15) * METER_N);
+  const meter = METERS[lit > 0 ? (lit < METER_N ? lit : METER_N) : 0] as string;
   text(t, glyphs, colors, cols, rows, 0, cols - 2 - meter.length, meter, 0.9);
 }
 
@@ -618,7 +620,7 @@ function applyGlitch(
   fx.split = 0;
   fx.scan = 0;
   fx.seed = 0;
-  fx.splitCells = DEFAULT_SPLIT_CELLS;
+  fx.splitCells = C.DEFAULT_SPLIT_CELLS;
   if (s.gKind === G_NONE) return;
   const frame = Math.min(s.gFrames - 1, Math.floor(s.gAge / C.FRAME + 1e-6));
   const key = s.gSerial * 64 + frame;

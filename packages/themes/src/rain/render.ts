@@ -1,25 +1,16 @@
 import type { MutableEffects } from '@asci/engine';
-import { DEFAULT_SPLIT_CELLS } from '../eye/constants';
 import { clamp01, lerp, rand4, smoothstep } from '../math';
 import type { ThemeSurface } from '../types';
 import * as C from './constants';
-import { lattice } from './noise';
+import { lattice } from '../common/noise';
 import { CH, wetAt, type RainState } from './state';
-import { ensureLut, ensureTables, shaftTable, type RainTables } from './tables';
+import { ensureLut, ensureTables, shaftTable, type RainTables, type StrikeLight } from './tables';
 
 const REF_ROWS = C.GRID.rows;
 
-/** Light of the current strike: bolt amplitude, sky flash, crimson afterglow. */
-interface Strike {
-  bolt: number;
-  flash: number;
-  after: number;
-  frame: number;
-}
-const STRIKE: Strike = { bolt: 0, flash: 0, after: 0, frame: -1 };
-
-function strikeLight(s: RainState): Strike {
-  const out = STRIKE;
+/** Light of the current strike, written into the scratch kept in the tables. */
+function strikeLight(s: RainState, t: RainTables): StrikeLight {
+  const out = t.strike;
   out.bolt = 0;
   out.flash = 0;
   out.after = 0;
@@ -41,8 +32,13 @@ function strikeLight(s: RainState): Strike {
   return out;
 }
 
-/** Adds `v` at the float cell position (fc, fr) with a horizontally sharpened bilinear weight. */
+/**
+ * Adds `v` at the float cell position (fc, fr) with a horizontally sharpened bilinear weight.
+ * The doubles are parked in `sp` and the heavy part reads them back: a call that is not inlined
+ * would box every double argument on the heap, once per splat.
+ */
 function splat(
+  sp: Float64Array,
   buf: Float32Array,
   cols: number,
   rows: number,
@@ -51,6 +47,22 @@ function splat(
   v: number,
   max: boolean,
 ): void {
+  sp[0] = fc;
+  sp[1] = fr;
+  sp[2] = v;
+  splatAt(sp, buf, cols, rows, max);
+}
+
+function splatAt(
+  sp: Float64Array,
+  buf: Float32Array,
+  cols: number,
+  rows: number,
+  max: boolean,
+): void {
+  const fc = sp[0] as number;
+  const fr = sp[1] as number;
+  const v = sp[2] as number;
   const c0 = Math.floor(fc);
   const r0 = Math.floor(fr);
   if (c0 < -1 || c0 >= cols || r0 < -1 || r0 >= rows) return;
@@ -114,7 +126,7 @@ export function lampDip(s: RainState): number {
  * behind the trunks cold white-blue so that every trunk and branch is a hard silhouette, the lamp
  * looks dim by contrast and the shadows lean the other way; the afterglow is crimson.
  */
-function drawScene(s: RainState, t: RainTables, st: Strike): void {
+function drawScene(s: RainState, t: RainTables, st: StrikeLight): void {
   const { cols, rows, bB, bW, bC, bD, bF, wet, colX, rowY, groundFrom } = t;
   const { sBase, sTrunk, sGlow, sLamp, sCore, sRim, sBack, sPool, sWarmW, ray, groundM } = t;
   const lat = s.lat;
@@ -150,6 +162,7 @@ function drawScene(s: RainState, t: RainTables, st: Strike): void {
       for (let k = 0; k < nodes1; k++) {
         n1[k] = lattice(
           lat,
+          C.LAT,
           ((k * S1) / cols) * C.WORLD_W * 3 - s.fogX * 3 + 17,
           y * 6 + time * 0.04 + 9,
         );
@@ -199,7 +212,7 @@ function drawScene(s: RainState, t: RainTables, st: Strike): void {
     const rp = t.rowHash[r] as number;
     const y2 = r * 1.3 + time * 0.4 + 31.7;
     for (let k = pk0; k < pk1; k++) {
-      n2[k] = lattice(lat, ((k * S2) / cols) * C.WORLD_W * 5 - time * 0.5, y2);
+      n2[k] = lattice(lat, C.LAT, ((k * S2) / cols) * C.WORLD_W * 5 - time * 0.5, y2);
     }
     const colShift = s.tanA * (y - s.uy);
     for (let c = pc0; c < pc1; c++) {
@@ -296,6 +309,7 @@ function drawDrizzle(s: RainState, t: RainTables, light: number): void {
 // --- streaks, ripples, splashes ---------------------------------------------------------------------
 function drawStreaks(s: RainState, t: RainTables, light: number): void {
   const { cols, rows, bA, bF, wet, sGlow } = t;
+  const sp = t.splat;
   const ty = s.typing;
   const nearD = lerp(C.NEAR_REST, 1, ty);
   const midD = lerp(C.MID_REST, 1, ty);
@@ -339,10 +353,10 @@ function drawStreaks(s: RainState, t: RainTables, light: number): void {
       const lit = (near ? 6 : 4.5) * gl * (0.4 + gl);
       const v = peak * (dim ? 0.9 : 0.6) * u * (wet[ri * cols + ci] as number) * lit;
       if (v > 0.002) {
-        splat(bA, cols, rows, fc, fr, v, false);
+        splat(sp, bA, cols, rows, fc, fr, v, false);
         if (near) {
-          splat(bF, cols, rows, fc - 1.2, fr, v * 0.22, false);
-          splat(bF, cols, rows, fc + 1.2, fr, v * 0.22, false);
+          splat(sp, bF, cols, rows, fc - 1.2, fr, v * 0.22, false);
+          splat(sp, bF, cols, rows, fc + 1.2, fr, v * 0.22, false);
         }
       }
     }
@@ -392,6 +406,7 @@ function drawRipples(s: RainState, t: RainTables): void {
 
 function drawSplashes(s: RainState, t: RainTables): void {
   const { cols, rows, bA, sGlow, sPool } = t;
+  const sp = t.splat;
   for (let k = 0; k < C.MAX_SPLASH; k++) {
     const age = s.sage[k] as number;
     if (age < 0) continue;
@@ -412,8 +427,9 @@ function drawSplashes(s: RainState, t: RainTables): void {
             ? 2 * (sPool[ri * cols + ci] as number)
             : 0),
       );
-    splat(bA, cols, rows, (x / C.WORLD_W) * cols - 0.5, y * rows - 0.5, v, false);
+    splat(sp, bA, cols, rows, (x / C.WORLD_W) * cols - 0.5, y * rows - 0.5, v, false);
     splat(
+      sp,
       bA,
       cols,
       rows,
@@ -428,6 +444,7 @@ function drawSplashes(s: RainState, t: RainTables): void {
 /** Drops that fall from a few branches in the light, one after another. */
 function drawDrips(s: RainState, t: RainTables, light: number): void {
   const { cols, rows, bA, dripX, dripY, dripL, dripP } = t;
+  const sp = t.splat;
   for (let k = 0; k < t.dripN; k++) {
     const p = dripP[k] as number;
     const ph = s.time * (0.32 + 0.3 * p) + p * 7;
@@ -437,8 +454,17 @@ function drawDrips(s: RainState, t: RainTables, light: number): void {
     const x = (dripX[k] as number) + s.sinA * fall * 0.06;
     const y = (dripY[k] as number) + fall * fall * 0.22;
     const v = (0.5 + 1.4 * (dripL[k] as number)) * light * (1 - 0.5 * fall);
-    splat(bA, cols, rows, (x / C.WORLD_W) * cols - 0.5, y * rows - 0.5, v, false);
-    splat(bA, cols, rows, (x / C.WORLD_W) * cols - 0.5, (y - 0.012) * rows - 0.5, v * 0.5, false);
+    splat(sp, bA, cols, rows, (x / C.WORLD_W) * cols - 0.5, y * rows - 0.5, v, false);
+    splat(
+      sp,
+      bA,
+      cols,
+      rows,
+      (x / C.WORLD_W) * cols - 0.5,
+      (y - 0.012) * rows - 0.5,
+      v * 0.5,
+      false,
+    );
   }
 }
 
@@ -447,6 +473,7 @@ function drawUmbrella(s: RainState, t: RainTables, light: number): void {
   const g = s.uGain;
   if (g < 0.02) return;
   const { cols, rows, bA, colX, rowY } = t;
+  const sp = t.splat;
   const dens = lerp(0.35, 1, s.typing);
   const R = C.DOME_R;
   const H = C.DOME_H;
@@ -462,7 +489,7 @@ function drawUmbrella(s: RainState, t: RainTables, light: number): void {
       const q = Math.sqrt(ex * ex + ey * ey);
       const ring = Math.exp(-(((q - 0.98) / 0.16) ** 2));
       if (ring < 0.02 || ey > 0.12) continue;
-      const spark = smoothstep(0.5, 0.9, lattice(s.lat, ex * 6 + 3, s.time * 5 + 70));
+      const spark = smoothstep(0.5, 0.9, lattice(s.lat, C.LAT, ex * 6 + 3, s.time * 5 + 70));
       bA[r * cols + c] =
         (bA[r * cols + c] as number) + ring * (0.3 + 0.7 * spark) * g * dens * light * 1.8;
     }
@@ -475,23 +502,23 @@ function drawUmbrella(s: RainState, t: RainTables, light: number): void {
     const x = ((s.dx[k] as number) / C.WORLD_W) * cols - 0.5;
     const y = (s.dy[k] as number) * rows - 0.5;
     if (kind === 0) {
-      splat(bA, cols, rows, x, y, v0 * 0.5, false);
+      splat(sp, bA, cols, rows, x, y, v0 * 0.5, false);
     } else if (kind === 2) {
       const f = 1 - (s.dage[k] as number) / C.SPARK_LIFE;
-      splat(bA, cols, rows, x, y, v0 * 0.9 * f, false);
+      splat(sp, bA, cols, rows, x, y, v0 * 0.9 * f, false);
     } else {
       const f = 1 - 0.5 * ((s.dage[k] as number) / (s.dlife[k] as number));
       const tx = ((s.dvx[k] as number) / C.WORLD_W) * cols * 0.05;
       const ty = (s.dvy[k] as number) * rows * 0.05;
-      splat(bA, cols, rows, x, y, v0 * 0.85 * f, false);
+      splat(sp, bA, cols, rows, x, y, v0 * 0.85 * f, false);
       const ci = Math.round(x);
       const ri = Math.round(y);
       const lit =
         ci >= 0 && ci < cols && ri >= 0 && ri < rows ? (t.sGlow[ri * cols + ci] as number) : 0;
-      if (lit > 0.1) splat(bA, cols, rows, x + 1, y, v0 * 0.7 * f, false);
-      splat(bA, cols, rows, x - tx, y - ty, v0 * 0.6 * f, false);
-      splat(bA, cols, rows, x - 2 * tx, y - 2 * ty, v0 * 0.45 * f, false);
-      splat(bA, cols, rows, x - 3 * tx, y - 3 * ty, v0 * 0.25 * f, false);
+      if (lit > 0.1) splat(sp, bA, cols, rows, x + 1, y, v0 * 0.7 * f, false);
+      splat(sp, bA, cols, rows, x - tx, y - ty, v0 * 0.6 * f, false);
+      splat(sp, bA, cols, rows, x - 2 * tx, y - 2 * ty, v0 * 0.45 * f, false);
+      splat(sp, bA, cols, rows, x - 3 * tx, y - 3 * ty, v0 * 0.25 * f, false);
     }
   }
 }
@@ -545,10 +572,14 @@ function boxV(
   }
 }
 
+/** Radius of the box blur of the bolt glow (cells). */
+const BLUR_RAD = 1;
+
 /** The bolt: a thin clean path drawn into the sky only (its glow stops at the skyline). */
-function drawBolt(s: RainState, t: RainTables, st: Strike): void {
+function drawBolt(s: RainState, t: RainTables, st: StrikeLight): void {
   if (st.bolt <= 0) return;
   const { cols, rows, bolt, blur, glow, bD, sBack, sTrunk } = t;
+  const sp = t.splat;
   let minC = cols;
   let maxC = -1;
   for (let i = 0; i < C.BOLT_POINTS; i++) {
@@ -560,7 +591,10 @@ function drawBolt(s: RainState, t: RainTables, st: Strike): void {
   const c1 = Math.min(cols - 1, Math.ceil(maxC) + 6);
   const r0 = 0;
   const r1 = Math.min(rows - 1, Math.ceil(0.8 * rows));
-  for (let r = r0; r <= r1; r++) bolt.fill(0, r * cols + c0, r * cols + c1 + 1);
+  // clear every column the blur below reads: one beyond the range on each side (`BLUR_RAD`)
+  const k0 = Math.max(0, c0 - BLUR_RAD);
+  const k1 = Math.min(cols - 1, c1 + BLUR_RAD);
+  for (let r = r0; r <= r1; r++) bolt.fill(0, r * cols + k0, r * cols + k1 + 1);
   for (let i = 0; i < C.BOLT_POINTS - 1; i++) {
     const w = s.bw[i] as number;
     if (w <= 0) continue;
@@ -571,11 +605,11 @@ function drawBolt(s: RainState, t: RainTables, st: Strike): void {
     const n = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) * 2));
     for (let k = 0; k <= n; k++) {
       const u = k / n;
-      splat(bolt, cols, rows, lerp(x0, x1, u), lerp(y0, y1, u), st.bolt * w * 1.4, true);
+      splat(sp, bolt, cols, rows, lerp(x0, x1, u), lerp(y0, y1, u), st.bolt * w * 1.4, true);
     }
   }
-  boxH(bolt, blur, cols, 1, c0, c1, r0, r1);
-  boxV(blur, glow, cols, rows, 1, c0, c1, r0, r1);
+  boxH(bolt, blur, cols, BLUR_RAD, c0, c1, r0, r1);
+  boxV(blur, glow, cols, rows, BLUR_RAD, c0, c1, r0, r1);
   for (let r = r0; r <= r1; r++) {
     for (let c = c0; c <= c1; c++) {
       const i = r * cols + c;
@@ -611,7 +645,7 @@ function slipRow(
 function applyGlitch(
   s: RainState,
   t: RainTables,
-  st: Strike,
+  st: StrikeLight,
   glyphs: Uint16Array,
   colors: Uint8Array,
   fx: MutableEffects,
@@ -620,7 +654,7 @@ function applyGlitch(
   fx.split = 0;
   fx.scan = 0;
   fx.seed = 0;
-  fx.splitCells = DEFAULT_SPLIT_CELLS;
+  fx.splitCells = C.DEFAULT_SPLIT_CELLS;
   if (s.lAge < 0 || st.frame < 0 || st.frame >= C.GLITCH_FRAMES) return;
   const f = st.frame;
   const lvl = 1 - (f / C.GLITCH_FRAMES) * 0.5;
@@ -734,7 +768,7 @@ export function renderRain(s: RainState, surface: ThemeSurface, fx: MutableEffec
   t.bD.fill(0);
   t.bF.fill(0);
   t.bW.fill(0);
-  const st = strikeLight(s);
+  const st = strikeLight(s, t);
   const light = 1 + 0.4 * st.flash + 0.2 * st.after;
   drawWet(s, t);
   drawScene(s, t, st);

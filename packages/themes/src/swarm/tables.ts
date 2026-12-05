@@ -1,3 +1,5 @@
+import { buildColorLut } from '../common/color';
+import { buildRampLut, checkCoverageFinite, checkRampShape, coverageMatches } from '../common/ramp';
 import { rand4 } from '../math';
 import type { ThemeSurface } from '../types';
 import * as C from './constants';
@@ -5,25 +7,6 @@ import { CH, FIELD_COLS, FIELD_ROWS } from './state';
 
 /** The glyphs the theme draws with: the printable ASCII set (the ramp picks by brightness). */
 export const SWARM_CHARSET = ` ${Array.from({ length: 94 }, (_, i) => String.fromCharCode(33 + i)).join('')}`;
-
-/** Colour ramp as a 256-entry RGB table. */
-function buildColorLut(stops: readonly (readonly [number, number, number, number])[]): Uint8Array {
-  const lut = new Uint8Array(256 * 3);
-  let j = 0;
-  for (let i = 0; i < 256; i++) {
-    const v = i / 255;
-    while (j < stops.length - 2 && v > ((stops[j + 1] as readonly number[])[0] as number)) j++;
-    const a = stops[j] as readonly [number, number, number, number];
-    const b = stops[j + 1] as readonly [number, number, number, number];
-    const m = Math.min(1, Math.max(0, (v - a[0]) / (b[0] - a[0])));
-    for (let k = 0; k < 3; k++) {
-      lut[i * 3 + k] = Math.round(
-        (a[k + 1] as number) + ((b[k + 1] as number) - (a[k + 1] as number)) * m,
-      );
-    }
-  }
-  return lut;
-}
 
 /** Per-surface data, built once so that `render` only does lookups. */
 export interface SwarmTables {
@@ -37,6 +20,8 @@ export interface SwarmTables {
   /** One ramp step as a share of full brightness (the unit of the dither). */
   lutStep: number;
   chars: readonly string[] | null;
+  /** The surface coverage array the lookup was built for (the host reuses it while the ramp is unchanged). */
+  coverage: readonly number[] | null;
   /** Static per-cell noise 0..255 (dither of the glyph lookup). */
   readonly noise: Uint8Array;
   readonly body: Uint8Array;
@@ -53,6 +38,13 @@ export interface SwarmTables {
   readonly shIce: Float32Array;
   readonly shBand: Float32Array;
   readonly rowY: Float32Array;
+  /** Live shocks of the frame being drawn (scratch): origin, radius, amplitude, band width, ice flag. */
+  readonly liveX: Float64Array;
+  readonly liveY: Float64Array;
+  readonly liveR: Float64Array;
+  readonly liveA: Float64Array;
+  readonly liveW: Float64Array;
+  readonly liveIce: Uint8Array;
 }
 
 export function buildTables(
@@ -98,6 +90,7 @@ export function buildTables(
     lutBuilt: false,
     lutStep: 1,
     chars: null,
+    coverage: null,
     noise,
     body: buildColorLut(C.BODY_STOPS),
     trail: buildColorLut(C.TRAIL_STOPS),
@@ -109,15 +102,13 @@ export function buildTables(
     shIce: new Float32Array(cols),
     shBand: new Float32Array(cols),
     rowY,
+    liveX: new Float64Array(C.MAX_SHOCKS),
+    liveY: new Float64Array(C.MAX_SHOCKS),
+    liveR: new Float64Array(C.MAX_SHOCKS),
+    liveA: new Float64Array(C.MAX_SHOCKS),
+    liveW: new Float64Array(C.MAX_SHOCKS),
+    liveIce: new Uint8Array(C.MAX_SHOCKS),
   };
-}
-
-function sameCoverage(t: SwarmTables, coverage: readonly number[]): boolean {
-  if (t.lutCoverage.length !== coverage.length) return false;
-  for (let i = 0; i < coverage.length; i++) {
-    if (t.lutCoverage[i] !== Math.fround(coverage[i] as number)) return false;
-  }
-  return true;
 }
 
 /**
@@ -127,40 +118,16 @@ function sameCoverage(t: SwarmTables, coverage: readonly number[]): boolean {
 export function ensureLut(t: SwarmTables, surface: ThemeSurface): void {
   const { chars, coverage } = surface;
   const n = coverage.length;
-  if (n < 2) throw new Error('swarm theme: the surface has no glyph coverage');
-  if (chars.length !== n) {
-    throw new Error(`swarm theme: ${chars.length} characters but ${n} coverage values`);
-  }
+  checkRampShape('swarm', chars, coverage);
   t.chars = chars;
-  if (t.lutBuilt && sameCoverage(t, coverage)) return;
-  for (let i = 0; i < n; i++) {
-    if (!Number.isFinite(coverage[i])) {
-      throw new Error(`swarm theme: the coverage of glyph ${i} is not a finite number`);
-    }
+  if (t.lutBuilt && (t.coverage === coverage || coverageMatches(t.lutCoverage, coverage))) {
+    t.coverage = coverage;
+    return;
   }
+  checkCoverageFinite('swarm', coverage);
   for (let i = 0; i < n; i++) t.lutCoverage[i] = coverage[i] as number;
-  const cand: number[] = [];
-  for (const ch of C.RAMP_CHARS) {
-    const index = chars.indexOf(ch);
-    if (index > 0) cand.push(index);
-  }
-  if (cand.length < 2) throw new Error('swarm theme: the surface charset lacks the ramp glyphs');
-  cand.sort((a, b) => (coverage[a] as number) - (coverage[b] as number) || a - b);
-  const max = coverage[cand[cand.length - 1] as number] as number;
-  t.lut[0] = 0;
-  let j = 0;
-  for (let k = 1; k < C.LUT_N; k++) {
-    const goal = (k / (C.LUT_N - 1)) * max;
-    while (
-      j < cand.length - 1 &&
-      Math.abs((coverage[cand[j + 1] as number] as number) - goal) <=
-        Math.abs((coverage[cand[j] as number] as number) - goal)
-    ) {
-      j++;
-    }
-    t.lut[k] = cand[j] as number;
-  }
-  t.lutStep = 1 / (cand.length - 1);
+  t.lutStep = buildRampLut('swarm', t.lut, C.RAMP_CHARS, chars, coverage);
+  t.coverage = coverage;
   t.lutBuilt = true;
 }
 

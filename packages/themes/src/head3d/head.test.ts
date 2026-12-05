@@ -85,8 +85,8 @@ describe('model data', () => {
 });
 
 describe.each([
-  { name: 'statue', theme: statueTheme, scripts: STATUE_SCRIPTS, display: 'Статуя' },
-  { name: 'skull', theme: skullTheme, scripts: SKULL_SCRIPTS, display: 'Череп' },
+  { name: 'statue', theme: statueTheme, scripts: STATUE_SCRIPTS, display: 'Statue' },
+  { name: 'skull', theme: skullTheme, scripts: SKULL_SCRIPTS, display: 'Skull' },
 ] as const)('$name theme', ({ name, theme, scripts, display }) => {
   const run = (script: string, t: number, seed = 1): Runner =>
     runScript(theme, seed, scripts[script] as InputScript, t);

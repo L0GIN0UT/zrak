@@ -1,4 +1,4 @@
-import * as E from '../eye/constants';
+import * as R from '../common/reference';
 import { AUDIO_BANDS } from '../types';
 
 /**
@@ -8,11 +8,12 @@ import { AUDIO_BANDS } from '../types';
  * scales them), times in seconds.
  */
 
-export const GRID = E.GRID;
-export const CELL_ASPECT = E.CELL_ASPECT;
-export const FONT_WEIGHT = E.FONT_WEIGHT;
+export const GRID = R.REFERENCE_GRID;
+export const CELL_ASPECT = R.REFERENCE_CELL_ASPECT;
+export const FONT_WEIGHT = R.REFERENCE_FONT_WEIGHT;
 /** Same near-black maroon as the eye themes. */
-export const BACKGROUND_RGB = E.BACKGROUND_RGB;
+export const BACKGROUND_RGB = R.REFERENCE_BACKGROUND;
+export const DEFAULT_SPLIT_CELLS = R.DEFAULT_SPLIT_CELLS;
 /** Fixed simulation step: 120 Hz, a whole number of steps per 30 fps frame. */
 export const STEP = 1 / 120;
 /** Video frame of a glitch pattern. */

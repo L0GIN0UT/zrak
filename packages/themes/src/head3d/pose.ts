@@ -61,6 +61,8 @@ export function transformPoints(s: HeadState): void {
   const ja = s.jawAngle;
   const cj = Math.cos(ja);
   const sj = Math.sin(ja);
+  s.jaw[0] = cj;
+  s.jaw[1] = sj;
   const hy = md.hinge[1];
   const hz = md.hinge[2];
   const open = ja > 1e-4;
@@ -91,7 +93,7 @@ export function transformPoints(s: HeadState): void {
   }
 }
 
-/** View-space normal of point `i` into `out` (jaw points follow the opened jaw). */
+/** View-space normal of point `i` into `out` (jaw points follow the opened jaw; call after `transformPoints`). */
 export function viewNormal(s: HeadState, i: number, out: Float64Array): void {
   const md = s.model;
   const m = s.m;
@@ -99,8 +101,8 @@ export function viewNormal(s: HeadState, i: number, out: Float64Array): void {
   let ny = md.ny[i] as number;
   let nz = md.nz[i] as number;
   if (s.jawAngle > 1e-4 && md.jaw[i] === 1) {
-    const cj = Math.cos(s.jawAngle);
-    const sj = Math.sin(s.jawAngle);
+    const cj = s.jaw[0] as number;
+    const sj = s.jaw[1] as number;
     const ty = ny * cj - nz * sj;
     nz = ny * sj + nz * cj;
     ny = ty;

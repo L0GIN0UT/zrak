@@ -2,7 +2,7 @@ import { clamp, clamp01, finiteOr, rand4 } from '../math';
 import type { ThemeInput } from '../types';
 import { bandsLevel, createAudio, stepAudio, type AudioState } from './audio';
 import * as C from './constants';
-import { buildLattice } from './noise';
+import { buildLattice } from '../common/noise';
 import { synthBands } from './spectrum';
 import type { SignalTables } from './tables';
 
@@ -103,7 +103,7 @@ function nextAmbient(s: SignalState): number {
 
 export function createSignal(seed: number): SignalState {
   const sd = Math.trunc(finiteOr(seed, 1)) | 0;
-  const lat = buildLattice(sd, CH.LATTICE);
+  const lat = buildLattice(sd, CH.LATTICE, C.LAT);
   const s: SignalState = {
     seed: sd,
     time: 0,
@@ -235,6 +235,7 @@ function startGlitch(s: SignalState, kind: number, frames: number): void {
 }
 
 export function updateSignal(s: SignalState, input: ThemeInput, dt: number): void {
+  if (!(dt > 0)) return;
   s.time += dt;
   const a = s.audio;
   const bands = input.audioBands;
@@ -262,11 +263,16 @@ export function updateSignal(s: SignalState, input: ThemeInput, dt: number): voi
     if (age < 0) continue;
     s.shAge[i] = age + dt > C.SHOCK_LIFE ? -1 : age + dt;
   }
+  // The host counter is sanitised like the other inputs; a counter that goes backwards (a host
+  // reset) is adopted, so later clicks still register.
+  const clicks = Math.trunc(finiteOr(input.clicks, 0));
   if (!s.clicksPrimed) {
     s.clicksPrimed = true;
-    s.clicksSeen = input.clicks;
-  } else if (input.clicks > s.clicksSeen) {
-    s.clicksSeen = input.clicks;
+    s.clicksSeen = clicks;
+  } else if (clicks < s.clicksSeen) {
+    s.clicksSeen = clicks;
+  } else if (clicks > s.clicksSeen) {
+    s.clicksSeen = clicks;
     launchShock(s, tx);
     startGlitch(s, G_CLICK, C.CLICK_FRAMES);
     a.kick = Math.max(a.kick, 0.6);

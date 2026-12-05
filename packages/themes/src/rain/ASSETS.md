@@ -15,7 +15,12 @@ is generated; do not edit it by hand.
   the derived layers carry no obligations. Attribution is given anyway.
 
 The original (4925 x 2770 px) is **not** stored in the repository. Download it from the page above and
-pass the path to `scripts/gen-rain-scene.py`.
+pass the path to `scripts/gen-rain-scene.py`; the script checks the SHA-1 above and stops on a mismatch.
+From the repository root (the versions are pinned, the output is byte-identical for the same source):
+
+```
+uv run --with pillow==13.0.0 --with numpy==2.5.5 python -I packages/themes/scripts/gen-rain-scene.py <source.jpg>
+```
 
 ## Derived layers (framed for the 168 x 74 grid, cell aspect 0.7)
 

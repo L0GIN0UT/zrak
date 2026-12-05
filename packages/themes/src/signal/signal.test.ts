@@ -1,3 +1,4 @@
+import { describeThemeContract } from '../common/contract.testing';
 import { describe, expect, it } from 'vitest';
 import { createThemeRunner, runScript, type ThemeRunner } from '../runner';
 import { THEMES } from '../registry';
@@ -31,6 +32,19 @@ const same = (a: ArrayLike<number>, b: ArrayLike<number>) => {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
 };
+/** Brightness 0..1 of every cell as drawn: the sum of its colour channels (the heat ramp rises with the heat). */
+function drawnBrightness(surface: { glyphs: Uint16Array; colors: Uint8Array }): Float32Array {
+  const out = new Float32Array(surface.glyphs.length);
+  for (let i = 0; i < out.length; i++) {
+    const o = i * 3;
+    out[i] =
+      ((surface.colors[o] as number) +
+        (surface.colors[o + 1] as number) +
+        (surface.colors[o + 2] as number)) /
+      765;
+  }
+  return out;
+}
 const brightness = (colors: Uint8Array) => colors.reduce((n, v) => n + v, 0);
 /** Brightness of the cells whose column is in [c0, c1). */
 function columnBrightness(
@@ -282,7 +296,7 @@ describe('signal theme', () => {
     };
     const ridge = (time: number) => {
       const r = runScript(signalTheme, 1, pulse, time);
-      drawn(r);
+      const lit = drawnBrightness(drawn(r).surface);
       const t = r.state.tables!;
       const first = Math.round(rows * C.HEAT_TOP);
       const base = Math.min(Math.round(rows * C.EQ_BASE), rows - 8);
@@ -290,8 +304,11 @@ describe('signal theme', () => {
       let top = 0;
       for (let row = first; row < base - 1; row++) {
         let sum = 0;
-        for (let c = t.bandC0[5] as number; c <= (t.bandC1[5] as number); c++)
-          sum += t.eqE[row * cols + c] as number;
+        for (let c = t.bandC0[5] as number; c <= (t.bandC1[5] as number); c++) {
+          // Only cells above the bar tip are heat (the bar body and the peak cap are drawn bright).
+          if (base - row > (t.colTip[c] as number) + 1 && row !== t.bandCapR[5])
+            sum += lit[row * cols + c] as number;
+        }
         if (sum > top) {
           top = sum;
           best = row;
@@ -317,7 +334,7 @@ describe('signal theme', () => {
       };
     for (const band of [4, 16, 26]) {
       const r = runScript(signalTheme, 1, only(band), 6);
-      drawn(r);
+      const lit = drawnBrightness(drawn(r).surface);
       const t = r.state.tables!;
       const base = Math.min(Math.round(rows * C.EQ_BASE), rows - 8);
       const heatSum = (c0: number, c1: number) => {
@@ -326,7 +343,7 @@ describe('signal theme', () => {
           for (let c = c0; c <= c1; c++) {
             // Only cells above their own column's bar tip count as heat.
             if (base - row <= (t.colTip[c] as number)) continue;
-            sum += t.eqE[row * cols + c] as number;
+            sum += lit[row * cols + c] as number;
           }
         }
         return sum;
@@ -356,15 +373,10 @@ describe('signal theme', () => {
       const { surface } = drawn(r, grid);
       const t = r.state.tables!;
       expect(t.cols).toBe(grid.cols);
-      expect(t.eqE.length).toBe(grid.cols * grid.rows);
+      expect(surface.glyphs.length).toBe(grid.cols * grid.rows);
       const heatTop = Math.max(1, Math.round(grid.rows * C.HEAT_TOP));
-      const base = Math.min(Math.round(grid.rows * C.EQ_BASE), grid.rows - 6);
-      for (let i = 0; i < t.eqE.length; i++) {
-        const row = Math.floor(i / grid.cols);
-        const v = t.eqE[i] as number;
-        expect(Number.isFinite(v)).toBe(true);
-        if (row < heatTop || row > base) expect(v).toBe(0);
-      }
+      // Between the tag row and the top of the heat nothing is drawn (the music has no click shock).
+      for (let i = grid.cols; i < heatTop * grid.cols; i++) expect(surface.glyphs[i]).toBe(0);
       for (const g of surface.glyphs) expect(g).toBeLessThan(surface.chars.length);
     }
   });
@@ -499,11 +511,6 @@ describe('signal theme', () => {
     for (let row = Math.round(rows * C.HEAT_TOP); row < base - 12; row++)
       for (let c = t.bandC0[3] as number; c <= (t.bandC1[3] as number); c++)
         expect(surface.glyphs[row * cols + c], `row ${row} col ${c}`).toBe(0);
-    // No cell anywhere in the panel is drawn below the cut: dim heat is blank, not haze.
-    for (let i = 0; i < t.eqE.length; i++) {
-      const v = t.eqE[i] as number;
-      expect(v === 0 || v >= C.HEAT_SHOW).toBe(true);
-    }
   });
 
   it('a loud bar has a dense white-hot core right above its tip, falling off fast', () => {
@@ -517,12 +524,13 @@ describe('signal theme', () => {
     const probe = (level: number) => {
       const r = runScript(signalTheme, 1, loud(3, level), 6);
       const { surface } = drawn(r);
+      const lit = drawnBrightness(surface);
       const t = r.state.tables!;
       const base = Math.min(Math.round(rows * C.EQ_BASE), rows - 8);
       const tipRow = base - Math.round(t.bandH[3] as number);
       const c = ((t.bandC0[3] as number) + (t.bandC1[3] as number)) >> 1;
       const at = (row: number) => ({
-        e: t.eqE[row * cols + c] as number,
+        e: lit[row * cols + c] as number,
         cover: surface.coverage[surface.glyphs[row * cols + c] as number] as number,
         r: surface.colors[(row * cols + c) * 3 + 1] as number,
       });
@@ -651,4 +659,11 @@ describe('signal theme', () => {
     for (let i = 0; i < 10; i++) r.render(surface, makeEffects());
     expect(r.state.tables).toBe(tables);
   });
+});
+
+describeThemeContract({
+  theme: signalTheme,
+  scripts: SIGNAL_SCRIPTS,
+  scriptNames: ['music', 'click'],
+  clicksRegistered: (s) => s.gSerial,
 });

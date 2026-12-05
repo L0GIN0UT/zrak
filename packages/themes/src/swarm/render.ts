@@ -7,14 +7,6 @@ import { ensureLut, ensureTables, type SwarmTables } from './tables';
 
 const byte = (v: number): number => (v <= 0 ? 0 : v >= 255 ? 255 : Math.round(v));
 
-/** Live shocks of this frame (scratch, no allocation): origin, radius, amplitude, kind. */
-const SH_X = new Float64Array(C.MAX_SHOCKS);
-const SH_Y = new Float64Array(C.MAX_SHOCKS);
-const SH_R = new Float64Array(C.MAX_SHOCKS);
-const SH_A = new Float64Array(C.MAX_SHOCKS);
-const SH_W = new Float64Array(C.MAX_SHOCKS);
-const SH_ICE = new Uint8Array(C.MAX_SHOCKS);
-
 /** Band profiles over q = (distance - radius) / width in [-5, 2.5], sampled once (no exp per cell). */
 const PROF_N = 512;
 const PROF_Q0 = -5;
@@ -27,7 +19,8 @@ for (let i = 0; i <= PROF_N; i++) {
   ICE_PROFILE[i] = q > 2.5 || q < -2.5 ? 0 : Math.exp(-q * q);
 }
 
-function collectShocks(s: SwarmState): number {
+function collectShocks(s: SwarmState, t: SwarmTables): number {
+  const { liveX, liveY, liveR, liveA, liveW, liveIce } = t;
   let n = 0;
   for (let k = 0; k < C.MAX_SHOCKS; k++) {
     const kind = s.shKind[k] as number;
@@ -37,12 +30,12 @@ function collectShocks(s: SwarmState): number {
     const life = click ? C.SHOCK_LIFE : C.RIPPLE_LIFE;
     const fade = 1 - age / life;
     if (fade <= 0) continue;
-    SH_X[n] = s.shX[k] as number;
-    SH_Y[n] = s.shY[k] as number;
-    SH_R[n] = click ? C.SHOCK_SPEED * age : C.RIPPLE_SPEED * age + 2;
-    SH_A[n] = (s.shAmp[k] as number) * fade * fade;
-    SH_W[n] = click ? C.SHOCK_WIDTH : C.RIPPLE_WIDTH;
-    SH_ICE[n] = click ? 1 : 0;
+    liveX[n] = s.shX[k] as number;
+    liveY[n] = s.shY[k] as number;
+    liveR[n] = click ? C.SHOCK_SPEED * age : C.RIPPLE_SPEED * age + 2;
+    liveA[n] = (s.shAmp[k] as number) * fade * fade;
+    liveW[n] = click ? C.SHOCK_WIDTH : C.RIPPLE_WIDTH;
+    liveIce[n] = click ? 1 : 0;
     n++;
   }
   return n;
@@ -53,15 +46,15 @@ function collectShocks(s: SwarmState): number {
  * arcs where the annulus of each shock crosses the row. Returns whether anything was written.
  */
 function shockRow(t: SwarmTables, wy: number, n: number): boolean {
-  const { colX, shMul, shAdd, shIce, shBand } = t;
+  const { colX, shMul, shAdd, shIce, shBand, liveX, liveY, liveR, liveA, liveW, liveIce } = t;
   const cols = t.cols;
   const x0 = colX[0] as number;
   const cw = cols > 1 ? ((colX[cols - 1] as number) - x0) / (cols - 1) : 1;
   let any = false;
   for (let k = 0; k < n; k++) {
-    const dy = wy - (SH_Y[k] as number);
-    const rad = SH_R[k] as number;
-    const w = SH_W[k] as number;
+    const dy = wy - (liveY[k] as number);
+    const rad = liveR[k] as number;
+    const w = liveW[k] as number;
     const hi = rad + 5 * w;
     const hi2 = hi * hi - dy * dy;
     if (hi2 <= 0) continue;
@@ -69,9 +62,9 @@ function shockRow(t: SwarmTables, wy: number, n: number): boolean {
     const lo = rad - 5 * w;
     const lo2 = lo > 0 ? lo * lo - dy * dy : 0;
     const alo = lo2 > 0 ? Math.sqrt(lo2) : 0;
-    const ox = SH_X[k] as number;
-    const ice = SH_ICE[k] === 1;
-    const amp = SH_A[k] as number;
+    const ox = liveX[k] as number;
+    const ice = liveIce[k] === 1;
+    const amp = liveA[k] as number;
     for (let arc = 0; arc < 2; arc++) {
       const sgn = arc === 0 ? 1 : -1;
       if (arc === 1 && alo === 0) break; // one interval already covers the middle
@@ -123,7 +116,7 @@ function drawField(s: SwarmState, t: SwarmTables, surface: ThemeSurface): void {
   const toneMax = C.TONE_N - 1;
   const lutMax = C.LUT_N - 1;
   const ditherAmp = C.DITHER_STEPS * t.lutStep;
-  const nShocks = collectShocks(s);
+  const nShocks = collectShocks(s, t);
   const sparkle = a.high > 0.05 ? a.high * C.SPARKLE_GAIN : 0;
   const frame = Math.floor(s.time / C.FRAME + 1e-6);
   // the sparkle pattern is the static noise table shifted by a hashed offset: it changes per 1/30 s frame

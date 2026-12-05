@@ -21,6 +21,8 @@ Layers written to the TypeScript module, all framed for the 168 x 74 reference g
 from __future__ import annotations
 
 import base64
+import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -98,6 +100,28 @@ def build(src: Path) -> dict:
     return {"ink": ink, "trunk": occ, "glow": glow, "lamp": (lamp_u, lamp_v)}
 
 
+ASSETS_MD = Path(__file__).resolve().parents[1] / "src/rain/ASSETS.md"
+
+
+def verify_source(src: Path) -> None:
+    """Stops unless `src` is the exact file whose SHA-1 is recorded in ASSETS.md (the layers depend on it)."""
+    found = re.search(r"SHA-1 of the source file: `([0-9a-f]{40})`", ASSETS_MD.read_text(encoding="utf-8"))
+    if not found:
+        sys.exit(f"error: no 'SHA-1 of the source file' line in {ASSETS_MD}")
+    expected = found.group(1)
+    try:
+        actual = hashlib.sha1(src.read_bytes()).hexdigest()
+    except OSError as err:
+        sys.exit(f"error: cannot read the source photograph {src}: {err}")
+    if actual != expected:
+        sys.exit(
+            f"error: {src} is not the photograph the layers are built from.\n"
+            f"  SHA-1 of the file:  {actual}\n"
+            f"  SHA-1 in ASSETS.md: {expected}\n"
+            "Download the original named in ASSETS.md and pass that file."
+        )
+
+
 def main() -> None:
     args = sys.argv[1:]
     preview: Path | None = None
@@ -108,6 +132,7 @@ def main() -> None:
     if not args:
         sys.exit(__doc__)
     src = Path(args[0])
+    verify_source(src)
     out = Path(args[1]) if len(args) > 1 else Path(__file__).resolve().parents[1] / "src/rain/assets.generated.ts"
     L = build(src)
 

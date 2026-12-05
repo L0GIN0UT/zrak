@@ -1,3 +1,4 @@
+import { describeThemeContract } from '../common/contract.testing';
 import { describe, expect, it } from 'vitest';
 import { createThemeRunner, runScript, type ThemeRunner } from '../runner';
 import { THEMES } from '../registry';
@@ -7,8 +8,8 @@ import { BASE_H, BASE_W, GLOW_H, GLOW_W } from './assets.generated';
 import { sceneAssets } from './assets';
 import * as C from './constants';
 import { RAIN_SCRIPTS, rainTheme, type RainState } from './index';
-import { lampDip } from './render';
-import { wetAt } from './state';
+import { lampDip, renderRain } from './render';
+import { createRain, wetAt } from './state';
 
 const STEP = rainTheme.step;
 const { cols, rows } = rainTheme.grid;
@@ -371,6 +372,41 @@ describe('rain theme', () => {
     expect(Number.isFinite(r.state.typing + r.state.uGain + r.state.rumble)).toBe(true);
   });
 
+  it('the bolt glow keeps no ghost of an older bolt beside it', () => {
+    // Bolt A runs down column 100; bolt B runs 7 columns to its right, so the glow blur of B reads the
+    // column next to its own range, where A left cells behind.
+    const bolt = (s: RainState, x: number) => {
+      s.lAge = 0.001;
+      s.lFrames = 4;
+      s.lSerial = 1;
+      s.lX = x;
+      s.lPat.fill(1);
+      for (let i = 0; i < C.BOLT_POINTS; i++) {
+        s.bx[i] = x;
+        s.by[i] = 0.02 + (0.5 * i) / (C.BOLT_POINTS - 1);
+        s.bw[i] = i < C.BOLT_POINTS - 1 ? 1 : 0;
+      }
+    };
+    const xA = (100 / cols) * C.WORLD_W;
+    const xB = (107 / cols) * C.WORLD_W;
+    const withA = createRain(1);
+    const solo = createRain(1);
+    bolt(withA, xA);
+    renderRain(withA, makeSurface(rainTheme), makeEffects());
+    bolt(withA, xB);
+    bolt(solo, xB);
+    // B is dimmer than A, so a ghost of A (full strength) would stand out against B's own light.
+    withA.lPat.fill(0.1);
+    solo.lPat.fill(0.1);
+    const a = makeSurface(rainTheme);
+    const b = makeSurface(rainTheme);
+    renderRain(withA, a, makeEffects());
+    renderRain(solo, b, makeEffects());
+    expect(same(a.glyphs, b.glyphs)).toBe(true);
+    expect(same(a.colors, b.colors)).toBe(true);
+    expect(b.glyphs.some((g) => g > 0)).toBe(true);
+  });
+
   it('does not allocate in render: the surface arrays and tables are reused', () => {
     const r = run('storm', 3);
     const surface = makeSurface(rainTheme);
@@ -686,4 +722,11 @@ describe('rain theme', () => {
       expect(longest * 0.02).toBeLessThanOrEqual(C.FLICKER_LEN + 0.05);
     });
   });
+});
+
+describeThemeContract({
+  theme: rainTheme,
+  scripts: RAIN_SCRIPTS,
+  scriptNames: ['storm', 'lightning'],
+  clicksRegistered: (s) => s.strikes,
 });

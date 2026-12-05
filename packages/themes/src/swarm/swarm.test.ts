@@ -1,3 +1,4 @@
+import { describeThemeContract } from '../common/contract.testing';
 import { describe, expect, it } from 'vitest';
 import { createThemeRunner, runScript, type ThemeRunner } from '../runner';
 import { THEMES } from '../registry';
@@ -373,4 +374,11 @@ describe('swarm theme', { timeout: 60000 }, () => {
     expect(same(a.glyphs, b.glyphs)).toBe(true);
     expect(same(a.colors, b.colors)).toBe(true);
   });
+});
+
+describeThemeContract({
+  theme: swarmTheme,
+  scripts: SWARM_SCRIPTS,
+  scriptNames: ['sweep', 'click'],
+  clicksRegistered: (s) => s.gSerial,
 });

@@ -1,4 +1,4 @@
-import * as E from '../eye/constants';
+import * as R from '../common/reference';
 
 /**
  * Tuning constants of the `swarm` theme: a murmuration of particles that follows the pointer. The
@@ -6,11 +6,11 @@ import * as E from '../eye/constants';
  * `CELL_ASPECT` units wide), so circles stay circles. Times are seconds.
  */
 
-export const GRID = E.GRID;
-export const CELL_ASPECT = E.CELL_ASPECT;
-export const FONT_WEIGHT = E.FONT_WEIGHT;
-export const BACKGROUND_RGB = E.BACKGROUND_RGB;
-export const DEFAULT_SPLIT_CELLS = E.DEFAULT_SPLIT_CELLS;
+export const GRID = R.REFERENCE_GRID;
+export const CELL_ASPECT = R.REFERENCE_CELL_ASPECT;
+export const FONT_WEIGHT = R.REFERENCE_FONT_WEIGHT;
+export const BACKGROUND_RGB = R.REFERENCE_BACKGROUND;
+export const DEFAULT_SPLIT_CELLS = R.DEFAULT_SPLIT_CELLS;
 /** Fixed simulation step: 120 Hz. */
 export const STEP = 1 / 120;
 /** Video frame of a glitch pattern and of the sparkle. */

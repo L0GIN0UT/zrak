@@ -42,7 +42,7 @@ const config: HeadConfig = {
 /** A human skull that turns to look at the cursor, with embers in its sockets and a chattering jaw. */
 export const skullTheme = createHeadTheme(
   'skull',
-  'Череп',
+  'Skull',
   ['pointer', 'click', 'audio', 'typing'],
   config,
 );

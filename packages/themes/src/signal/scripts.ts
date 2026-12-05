@@ -1,3 +1,4 @@
+import { through } from '../common/ease';
 import { clamp01, rand4 } from '../math';
 import { AUDIO_BANDS, type InputScript, type ThemeInput } from '../types';
 import { bandsLevel } from './audio';
@@ -12,17 +13,6 @@ const parked = (audioLevel: number, typingRate = 0): ThemeInput => ({
   audioLevel,
   typingRate,
 });
-
-/** Linear ramp of `t` through the points (time, value), held before the first and after the last. */
-function through(t: number, points: readonly (readonly [number, number])[]): number {
-  let [pt, pv] = points[0] as readonly [number, number];
-  if (t <= pt) return pv;
-  for (const [nt, nv] of points) {
-    if (t <= nt) return pv + ((nv - pv) * (t - pt)) / (nt - pt);
-    [pt, pv] = [nt, nv];
-  }
-  return pv;
-}
 
 /** Input with real bands (a fresh array per call) and the level derived from them. */
 function withBands(bands: Float32Array): ThemeInput {

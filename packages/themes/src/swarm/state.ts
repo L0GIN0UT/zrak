@@ -2,7 +2,7 @@ import { TAU, clamp, clamp01, finiteOr, rand4, smoothstep } from '../math';
 import type { ThemeInput } from '../types';
 import { createAudio, stepAudio, type AudioState } from './audio';
 import * as C from './constants';
-import { buildLattice, lattice } from './noise';
+import { buildLattice, lattice } from '../common/noise';
 import type { SwarmTables } from './tables';
 
 /** Hash channels (the fourth argument of `rand4`): every use has its own stream. */
@@ -161,7 +161,7 @@ export function createSwarm(seed: number): SwarmState {
     time: 0,
     stepNo: 0,
     audio: createAudio(),
-    lat: buildLattice(sd, CH.LATTICE),
+    lat: buildLattice(sd, CH.LATTICE, C.LAT),
     dir,
     px: new Float32Array(n),
     py: new Float32Array(n),
@@ -359,8 +359,8 @@ function buildCoarse(s: SwarmState): void {
       const o = y * GX + x;
       const u = x / C.TURB_CELLS + u0;
       const v = y / C.TURB_CELLS + v0;
-      const dpdv = (lattice(lat, u, v + e) - lattice(lat, u, v - e)) * inv;
-      const dpdu = (lattice(lat, u + e, v) - lattice(lat, u - e, v)) * inv;
+      const dpdv = (lattice(lat, C.LAT, u, v + e) - lattice(lat, C.LAT, u, v - e)) * inv;
+      const dpdu = (lattice(lat, C.LAT, u + e, v) - lattice(lat, C.LAT, u - e, v)) * inv;
       const xl = x > 0 ? o - 1 : o;
       const xr = x + 1 < GX ? o + 1 : o;
       const yu = y > 0 ? o - GX : o;
@@ -746,6 +746,8 @@ function explode(s: SwarmState, ox: number, oy: number): void {
 
 // --- update -----------------------------------------------------------------------------------------
 export function updateSwarm(s: SwarmState, input: ThemeInput, dt: number): void {
+  // a zero, negative or NaN step would turn the divisions below into NaN for good
+  if (!(dt > 0)) return;
   s.time += dt;
   s.stepNo++;
   const W = C.WORLD_W;

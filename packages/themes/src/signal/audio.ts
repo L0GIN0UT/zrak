@@ -1,3 +1,4 @@
+import { chase } from '../common/ease';
 import { clamp01, finiteOr } from '../math';
 import * as C from './constants';
 
@@ -38,9 +39,6 @@ export function createAudio(): AudioState {
     loud: 0,
   };
 }
-
-const chase = (value: number, goal: number, tc: number, dt: number): number =>
-  value + (goal - value) * (1 - Math.exp(-dt / tc));
 
 /** Advances the envelopes by one step and flags an onset in `a.onset` for this step only. */
 export function stepAudio(a: AudioState, rawLevel: number, dt: number): void {

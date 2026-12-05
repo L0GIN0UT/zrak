@@ -1,3 +1,4 @@
+import { chase } from '../common/ease';
 import { clamp01, finiteOr } from '../math';
 import type { ThemeInput } from '../types';
 import * as C from './constants';
@@ -37,9 +38,6 @@ export function createAudio(): AudioState {
     strength: 0,
   };
 }
-
-const chase = (value: number, goal: number, tc: number, dt: number): number =>
-  value + (goal - value) * (1 - Math.exp(-dt / tc));
 
 /** Mean of `bands[from, to)` clamped to 0..1. */
 function meanBands(b: ArrayLike<number>, from: number, to: number): number {
