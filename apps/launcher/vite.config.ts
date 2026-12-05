@@ -25,10 +25,18 @@ export default defineConfig({
   server: { port: 1420, strictPort: true, host: '127.0.0.1' },
   clearScreen: false,
   build: {
-    // The export transport spike page is built only when ASCI_SPIKE=1 (spike builds); a default
-    // build never contains it.
+    // The export transport spike and converter check pages are built only when ASCI_SPIKE=1 (spike
+    // builds); a default build never contains them.
     ...(process.env.ASCI_SPIKE === '1'
-      ? { rollupOptions: { input: { main: 'index.html', exportSpike: 'export-spike.html' } } }
+      ? {
+          rollupOptions: {
+            input: {
+              main: 'index.html',
+              exportSpike: 'export-spike.html',
+              convertCheck: 'convert-check.html',
+            },
+          },
+        }
       : {}),
     target: 'es2023',
     // The CSP forbids data: fonts; never inline assets.

@@ -24,6 +24,7 @@ mod enabled {
         hang: Option<PathBuf>,
         stats: Option<PathBuf>,
         export_spike: Option<(PathBuf, PathBuf)>,
+        convert_check: Option<(PathBuf, PathBuf)>,
         pub debug_marker: bool,
     }
 
@@ -47,7 +48,16 @@ mod enabled {
             (None, None) => None,
             _ => fail(2, "--export-spike and --export-spike-spec go together"),
         };
+        let convert_check = match (
+            validated(&cli.convert_check),
+            validated(&cli.convert_check_spec),
+        ) {
+            (Some(r), Some(s)) => Some((r, s)),
+            (None, None) => None,
+            _ => fail(2, "--convert-check and --convert-check-spec go together"),
+        };
         Diag {
+            convert_check,
             export_spike,
             selftest: validated(&cli.selftest),
             hang: validated(&cli.spawn_and_hang),
@@ -99,6 +109,11 @@ mod enabled {
                 fail(1, &e);
             }
         }
+        if let Some((result, spec)) = diag.convert_check {
+            if let Err(e) = crate::convert_check::start(app, result, spec) {
+                fail(1, &e);
+            }
+        }
         if let Some(path) = diag.hang {
             selftest::spawn_and_hang(app.clone(), path);
         }
@@ -131,6 +146,8 @@ mod disabled {
             || cli.stats_file.is_some()
             || cli.export_spike.is_some()
             || cli.export_spike_spec.is_some()
+            || cli.convert_check.is_some()
+            || cli.convert_check_spec.is_some()
             || cli.debug_marker
         {
             fail(

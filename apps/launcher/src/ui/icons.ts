@@ -16,6 +16,9 @@ const SPRITE: Readonly<Record<string, string>> = {
   settings:
     '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
   pause: '<path d="M8 5v14M16 5v14"/>',
+  play: '<path d="M7 4.5l12 7.5-12 7.5z"/>',
+  loop: '<path d="M17 2.5l3 3-3 3"/><path d="M4 11V9.5a4 4 0 0 1 4-4h12"/><path d="M7 21.5l-3-3 3-3"/><path d="M20 13v1.5a4 4 0 0 1-4 4H4"/>',
+  mute: '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9l5 6M22 9l-5 6"/>',
   min: '<path d="M5 12h14"/>',
   max: '<rect x="5.5" y="5.5" width="13" height="13" rx="1"/>',
   restore: '<rect x="4.5" y="8.5" width="11" height="11" rx="1"/><path d="M8.5 8.5v-4h11v11h-4"/>',

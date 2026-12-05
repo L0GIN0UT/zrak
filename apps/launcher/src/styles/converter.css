@@ -1,0 +1,386 @@
+/* Converter screen. Builds on the components in tokens.css; durations and curves are the motion
+   tokens, so reduced motion (which shortens them) covers everything here. */
+
+@property --ar {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 1.7778;
+}
+
+/* ---- layers: things that appear and disappear fade, they never snap -------------------------- */
+.layer {
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity var(--t-exit) var(--ease-out),
+    visibility 0s linear var(--t-exit);
+}
+.layer[data-on='true'] {
+  opacity: 1;
+  visibility: visible;
+  transition:
+    opacity var(--t-enter) var(--ease-out),
+    visibility 0s;
+}
+
+/* ---- collapsible regions: grid rows 0fr <-> 1fr, so height animates without measuring -------- */
+.collapse {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--t-layout) var(--ease-drawer),
+    opacity var(--t-enter) var(--ease-out);
+}
+.collapse[data-open='false'] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--t-layout) var(--ease-drawer),
+    opacity var(--t-exit) var(--ease-out);
+}
+.collapse > .collapse-in {
+  min-height: 0;
+  overflow: hidden;
+}
+/* room inside the clip for the 2 px focus ring plus its 2 px offset */
+.xbody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-3);
+  padding: 4px;
+}
+.exportbox {
+  gap: 0;
+  padding: var(--sp-3) calc(var(--sp-4) - 4px) calc(var(--sp-4) - 4px);
+}
+.exportbox > h2 {
+  padding: 0 4px var(--sp-2);
+}
+
+/* ---- file bar -------------------------------------------------------------------------------- */
+.file-group {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex: 1;
+  min-width: 0;
+}
+.file-group > .ic {
+  flex: none;
+  color: var(--text-2);
+}
+.cv-top .name {
+  flex: 1 1 120px;
+  min-width: 80px;
+}
+.cv-top .meta {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 1100px) {
+  .cv-top .meta,
+  .cv-top .btn kbd {
+    display: none;
+  }
+}
+
+/* ---- stage ------------------------------------------------------------------------------------ */
+.canvas.out .out-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.canvas.out:not([data-alpha='1']) {
+  background: #000;
+}
+.canvas.out .veil {
+  background: var(--scrim);
+}
+.canvas.out .veil p {
+  font-size: var(--fs-sm);
+  color: var(--text);
+  max-width: 36ch;
+}
+.canvas.out.over,
+.drop.over {
+  box-shadow: 0 0 0 2px var(--select);
+}
+.drop {
+  z-index: 3;
+}
+.drop .btn {
+  margin-top: var(--sp-2);
+}
+.drop.bad {
+  border-color: var(--warn);
+  background: var(--scrim);
+}
+.drop.bad .ic.big {
+  width: 24px;
+  height: 24px;
+  color: var(--warn);
+}
+.drop.bad h2 {
+  max-width: 36ch;
+}
+.drop.bad p {
+  max-width: 48ch;
+}
+.row-btns {
+  display: flex;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.bad-details {
+  margin: 0;
+  max-width: 60ch;
+  max-height: 96px;
+  overflow: auto;
+  font: 400 12px / 16px var(--font-mono);
+  color: var(--text-2);
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.alert.float .btns .btn.quiet {
+  min-width: var(--hit);
+}
+
+/* ---- transport -------------------------------------------------------------------------------- */
+.tcontrols {
+  display: grid;
+}
+.scrub {
+  align-items: flex-start;
+  gap: var(--sp-2);
+}
+.scrub .t {
+  font-size: 12px;
+  line-height: var(--hit);
+  text-align: center;
+  flex: none;
+}
+.track {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.btn.icon {
+  width: var(--hit);
+  height: var(--hit);
+  padding: 0;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+}
+.btn[aria-pressed='true'] {
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--select);
+}
+.btn[aria-pressed='false'].icon {
+  color: var(--text-2);
+}
+.trimrow {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  height: 24px;
+}
+.trim {
+  position: relative;
+  flex: 1;
+  height: 16px;
+  min-width: 0;
+}
+.trim::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  top: 7px;
+  height: 2px;
+  background: var(--line-strong);
+}
+.trim-sel {
+  position: absolute;
+  top: 6px;
+  height: 4px;
+  background: var(--select);
+  opacity: 0.55;
+  transition: opacity var(--t-hover-out) var(--ease-out);
+}
+.trim[data-trimmed='true'] .trim-sel {
+  opacity: 1;
+}
+.trim-h {
+  position: absolute;
+  top: 0;
+  width: 8px;
+  height: 16px;
+  margin-left: -4px;
+  background: var(--select);
+  cursor: ew-resize;
+  touch-action: none;
+}
+.trim-h::after {
+  content: '';
+  position: absolute;
+  inset: -8px -10px;
+}
+.trim-h:hover,
+.trim-h[data-drag='1'] {
+  background: var(--text);
+}
+.trim-h[aria-disabled='true'] {
+  background: var(--text-dis);
+  cursor: default;
+}
+.trimrow .btn {
+  flex: none;
+}
+
+/* ---- style panel ------------------------------------------------------------------------------ */
+.style-scroll {
+  transition: opacity var(--t-layout) var(--ease-out);
+}
+.h3row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.h3row h3 {
+  margin-bottom: var(--sp-1);
+}
+.btn.reset {
+  padding: 0 var(--sp-2);
+}
+.sec .seg {
+  display: grid;
+  grid-auto-columns: 1fr;
+  width: 100%;
+}
+.sec .seg.sm button,
+.exportbox .seg.sm button {
+  width: auto;
+  min-width: 0;
+  padding: 0 var(--sp-2);
+  font-size: 12px;
+}
+.bgrow {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  margin: 0 0 var(--sp-2);
+}
+.bgrow label {
+  flex: 1;
+}
+.bgrow input[type='color'] {
+  width: var(--hit);
+  height: var(--hit);
+  padding: 2px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+.bgrow input.hex {
+  width: 84px;
+  height: var(--hit);
+  padding: 0 var(--sp-2);
+  text-align: right;
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line-strong);
+  font-size: var(--fs-xs);
+}
+
+/* ---- export box ------------------------------------------------------------------------------- */
+.exportbox .fields2 .seg {
+  display: inline-grid;
+  grid-auto-columns: 1fr;
+  width: auto;
+}
+.preset b {
+  overflow-wrap: anywhere;
+}
+.preset[aria-disabled='true'],
+.sw[aria-disabled='true'] {
+  opacity: 0.55;
+}
+.warn-line {
+  color: var(--text);
+}
+.warn-line .link {
+  color: var(--warn);
+  text-decoration: underline;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  min-height: 24px;
+}
+.bar i {
+  width: 100%;
+  transform: scaleX(var(--p, 0));
+  transform-origin: left center;
+  transition: transform 220ms linear;
+}
+.bar[data-busy='true'] {
+  opacity: 0.6;
+}
+.confirm {
+  display: grid;
+  gap: var(--sp-2);
+}
+.confirm-btns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-2);
+}
+.btn.two[aria-disabled='true'] {
+  pointer-events: none;
+}
+.alert.done .msg b {
+  overflow-wrap: anywhere;
+}
+
+/* ---- status bar chip -------------------------------------------------------------------------- */
+.statusbar .export-chip {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--text);
+  height: 20px;
+}
+.statusbar .export-chip:hover {
+  background: var(--raised);
+}
+.statusbar .export-chip[hidden] {
+  display: none;
+}
+.warn-mark {
+  color: var(--warn);
+}
+
+/* a long outcome line wraps instead of widening the panel */
+.exportbox .btn.two small {
+  white-space: normal;
+  text-wrap: balance;
+}
+.exportbox .btn.two {
+  height: auto;
+  min-height: var(--hit-primary);
+  padding-block: 6px;
+}

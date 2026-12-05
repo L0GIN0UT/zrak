@@ -1,0 +1,86 @@
+/** Pure formatting of the numbers and names the converter shows (units come from `copy.ts`). */
+import { plural, t } from '../../copy';
+
+const nf = (n: number, digits: number): string => n.toFixed(digits).replace('.', ',');
+
+/** `0:04`, `1:02:14`; anything that is not a finite non-negative number is `0:00`. */
+export function formatDuration(sec: number): string {
+  const total = Number.isFinite(sec) && sec > 0 ? Math.floor(sec) : 0;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+/** Decimal megabytes with a comma: `0,6 МБ`, `24 МБ`, `6,0 ГБ`. Unknown sizes are an empty string. */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  const mb = bytes / 1e6;
+  if (mb >= 1000) return `${nf(mb / 1000, 1)} ${t('unit.gb')}`;
+  if (mb >= 10) return `${Math.round(mb)} ${t('unit.mb')}`;
+  return `${nf(Math.max(0.1, mb), 1)} ${t('unit.mb')}`;
+}
+
+/** `≈ 8 с`, `≈ 3 мин`, `≈ 1 ч 12 мин` (without the sign when `approx` is false). */
+export function formatEta(seconds: number, approx = true): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '';
+  const sign = approx ? '≈ ' : '';
+  const s = Math.max(1, Math.round(seconds));
+  if (s < 60) return `${sign}${s} ${t('unit.sec')}`;
+  if (s < 3600) return `${sign}${Math.round(s / 60)} ${t('unit.min')}`;
+  const h = Math.floor(s / 3600);
+  const m = Math.round((s % 3600) / 60);
+  return m === 60
+    ? `${sign}${h + 1} ${t('unit.hour')}`
+    : `${sign}${h} ${t('unit.hour')} ${m} ${t('unit.min')}`;
+}
+
+/** Frame size: `1920×1080` on buttons, `1920 × 1080` in labels. */
+export function formatDims(width: number, height: number, spaced = false): string {
+  return spaced ? `${width} × ${height}` : `${width}×${height}`;
+}
+
+/** `30 к/с`, `29,97 к/с`, `1 к/с`. */
+export function formatFps(fps: number): string {
+  if (!Number.isFinite(fps) || fps <= 0) return '';
+  const rounded = Math.round(fps * 100) / 100;
+  const text = Number.isInteger(rounded) ? String(rounded) : nf(rounded, 2).replace(/0$/, '');
+  return `${text} ${t('unit.fps')}`;
+}
+
+/** `1 кадр`, `450 кадров` (Intl.PluralRules through `plural`). */
+export function formatFrames(n: number): string {
+  return plural(n, 'frame');
+}
+
+/** Whole percent 0..100 of a progress report; never above 100, 0 for an unknown total. */
+export function percentOf(frame: number, frames: number): number {
+  if (!(frames > 0) || !(frame > 0)) return 0;
+  return Math.min(100, Math.floor((frame / frames) * 100));
+}
+
+/**
+ * Splits a file name into the part that may be cut with an ellipsis and a tail that always stays
+ * (the last characters and the extension), so a 300-character name still shows how it ends.
+ */
+export function splitName(name: string, keep = 14): { head: string; tail: string } {
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 && name.length - dot <= 8 ? name.slice(dot) : '';
+  const stem = ext ? name.slice(0, dot) : name;
+  if (stem.length <= keep + 10) return { head: stem, tail: ext };
+  return { head: stem.slice(0, stem.length - keep), tail: stem.slice(-keep) + ext };
+}
+
+/** A file name without its extension (for suggesting an output name). */
+export function stemOf(name: string): string {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && name.length - dot <= 8 ? name.slice(0, dot) : name;
+}
+
+/** Characters Windows does not allow in a file name, replaced; trailing dots and spaces dropped. */
+export function safeFileName(name: string, max = 120): string {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '');
+  return cleaned.slice(0, max) || 'ascii';
+}

@@ -14,6 +14,10 @@ pub struct Cli {
     /// builds only): its own small window runs the scenario in the spec and writes the result.
     pub export_spike: Option<PathBuf>,
     pub export_spike_spec: Option<PathBuf>,
+    /// `--convert-check <json>` with `--convert-check-spec <json>`: the unattended end-to-end check of
+    /// the converter backend (spike builds only; the spec names files in the temp folder).
+    pub convert_check: Option<PathBuf>,
+    pub convert_check_spec: Option<PathBuf>,
     /// `--wallpaper`: attach to the desktop as soon as the first frame is drawn.
     pub wallpaper: bool,
     /// `--debug-marker`: draw a solid marker instead of the test scene (placement checks by eye).
@@ -60,6 +64,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             "--export-spike" => cli.export_spike = Some(path_arg("--export-spike", &mut it)?),
             "--export-spike-spec" => {
                 cli.export_spike_spec = Some(path_arg("--export-spike-spec", &mut it)?);
+            }
+            "--convert-check" => cli.convert_check = Some(path_arg("--convert-check", &mut it)?),
+            "--convert-check-spec" => {
+                cli.convert_check_spec = Some(path_arg("--convert-check-spec", &mut it)?);
             }
             "--stats-file" => cli.stats_file = Some(path_arg("--stats-file", &mut it)?),
             "--wallpaper" => cli.wallpaper = true,

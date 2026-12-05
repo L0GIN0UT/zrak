@@ -25,33 +25,24 @@ const APP_COMMANDS: &[&str] = &[
     "audio_peak",
     "ffmpeg_cancel",
     "ffmpeg_status",
+    // The converter: sources and outputs are tokens, frames travel through shared buffers.
+    "convert_pick_source",
+    "convert_pick_output",
+    "convert_release",
+    "convert_reveal",
+    "convert_subscribe_drops",
+    "convert_unsubscribe_drops",
+    "convert_start",
+    "convert_pull",
+    "convert_push",
+    "convert_finish",
+    "convert_cancel",
 ];
 
-/// The same plus the spike-only command; it exists (and can be granted) only with the `spike` feature.
-const SPIKE_COMMANDS: &[&str] = &[
-    "launch_info",
-    "bootstrap",
-    "settings_get",
-    "settings_save",
-    "theme_start_window",
-    "theme_start_wallpaper",
-    "theme_stop",
-    "wallpapers_stop_all",
-    "close_decision",
-    "close_ack",
-    "theme_titles_set",
-    "window_minimize",
-    "window_toggle_maximize",
-    "window_drag",
-    "window_close",
-    "report_stats",
-    "report_probe",
-    "wallpaper_state",
-    "pointer_sample",
-    "audio_peak",
+/// What only a spike build adds: diagnostics, the transport spike and the converter check (which
+/// takes paths from the page, so it must never exist in a default build).
+const SPIKE_EXTRA_COMMANDS: &[&str] = &[
     "ffmpeg_start_test",
-    "ffmpeg_cancel",
-    "ffmpeg_status",
     "espike_spec",
     "espike_sink_raw",
     "espike_source",
@@ -72,6 +63,10 @@ const SPIKE_COMMANDS: &[&str] = &[
     "espike_shm_sink",
     "espike_shm_fill",
     "espike_http_start",
+    "convcheck_spec",
+    "convcheck_source",
+    "convcheck_output",
+    "convcheck_report",
 ];
 
 fn main() {
@@ -91,8 +86,11 @@ fn main() {
     println!("cargo:rerun-if-changed=capabilities");
     println!("cargo:rerun-if-changed=capabilities-spike");
 
-    let manifest =
-        tauri_build::AppManifest::new().commands(if spike { SPIKE_COMMANDS } else { APP_COMMANDS });
+    let mut commands: Vec<&str> = APP_COMMANDS.to_vec();
+    if spike {
+        commands.extend_from_slice(SPIKE_EXTRA_COMMANDS);
+    }
+    let manifest = tauri_build::AppManifest::new().commands(Box::leak(commands.into_boxed_slice()));
     // `capabilities-spike/` is read only by a spike build; the glob also matches `capabilities/`.
     let pattern = if spike {
         "./capabilities*/**/*"

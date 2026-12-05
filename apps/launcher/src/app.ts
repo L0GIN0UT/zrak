@@ -51,7 +51,19 @@ import { byId, isTyping } from './ui/dom';
 import { installSprite } from './ui/icons';
 import { fadeIn } from './ui/motion';
 import { LibraryView } from './ui/library';
-import { ConverterView, SettingsView } from './ui/pages';
+import type { ConverterBackend } from './convert/backend';
+import { ConverterView } from './ui/converter/view';
+import { SettingsView } from './ui/pages';
+
+/** The real backend; in a dev browser tab `?mock=ui` swaps in the generated one (no Rust, no files). */
+async function converterBackend(): Promise<ConverterBackend> {
+  if (import.meta.env.DEV && new URLSearchParams(location.search).get('mock') === 'ui') {
+    const { createDevBackend } = await import('./ui/converter/dev-backend');
+    return createDevBackend();
+  }
+  const { createBackend } = await import('./convert/backend');
+  return createBackend();
+}
 
 const REPORT_EVERY_MS = 250;
 const SAVE_DELAY_MS = 200;
@@ -193,7 +205,10 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     },
     names,
   );
-  const converter = new ConverterView(() => dispatch({ type: 'tab', tab: 'library' }));
+  const converter = new ConverterView(await converterBackend(), {
+    showConverter: () => dispatch({ type: 'tab', tab: 'converter' }),
+  });
+  statusBar.root.append(converter.chip);
   const settings = new SettingsView({ change: changeSettings });
 
   const win = document.createElement('div');
@@ -201,6 +216,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   win.append(titleBar.root, library.root, converter.root, settings.root, statusBar.root);
   root.append(win, dialog.root);
 
+  let pagePaused = false;
   const pages = { library: library.root, converter: converter.root, settings: settings.root };
   const render = (s: AppState, prev: AppState | null): void => {
     const layoutChange =
@@ -215,6 +231,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     statusBar.render(s);
     library.render(s, prev);
     settings.render(s);
+    converter.setActive(s.tab === 'converter' && !pagePaused);
     // While the dialog is open nothing behind it can take focus (not even by a click).
     if (s.dialog === null) win.inert = false;
     dialog.render(s, prev);
@@ -262,7 +279,11 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     }
   };
   onShellEvent(onEvent);
-  installPause((paused) => library.setPaused(paused));
+  installPause((paused) => {
+    pagePaused = paused;
+    library.setPaused(paused);
+    converter.setActive(store.state.tab === 'converter' && !paused);
+  });
 
   // ---- layout ----------------------------------------------------------------------------------
 
@@ -290,6 +311,16 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     if (e.ctrlKey && e.shiftKey && !e.altKey && e.code === 'KeyW') {
       e.preventDefault();
       stopWallpapers();
+      return;
+    }
+    if (e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyO') {
+      e.preventDefault();
+      dispatch({ type: 'tab', tab: 'converter' });
+      void converter.openFile();
+      return;
+    }
+    if (s.tab === 'converter' && converter.handleKey(e)) {
+      e.preventDefault();
       return;
     }
     if (
@@ -371,6 +402,13 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     runs: boot.snapshot.runs,
     maximized: boot.maximized,
   });
+  if (import.meta.env.DEV) {
+    // `?tab=converter&cv=ready|exporting|done|failed|badfile` opens a converter state without clicks.
+    const q = new URLSearchParams(location.search);
+    if (q.get('tab') === 'converter') dispatch({ type: 'tab', tab: 'converter' });
+    const cv = q.get('cv');
+    if (cv && cv !== 'empty') void converter.devRun(cv);
+  }
   const notices = [requested.notice, info.notice].filter((n): n is string => !!n);
   if (notices.length > 0) dispatch({ type: 'notice', text: notices.join(' · ') });
 

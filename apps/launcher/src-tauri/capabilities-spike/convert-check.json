@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "convert-check",
+  "description": "Converter end-to-end check (cargo feature `spike`): its own window may call the converter commands and the check helpers, nothing else.",
+  "windows": ["convert-check"],
+  "permissions": [
+    "allow-convcheck-spec",
+    "allow-convcheck-source",
+    "allow-convcheck-output",
+    "allow-convcheck-report",
+    "allow-convert-release",
+    "allow-convert-start",
+    "allow-convert-pull",
+    "allow-convert-push",
+    "allow-convert-finish",
+    "allow-convert-cancel",
+    "allow-convert-reveal"
+  ]
+}

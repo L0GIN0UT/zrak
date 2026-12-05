@@ -6,27 +6,6 @@ import type { AppState } from '../model/state';
 import { el } from './dom';
 import { icon, type IconName } from './icons';
 
-/** The converter, in its designed empty state only: nothing here pretends to convert. */
-export class ConverterView {
-  readonly root = el('div', { class: 'c-split only-stage' });
-
-  constructor(back: () => void) {
-    const toLibrary = el('button', { type: 'button', class: 'btn' }, t('conv.back'));
-    toLibrary.prepend(icon('library'));
-    toLibrary.addEventListener('click', back);
-    const drop = el(
-      'div',
-      { class: 'drop disabled' },
-      el('pre', { 'aria-hidden': 'true' }, '. : * + * : .\n: + # % # + :\n. : * + * : .'),
-      el('h2', {}, t('conv.title')),
-      el('p', {}, t('conv.body')),
-      toLibrary,
-    );
-    const stage = el('section', { class: 'stage', 'aria-label': t('a11y.stage') }, drop);
-    this.root.append(stage);
-  }
-}
-
 export interface SettingsActions {
   change(patch: (s: Settings) => Settings): void;
 }

@@ -13,6 +13,9 @@ function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   return (override ? override(cmd, args) : tauriInvoke(cmd, args)) as Promise<T>;
 }
 
+/** The app's own commands for modules outside this file (the converter backend). */
+export const invokeApp = invoke;
+
 /** How the Rust side was started; decides nothing in the page except what it reports. */
 export interface LaunchInfo {
   /** The launcher window, or a theme window (separate window or wallpaper). */

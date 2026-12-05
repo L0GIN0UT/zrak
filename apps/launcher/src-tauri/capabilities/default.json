@@ -20,6 +20,17 @@
     "allow-report-stats",
     "allow-pointer-sample",
     "allow-close-ack",
-    "allow-theme-titles-set"
+    "allow-theme-titles-set",
+    "allow-convert-pick-source",
+    "allow-convert-pick-output",
+    "allow-convert-release",
+    "allow-convert-reveal",
+    "allow-convert-subscribe-drops",
+    "allow-convert-unsubscribe-drops",
+    "allow-convert-start",
+    "allow-convert-pull",
+    "allow-convert-push",
+    "allow-convert-finish",
+    "allow-convert-cancel"
   ]
 }

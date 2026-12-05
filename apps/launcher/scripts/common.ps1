@@ -25,15 +25,24 @@ function New-TempFile {
   return (Join-Path ([IO.Path]::GetTempPath()) ("{0}-{1}.{2}" -f $Prefix, ([guid]::NewGuid().ToString('N').Substring(0, 8)), $Ext))
 }
 
-# All descendants of a process (children, grandchildren, ...) plus the root itself.
+# All descendants of a process (children, grandchildren, ...) plus the root itself. A child must be
+# younger than its parent: parent ids are recycled, and without this guard an unrelated process whose
+# (dead) parent had the same id would be counted - and then killed by Stop-Tree.
 function Get-ProcessTreeIds {
   param([int]$RootId)
-  $all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId
+  $all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate
+  $created = @{}
+  foreach ($p in $all) { $created[[int]$p.ProcessId] = $p.CreationDate }
   $ids = [System.Collections.Generic.HashSet[int]]::new()
   [void]$ids.Add($RootId)
   do {
     $before = $ids.Count
-    foreach ($p in $all) { if ($ids.Contains([int]$p.ParentProcessId)) { [void]$ids.Add([int]$p.ProcessId) } }
+    foreach ($p in $all) {
+      $parent = [int]$p.ParentProcessId
+      if ($ids.Contains($parent) -and -not $ids.Contains([int]$p.ProcessId) -and $created[$parent] -and $p.CreationDate -ge $created[$parent]) {
+        [void]$ids.Add([int]$p.ProcessId)
+      }
+    }
   } while ($ids.Count -ne $before)
   return @($ids)
 }

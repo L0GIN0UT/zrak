@@ -7,19 +7,24 @@
 mod audio;
 mod cli;
 mod commands;
+#[cfg(feature = "spike")]
+mod convert_check;
 mod diag;
+mod export;
 #[cfg(feature = "spike")]
 mod export_spike;
 mod ffmpeg;
 mod keys;
 mod lifecycle;
 mod loopback;
+mod media;
 mod pointer;
 mod runs;
 #[cfg(feature = "spike")]
 mod selftest;
 mod settings;
 mod shellwatch;
+mod shm;
 mod spectrum;
 mod stats;
 mod sysload;
@@ -79,9 +84,14 @@ pub fn run() {
         .manage(loopback::Loopback::new(!cli.no_audio))
         .manage(sysload::SysLoad::new(!cli.no_load))
         .manage(ffmpeg)
+        .manage(media::Library::default())
+        .manage(export::ExportState::default())
         .manage(flags);
+    let builder = media::install(builder);
     #[cfg(feature = "spike")]
-    let builder = builder.manage(export_spike::ExportSpike::default());
+    let builder = builder
+        .manage(export_spike::ExportSpike::default())
+        .manage(convert_check::CheckState::default());
     #[cfg(feature = "spike")]
     let builder = export_spike::install(builder);
     #[cfg(feature = "spike")]
@@ -106,6 +116,21 @@ pub fn run() {
         commands::wallpaper_state,
         commands::pointer_sample,
         commands::audio_peak,
+        media::convert_pick_source,
+        media::convert_pick_output,
+        media::convert_release,
+        media::convert_reveal,
+        media::convert_subscribe_drops,
+        media::convert_unsubscribe_drops,
+        export::convert_start,
+        export::convert_pull,
+        export::convert_push,
+        export::convert_finish,
+        export::convert_cancel,
+        convert_check::convcheck_spec,
+        convert_check::convcheck_source,
+        convert_check::convcheck_output,
+        convert_check::convcheck_report,
         commands::ffmpeg_start_test,
         commands::ffmpeg_cancel,
         commands::ffmpeg_status,
@@ -152,10 +177,24 @@ pub fn run() {
         commands::wallpaper_state,
         commands::pointer_sample,
         commands::audio_peak,
+        media::convert_pick_source,
+        media::convert_pick_output,
+        media::convert_release,
+        media::convert_reveal,
+        media::convert_subscribe_drops,
+        media::convert_unsubscribe_drops,
+        export::convert_start,
+        export::convert_pull,
+        export::convert_push,
+        export::convert_finish,
+        export::convert_cancel,
         commands::ffmpeg_cancel,
         commands::ffmpeg_status,
     ]);
-    let builder = builder.on_window_event(lifecycle::on_window_event);
+    let builder = builder.on_window_event(|window, event| {
+        media::on_window_event(window, event);
+        lifecycle::on_window_event(window, event);
+    });
 
     let built = builder
         .setup(move |app| {
@@ -169,6 +208,12 @@ pub fn run() {
                     .ok()
                     .map(|d| d.join("settings.json"))
             };
+            // A crash can leave `<name>.part` outputs behind; delete the ones this app listed.
+            if !selftest {
+                if let Ok(dir) = app.path().app_config_dir() {
+                    export::sweep_stale(&handle, dir.join("export-parts.json"));
+                }
+            }
             let store = SettingsStore::load(path);
             if selftest {
                 // Sound and typing are off by default; the self-test checks that they work.
@@ -236,8 +281,9 @@ pub fn run() {
         .build(tauri::generate_context!());
     match built {
         Ok(app) => app.run(|app, event| {
-            #[cfg(feature = "spike")]
             if matches!(event, tauri::RunEvent::Exit) {
+                export::cleanup(app);
+                #[cfg(feature = "spike")]
                 export_spike::cleanup(app);
             }
             lifecycle::on_run_event(app, &event);

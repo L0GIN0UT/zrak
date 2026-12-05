@@ -2,8 +2,8 @@
 //! shell string, never raw text from the page), progress is read from `-progress pipe:1`, the job
 //! can be cancelled, and the child dies with the app (see [`crate::winproc::KillOnCloseJob`]).
 
-// The export slice will be the product's caller of this module; until then only the spike's
-// diagnostics start jobs, so a release build sees most of it as unused.
+// Only part of the job table is used outside the spike's diagnostics (the converter takes the
+// piped spawns), so a default build sees the rest as unused.
 #![cfg_attr(not(feature = "spike"), allow(dead_code))]
 
 use serde::Serialize;
@@ -38,6 +38,8 @@ pub struct Progress {
     pub out_time_us: i64,
     pub speed: Option<f64>,
     pub finished: bool,
+    /// Bytes written to the output so far (`total_size`); 0 until ffmpeg reports one.
+    pub total_size: u64,
 }
 
 /// Feeds one `key=value` line of `-progress` output into `p`. Unknown keys are ignored.
@@ -48,6 +50,7 @@ pub fn parse_progress_line(p: &mut Progress, line: &str) {
     match key {
         "frame" => p.frame = value.trim().parse().unwrap_or(p.frame),
         "out_time_us" => p.out_time_us = value.trim().parse().unwrap_or(p.out_time_us),
+        "total_size" => p.total_size = value.trim().parse().unwrap_or(p.total_size),
         "speed" => {
             p.speed = value.trim().trim_end_matches('x').trim().parse().ok();
         }
@@ -301,7 +304,18 @@ impl FfmpegManager {
     /// the kill-on-close job. The caller owns the child: it must drain stderr and reap it. Used by
     /// the export pipeline, which does not go through the job table (it has its own lifecycle).
     pub fn spawn_piped(&self, args: &[String], stdin: Stdio, stdout: Stdio) -> CmdResult<Child> {
-        let mut child = Command::new("ffmpeg")
+        self.spawn_program("ffmpeg", args, stdin, stdout)
+    }
+
+    /// Like [`Self::spawn_piped`] for any tool of the ffmpeg package (`ffmpeg`, `ffprobe`).
+    pub fn spawn_program(
+        &self,
+        program: &str,
+        args: &[String],
+        stdin: Stdio,
+        stdout: Stdio,
+    ) -> CmdResult<Child> {
+        let mut child = Command::new(program)
             .args(args)
             .stdin(stdin)
             .stdout(stdout)
@@ -310,9 +324,9 @@ impl FfmpegManager {
             .spawn()
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
-                    "ffmpeg was not found on PATH".to_owned()
+                    format!("no-ffmpeg: {program} was not found on PATH")
                 } else {
-                    format!("could not start ffmpeg: {e}")
+                    format!("internal: could not start {program}: {e}")
                 }
             })?;
         if let Err(e) = self.job.assign(&child) {
@@ -321,6 +335,51 @@ impl FfmpegManager {
             return Err(e);
         }
         Ok(child)
+    }
+
+    /// Runs a short tool to completion and returns its stdout (at most `limit` bytes). The process
+    /// is killed when it runs longer than `timeout`. stderr is drained and dropped.
+    pub fn run_capture(
+        &self,
+        program: &str,
+        args: &[String],
+        timeout: Duration,
+        limit: usize,
+    ) -> CmdResult<(Option<i32>, Vec<u8>)> {
+        let mut child = self.spawn_program(program, args, Stdio::null(), Stdio::piped())?;
+        let out = child.stdout.take();
+        let err = child.stderr.take();
+        let reader = thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(out) = out {
+                let _ = out.take(limit as u64).read_to_end(&mut buf);
+            }
+            buf
+        });
+        let drain = thread::spawn(move || {
+            if let Some(err) = err {
+                drain_lines(err, |_| {});
+            }
+        });
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Some(st),
+                Ok(None) if started.elapsed() >= timeout => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(5)),
+                Err(e) => return Err(format!("internal: {program}: {e}")),
+            }
+        };
+        let bytes = reader.join().unwrap_or_default();
+        let _ = drain.join();
+        match status {
+            Some(st) => Ok((st.code(), bytes)),
+            None => Err(format!("unreadable: {program} did not finish in time")),
+        }
     }
 
     fn get(&self, id: u32) -> CmdResult<Arc<Shared>> {

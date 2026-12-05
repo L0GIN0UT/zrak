@@ -104,7 +104,6 @@ impl StatsStore {
 }
 
 /// Writes `value` to `path` through a temporary sibling file so a reader never sees half a file.
-#[cfg(feature = "spike")]
 pub fn write_json_atomic(path: &std::path::Path, value: &serde_json::Value) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
