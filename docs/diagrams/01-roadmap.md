@@ -68,7 +68,7 @@ flowchart TD
         G4["✅ автозапуск, экономия<br/>от батареи, сон и блокировка"]
     end
     subgraph F6["Фаза 6 — сетапы"]
-        H1["⏳ файл сетапа, песочница,<br/>HTML-страница, exe-плеер"]
+        H1["✅ файл сетапа, песочница,<br/>HTML-страница, exe-плеер"]
     end
     subgraph F7["Фаза 7 — релиз"]
         I1["⏳ английский интерфейс"]
@@ -109,9 +109,9 @@ flowchart TD
     classDef done fill:#d8f3dc,stroke:#2d6a4f,color:#1b4332
     classDef active fill:#fff3bf,stroke:#b08900,color:#5c4400
     classDef todo fill:#f1f3f5,stroke:#868e96,color:#343a40,stroke-dasharray: 5 5
-    class A1,A2,A3,B1,B2,B3,B4,B5,C1,C2,C3,C4,D1,D2,D4,D5,E1,E2,E3,E4,E5,G1,G2,G3,G4 done
+    class A1,A2,A3,B1,B2,B3,B4,B5,C1,C2,C3,C4,D1,D2,D4,D5,E1,E2,E3,E4,E5,G1,G2,G3,G4,H1 done
     class A4,D3 active
-    class H1,I1,I2 todo
+    class I1,I2 todo
 ```
 
 | Значок | Статус |
@@ -132,9 +132,9 @@ flowchart TD
 | 3 Темы | 4 | 1 | 0 |
 | 4 События | 5 | 0 | 0 |
 | 5 Обои | 4 | 0 | 0 |
-| 6 Сетапы | 0 | 0 | 1 |
+| 6 Сетапы | 1 | 0 | 0 |
 | 7 Релиз | 0 | 0 | 2 |
-| **Всего** | **25** | **2** | **3** |
+| **Всего** | **26** | **2** | **2** |
 
 Срезы разного веса: конвертер с экспортом, зоны, сетапы и установщик — самые крупные из оставшихся.
 
