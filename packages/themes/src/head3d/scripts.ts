@@ -34,7 +34,7 @@ function spectrum(level: number): ArrayLike<number> {
 /** A bass kick (0.09 s) every 0.5 s from 0.5 s on, over a quiet bed of 0.12. */
 const kick = (t: number): number => (t >= 0.5 && t % 0.5 < 0.09 ? 0.9 : 0.12);
 
-export const FACE_SCRIPT_NAMES = [
+export const HEAD_SCRIPT_NAMES = [
   'rest',
   'sweep',
   'approach',
@@ -42,9 +42,13 @@ export const FACE_SCRIPT_NAMES = [
   'music',
   'typing',
   'idle',
+  'left',
+  'right',
+  'up',
+  'down',
 ] as const;
 
-export const FACE_SCRIPTS: Readonly<Record<string, InputScript>> = Object.freeze({
+export const HEAD_SCRIPTS: Readonly<Record<string, InputScript>> = Object.freeze({
   /** The cursor parked on the face: the resting picture. */
   rest: () => at({ pointerX: 0.0, pointerY: 0.05 }),
   /** The cursor sweeps left to right and back every 6 s (left at 0 s, right at 3 s). */
@@ -72,6 +76,11 @@ export const FACE_SCRIPTS: Readonly<Record<string, InputScript>> = Object.freeze
         [6.4, 0],
       ]),
     }),
-  /** Nothing happens: only the idle life (flicker, blinks, rare glitches). */
+  /** Nothing happens: only the idle life (turn or sway, flicker, rare glitches). */
   idle: () => at({ pointerX: 0.0, pointerY: 0.05 }),
+  /** The cursor parked to the left / right / above / below the head (fixed poses for strips). */
+  left: () => at({ pointerX: -0.9, pointerY: 0.0 }),
+  right: () => at({ pointerX: 0.9, pointerY: 0.0 }),
+  up: () => at({ pointerX: 0.0, pointerY: -0.9 }),
+  down: () => at({ pointerX: 0.0, pointerY: 0.9 }),
 });

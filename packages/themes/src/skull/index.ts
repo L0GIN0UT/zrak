@@ -1,27 +1,35 @@
-import { FACE_SCRIPTS } from '../face/scripts';
-import { createFaceTheme } from '../face/theme';
-import type { FaceConfig } from '../face/config';
-import { skullAssets } from './assets';
+import { HEAD_SCRIPTS } from '../head3d/scripts';
+import { createHeadTheme } from '../head3d/theme';
+import type { HeadConfig } from '../head3d/config';
+import { skullModel } from './assets';
 
-export { skullAssets } from './assets';
-export type { FaceState as SkullState } from '../face/state';
+export { skullModel } from './assets';
+export type { HeadState as SkullState } from '../head3d/state';
 
-export const SKULL_SCRIPTS = FACE_SCRIPTS;
+export const SKULL_SCRIPTS = HEAD_SCRIPTS;
 
-const config: FaceConfig = {
+const config: HeadConfig = {
   kind: 'skull',
-  assets: skullAssets,
-  ambient: 0.4,
-  lightGain: [1.0, 0.85],
-  lightZ: 0.62,
-  restBias: 0.8,
-  detailMin: -0.5,
-  detailMax: 1.5,
-  mirror: false,
-  hollow: 0,
-  emberSigma: 0.4,
-  jawMax: 3,
+  model: skullModel,
+  light: [-0.58, 0.3, 0.76],
+  diffuse: 0.72,
+  ambient: 0.1,
+  rim: 0.3,
+  spec: 0.12,
+  gamma: 1.6,
+  scale: 0.95,
+  tilt: 0.06,
+  embers: [
+    [-10, 0.5, 18.5],
+    [11.5, 0.5, 18.5],
+  ],
+  jawMax: 0.42,
 };
 
-/** A human skull with a jaw that chatters, relit by the cursor, with embers in the sockets. */
-export const skullTheme = createFaceTheme('skull', 'Череп', config);
+/** A human skull that turns to look at the cursor, with embers in its sockets and a chattering jaw. */
+export const skullTheme = createHeadTheme(
+  'skull',
+  'Череп',
+  ['pointer', 'click', 'audio', 'typing'],
+  config,
+);

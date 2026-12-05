@@ -1,10 +1,10 @@
-import { decodeFace, type FaceAssets } from '../face/assets';
-import { BODY_B64, FACE_COLS, FACE_META, FACE_ROWS, JAW_B64, TONE_B64 } from './assets.generated';
+import { decodeHead, type HeadModel } from '../head3d/model';
+import { HEAD_B64, HEAD_COUNT, HEAD_META } from './assets.generated';
 
-let cached: FaceAssets | null = null;
+let cached: HeadModel | null = null;
 
-/** The decoded layers of the statue (built on first use and shared; never written to). */
-export function statueAssets(): FaceAssets {
-  cached ??= decodeFace(FACE_COLS, FACE_ROWS, FACE_META, TONE_B64, BODY_B64, JAW_B64);
+/** The decoded point cloud of the statue (built on first use and shared; never written to). */
+export function statueModel(): HeadModel {
+  cached ??= decodeHead(HEAD_COUNT, HEAD_META, HEAD_B64);
   return cached;
 }

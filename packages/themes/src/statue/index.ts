@@ -1,27 +1,32 @@
-import { FACE_SCRIPTS } from '../face/scripts';
-import { createFaceTheme } from '../face/theme';
-import type { FaceConfig } from '../face/config';
-import { statueAssets } from './assets';
+import { HEAD_SCRIPTS } from '../head3d/scripts';
+import { createHeadTheme } from '../head3d/theme';
+import type { HeadConfig } from '../head3d/config';
+import { statueModel } from './assets';
 
-export { statueAssets } from './assets';
-export type { FaceState as StatueState } from '../face/state';
+export { statueModel } from './assets';
+export type { HeadState as StatueState } from '../head3d/state';
 
-export const STATUE_SCRIPTS = FACE_SCRIPTS;
+export const STATUE_SCRIPTS = HEAD_SCRIPTS;
 
-const config: FaceConfig = {
+const config: HeadConfig = {
   kind: 'statue',
-  assets: statueAssets,
-  ambient: 0.4,
-  lightGain: [1.0, 0.85],
-  lightZ: 0.62,
-  restBias: 0.8,
-  detailMin: -0.5,
-  detailMax: 1.5,
-  mirror: true,
-  hollow: 0.9,
-  emberSigma: 0.5,
-  jawMax: 0.9,
+  model: statueModel,
+  light: [-0.62, 0.38, 0.69],
+  diffuse: 0.75,
+  ambient: 0.1,
+  rim: 0.34,
+  spec: 0.12,
+  gamma: 1.5,
+  scale: 0.95,
+  tilt: 0.12,
+  embers: [],
+  jawMax: 0,
 };
 
-/** A classical marble head, relit by the cursor, with a living ember in each eye. */
-export const statueTheme = createFaceTheme('statue', 'Статуя', config);
+/** A marble bust that turns slowly on its plinth; a click cracks it and the cracks heal. */
+export const statueTheme = createHeadTheme(
+  'statue',
+  'Статуя',
+  ['click', 'audio', 'typing'],
+  config,
+);

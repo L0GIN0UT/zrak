@@ -1,27 +1,36 @@
 import { AUDIO_BANDS, type ThemeInput } from '../types';
 import { TAU, clamp, clamp01, finiteOr, hash4, lerp, rand4, smoothstep } from '../math';
-import type { FaceAssets } from './assets';
-import type { FaceConfig } from './config';
-import { createCrackSet, growCracks, type CrackSet } from './cracks';
-import type { FaceCache } from './render';
+import type { HeadConfig } from './config';
+import { createCrackField, growCrackField, type CrackField } from './crack';
+import type { HeadModel } from './model';
+import { buildMatrix, lightInModel, transformPoints } from './pose';
+import type { HeadCache } from './render';
 
 // --- tuning -----------------------------------------------------------------------------------
-/** Natural frequency (rad/s) of the critically damped pointer and glow followers. */
+/** Natural frequency (rad/s) of the critically damped head follower (settles in about 0.2 s). */
 export const FOLLOW_OMEGA = 28;
 /** Pointer values are clamped to this range (the cursor may be far outside the surface). */
 export const POINTER_LIMIT = 1.25;
-/** How near the cursor must be to the face for "close approach" (surface units, 0..1 ramp). */
-const NEAR_FROM = 0.95;
-const NEAR_TO = 0.3;
-const NEAR_TC = 0.22;
-/** Glow gaze: the ember stays this share of the socket half size from its centre at most. */
-export const GAZE_SHARE: readonly [number, number] = [0.62, 0.5];
-/** Cursor distance (rows) at which the gaze is fully turned toward it. */
-const GAZE_REACH = 18;
+/** Skull: largest turn toward the cursor (yaw 35 degrees, pitch 20 degrees). */
+export const YAW_MAX = 0.61;
+export const PITCH_MAX = 0.35;
+/** Skull: how far out the cursor must be before the head sways on its own, and the sway. */
+const AWAY_FROM = 1.0;
+const AWAY_TO = 1.22;
+const SWAY_YAW = 0.32;
+const SWAY_PITCH = 0.09;
+/** Statue: seconds per turn, rotation stop after a click and the shake of the hit. */
+export const TURN_PERIOD = 26;
+const STOP_FOR = 0.07;
+const RESUME_BY = 0.75;
+const JOLT_V = 3.2;
+const JOLT_OMEGA = 36;
+const JOLT_ZETA = 0.18;
+/** Statue: extra speed with typing (share of the base) and extra spin of a sound onset (rad/s). */
+const TYPING_SPIN = 1.1;
+const ONSET_SPIN = 0.55;
+const SPIN_TC = 0.35;
 
-/** Idle blink of the glow: gap range and length (s). */
-const BLINK_GAP: readonly [number, number] = [3.4, 8];
-const BLINK_LEN = 0.22;
 /** Rare ambient glitch: gap and length ranges (s). */
 const AMBIENT_GAP: readonly [number, number] = [3.2, 8.5];
 const AMBIENT_LEN: readonly [number, number] = [0.14, 0.36];
@@ -30,15 +39,14 @@ export const BURST_LEN = 0.55;
 
 /** Skull jaw: click chatter frequency (Hz), decay time (s), attack (s) and length. */
 const CHATTER_HZ = 7.5;
-const CHATTER_TC = 0.38;
+const CHATTER_TC = 0.6;
 const CHATTER_ATTACK = 0.05;
+const CHATTER_HOLD = 0.2;
 const CHATTER_LEN = 1.6;
-/** Statue cracks: path speed (steps per s), hold before healing, healing time (s). */
-export const CRACK_SPEED = 120;
+/** Statue cracks: front speed (rows/s), hold before healing, healing time (s). */
+export const CRACK_SPEED = 70;
 export const CRACK_HOLD = 0.9;
 export const CRACK_HEAL = 3;
-const CRACK_RAYS = 5;
-const HAIR_RAYS = 4;
 /** Typing: eased rate time constants, and the jaw chatter frequency range (Hz). */
 const TYPING_RISE_TC = 0.09;
 const TYPING_FALL_TC = 0.55;
@@ -57,25 +65,29 @@ const ENV_RISE_TC = 0.25;
 const ENV_FALL_TC = 0.6;
 /** Bands that count as bass (of AUDIO_BANDS log-spaced bands). */
 const BASS_BANDS = 6;
+/** Design surface half size in rows (168 x 74 cells at aspect 0.7), to place a click on the head. */
+const HALF_W = 58.8;
+const HALF_H = 37;
 
-export interface FaceState {
-  readonly cfg: FaceConfig;
-  readonly assets: FaceAssets;
+export interface HeadState {
+  readonly cfg: HeadConfig;
+  readonly model: HeadModel;
   readonly seed: number;
   time: number;
   primed: boolean;
-  /** Eased pointer (the light) and its velocity, in pointer units. */
-  px: number;
-  py: number;
-  pvx: number;
-  pvy: number;
   /** Raw clamped pointer of this step. */
   tx: number;
   ty: number;
-  /** 0..1: how close the cursor is to the face. */
-  near: number;
-  /** Glow gaze per eye: [x, y, vx, vy] x 2, in layer cells from the eye centre. */
-  readonly gaze: Float64Array;
+  /** Head angles (radians): eased yaw / pitch (skull) or the turntable angle (statue), their rates. */
+  yaw: number;
+  yawV: number;
+  pitch: number;
+  pitchV: number;
+  roll: number;
+  /** Statue: shake of a hit and its rate; extra spin of a sound onset. */
+  jolt: number;
+  joltV: number;
+  spin: number;
   clicks: number;
   /** Seconds since the last click (a large value when none yet). */
   sinceClick: number;
@@ -95,22 +107,28 @@ export interface FaceState {
   /** Candle flicker (-1..1) and breathing (0..1) of the light. */
   flicker: number;
   breath: number;
-  /** Idle blink of the glow: schedule and current depth (0..1). */
-  blinkAt: number;
-  blinkIdx: number;
-  blink: number;
   /** Ambient glitch event schedule. */
   ambIdx: number;
   ambStart: number;
   ambEnd: number;
   ambNext: number;
-  /** Rows the jaw (skull) or the chin (statue) is dropped now. */
-  jaw: number;
-  /** Statue cracks: the last click's network and the faint permanent hairlines. */
-  readonly cracks: CrackSet;
-  readonly hair: CrackSet;
+  /** Jaw opening (radians). */
+  jawAngle: number;
+  /** Rotation matrix of the current pose (row-major 3 x 3). */
+  readonly m: Float64Array;
+  /** View space positions / normals of every point (written by `transformPoints`). */
+  readonly vx: Float32Array;
+  readonly vy: Float32Array;
+  readonly vz: Float32Array;
+  /** z of the view normal and dot of the normal with the light, per point. */
+  readonly wz: Float32Array;
+  readonly wl: Float32Array;
+  /** The light direction in model space for the current pose. */
+  readonly lm: Float64Array;
+  /** Statue: the cracks of the last click, in model coordinates. */
+  readonly crack: CrackField;
   /** Per-surface caches of the renderer. */
-  cache: FaceCache | null;
+  cache: HeadCache | null;
 }
 
 /** Smooth value noise in -1..1 (the same seed gives the same curve). */
@@ -123,22 +141,25 @@ function valueNoise(x: number, seed: number, channel: number): number {
   return a + (b - a) * t;
 }
 
-export function createFace(cfg: FaceConfig, seed: number): FaceState {
-  const assets = cfg.assets();
-  const s: FaceState = {
+export function createHead(cfg: HeadConfig, seed: number): HeadState {
+  const model = cfg.model();
+  const n = model.n;
+  const s: HeadState = {
     cfg,
-    assets,
+    model,
     seed: Math.trunc(finiteOr(seed, 0)) >>> 0,
     time: 0,
     primed: false,
-    px: 0,
-    py: 0,
-    pvx: 0,
-    pvy: 0,
     tx: 0,
     ty: 0,
-    near: 0,
-    gaze: new Float64Array(8),
+    yaw: 0,
+    yawV: 0,
+    pitch: 0,
+    pitchV: 0,
+    roll: 0,
+    jolt: 0,
+    joltV: 0,
+    spin: 0,
     clicks: 0,
     sinceClick: 1e6,
     clickCount: 0,
@@ -154,35 +175,24 @@ export function createFace(cfg: FaceConfig, seed: number): FaceState {
     sinceOnset: ONSET_GAP,
     flicker: 0,
     breath: 0.5,
-    blinkAt: 0,
-    blinkIdx: 0,
-    blink: 0,
     ambIdx: 0,
     ambStart: -1,
     ambEnd: -1,
     ambNext: 0,
-    jaw: 0,
-    cracks: createCrackSet(),
-    hair: createCrackSet(),
+    jawAngle: 0,
+    m: new Float64Array(9),
+    vx: new Float32Array(n),
+    vy: new Float32Array(n),
+    vz: new Float32Array(n),
+    wz: new Float32Array(n),
+    wl: new Float32Array(n),
+    lm: new Float64Array(3),
+    crack: createCrackField(cfg.kind === 'statue' ? n : 0),
     cache: null,
   };
-  s.blinkAt = lerp(BLINK_GAP[0], BLINK_GAP[1], rand4(0, 0, s.seed, 20)) * 0.6;
   s.ambNext = lerp(AMBIENT_GAP[0], AMBIENT_GAP[1], rand4(0, 0, s.seed, 21)) * 0.6;
-  if (cfg.kind === 'statue') {
-    const [ex, ey] = assets.eyes[0] as readonly [number, number];
-    const [fx] = assets.eyes[1] as readonly [number, number];
-    growCracks(
-      s.hair,
-      s.seed,
-      (ex + fx) / 2,
-      ey - 6,
-      HAIR_RAYS,
-      0.9,
-      assets.body,
-      assets.cols,
-      assets.rows,
-    );
-  }
+  if (cfg.kind === 'statue') s.yaw = (rand4(0, 0, s.seed, 28) - 0.5) * 0.8;
+  buildMatrix(s);
   return s;
 }
 
@@ -208,65 +218,60 @@ function spring(
   omega: number,
   dt: number,
   out: Float64Array,
-  k: number,
 ): void {
   const a = omega * omega * (target - x) - 2 * omega * v;
   const nv = v + a * dt;
-  out[k] = x + nv * dt;
-  out[k + 1] = nv;
+  out[0] = x + nv * dt;
+  out[1] = nv;
 }
 const SPRING = new Float64Array(2);
 
-/** Pointer units (+-1 = surface edges) to layer cells; beyond the edges the point is clamped to them. */
-const layerX = (p: number, a: FaceAssets): number => ((clamp(p, -1, 1) + 1) / 2) * a.cols;
-const layerY = (p: number, a: FaceAssets): number => ((clamp(p, -1, 1) + 1) / 2) * a.rows;
-
-/** The face point nearest to (lx, ly) in layer cells that is lit enough for a crack to start. */
-function nearestFace(a: FaceAssets, lx: number, ly: number): [number, number] {
-  let best = 1e9;
-  let bx = a.cols / 2;
-  let by = a.rows / 2;
-  for (let r = 0; r < a.rows; r++) {
-    for (let c = 0; c < a.cols; c++) {
-      const i = r * a.cols + c;
-      if ((a.body[i] as number) < 0.8 || (a.tone[i] as number) < 0.2) continue;
-      const dx = (c + 0.5 - lx) * 0.7;
-      const dy = r + 0.5 - ly;
-      const d = dx * dx + dy * dy;
-      if (d < best) {
-        best = d;
-        bx = c + 0.5;
-        by = r + 0.5;
-      }
+/** Statue: the visible point nearest to the cursor; the cracks start there. Writes `PICK`. */
+const PICK = new Float64Array(3);
+function pickPoint(s: HeadState): void {
+  const wantX = s.tx * HALF_W;
+  const wantY = -s.ty * HALF_H;
+  const md = s.model;
+  let best = 1e18;
+  let bi = 0;
+  for (let i = 0; i < md.n; i++) {
+    if ((s.wz[i] as number) < 0.3) continue;
+    const dx = (s.vx[i] as number) - wantX;
+    const dy = (s.vy[i] as number) - wantY;
+    const d = dx * dx + dy * dy - 0.05 * (s.vz[i] as number);
+    if (d < best) {
+      best = d;
+      bi = i;
     }
   }
-  return [bx, by];
+  PICK[0] = md.px[bi] as number;
+  PICK[1] = md.py[bi] as number;
+  PICK[2] = md.pz[bi] as number;
 }
 
-function onClick(s: FaceState): void {
+function onClick(s: HeadState): void {
   s.sinceClick = 0;
   s.clickCount++;
   s.burstSeed = hash4(s.clickCount, 0, s.seed, 30);
   if (s.cfg.kind === 'statue') {
-    const a = s.assets;
-    const [ox, oy] = nearestFace(a, layerX(s.tx, a), layerY(s.ty, a));
-    growCracks(
-      s.cracks,
+    s.joltV = JOLT_V * (s.clickCount % 2 === 0 ? -1 : 1);
+    buildMatrix(s);
+    lightInModel(s, 0, 0, 1);
+    transformPoints(s);
+    pickPoint(s);
+    growCrackField(
+      s.crack,
+      s.model,
       hash4(s.clickCount, 1, s.seed, 31),
-      ox,
-      oy,
-      CRACK_RAYS,
-      1,
-      a.body,
-      a.cols,
-      a.rows,
+      PICK[0] as number,
+      PICK[1] as number,
+      PICK[2] as number,
     );
   }
 }
 
-export function updateFace(s: FaceState, input: ThemeInput, dt: number): void {
+export function updateHead(s: HeadState, input: ThemeInput, dt: number): void {
   const cfg = s.cfg;
-  const a = s.assets;
   s.time += dt;
   const t = s.time;
 
@@ -277,8 +282,6 @@ export function updateFace(s: FaceState, input: ThemeInput, dt: number): void {
   if (!s.primed) {
     s.primed = true;
     s.clicks = clicks; // clicks that happened before the theme started are not events
-    s.px = s.tx;
-    s.py = s.ty;
     s.slow = s.fast = s.env = bassOf(input);
   }
   s.sinceClick += dt;
@@ -287,36 +290,6 @@ export function updateFace(s: FaceState, input: ThemeInput, dt: number): void {
     onClick(s);
   } else if (clicks < s.clicks) {
     s.clicks = clicks;
-  }
-
-  // The light follows the pointer (critically damped), with a slow idle wander on top.
-  spring(s.px, s.pvx, s.tx, FOLLOW_OMEGA, dt, SPRING, 0);
-  s.px = SPRING[0] as number;
-  s.pvx = SPRING[1] as number;
-  spring(s.py, s.pvy, s.ty, FOLLOW_OMEGA, dt, SPRING, 0);
-  s.py = SPRING[0] as number;
-  s.pvy = SPRING[1] as number;
-  const d = Math.hypot(s.tx, s.ty * 1.2);
-  s.near = chase(s.near, 1 - smoothstep(NEAR_TO, NEAR_FROM, d), NEAR_TC, dt);
-
-  // Glow gaze: toward the cursor inside the socket, never beyond it.
-  const lx = layerX(s.tx, a);
-  const ly = layerY(s.ty, a);
-  for (let e = 0; e < 2; e++) {
-    const eye = a.eyes[e] as readonly [number, number];
-    const dx = (lx - eye[0]) * 0.7;
-    const dy = ly - eye[1];
-    const dist = Math.hypot(dx, dy) + 1e-6;
-    const k = Math.min(1, dist / GAZE_REACH);
-    const gx = (dx / dist) * k * a.eyeR[0] * GAZE_SHARE[0];
-    const gy = (dy / dist) * k * a.eyeR[1] * GAZE_SHARE[1];
-    const o = e * 4;
-    spring(s.gaze[o] as number, s.gaze[o + 1] as number, gx, FOLLOW_OMEGA, dt, SPRING, 0);
-    s.gaze[o] = SPRING[0] as number;
-    s.gaze[o + 1] = SPRING[1] as number;
-    spring(s.gaze[o + 2] as number, s.gaze[o + 3] as number, gy, FOLLOW_OMEGA, dt, SPRING, 0);
-    s.gaze[o + 2] = SPRING[0] as number;
-    s.gaze[o + 3] = SPRING[1] as number;
   }
 
   // Sound.
@@ -339,7 +312,9 @@ export function updateFace(s: FaceState, input: ThemeInput, dt: number): void {
     s.sinceOnset = 0;
     s.flash = 1;
     s.rattle = 1;
+    s.spin += ONSET_SPIN;
   }
+  s.spin *= Math.exp(-dt / SPIN_TC);
 
   // Typing.
   const rate = clamp01(finiteOr(input.typingRate, 0));
@@ -348,17 +323,12 @@ export function updateFace(s: FaceState, input: ThemeInput, dt: number): void {
   s.typePhase += dt * TAU * lerp(TYPING_HZ[0], TYPING_HZ[1], s.typing);
   if (s.typePhase > 1e5) s.typePhase -= 1e5 - (1e5 % TAU);
 
-  // Idle life: candle flicker, breathing, blink, ambient glitch.
+  // Idle life: candle flicker, breathing, ambient glitch.
   s.flicker =
     0.55 * valueNoise(t * 7.3, s.seed, 22) +
     0.3 * valueNoise(t * 2.9 + 40, s.seed, 23) +
     0.15 * valueNoise(t * 17, s.seed, 24);
   s.breath = 0.5 + 0.5 * Math.sin((t / 6.5) * TAU + rand4(0, 0, s.seed, 25) * TAU);
-  if (t >= s.blinkAt + BLINK_LEN) {
-    s.blinkIdx++;
-    s.blinkAt = t + lerp(BLINK_GAP[0], BLINK_GAP[1], rand4(s.blinkIdx, 0, s.seed, 26));
-  }
-  s.blink = t >= s.blinkAt ? Math.sin(((t - s.blinkAt) / BLINK_LEN) * Math.PI) : 0;
   if (t >= s.ambNext) {
     s.ambIdx++;
     s.ambStart = t;
@@ -366,23 +336,50 @@ export function updateFace(s: FaceState, input: ThemeInput, dt: number): void {
     s.ambNext = s.ambEnd + lerp(AMBIENT_GAP[0], AMBIENT_GAP[1], rand4(s.ambIdx, 1, s.seed, 27));
   }
 
-  // The moving part.
-  const jm = cfg.jawMax;
   const ct = s.sinceClick;
-  if (cfg.kind === 'skull') {
+  if (cfg.kind === 'statue') {
+    // The turntable: a steady turn that stops dead on a hit, shakes, and eases back up.
+    const resume = ct < STOP_FOR ? 0 : smoothstep(STOP_FOR, RESUME_BY, ct);
+    const rateNow = (TAU / TURN_PERIOD) * (1 + TYPING_SPIN * s.typing) * resume + s.spin;
+    s.yaw += rateNow * dt;
+    if (s.yaw > 1e4) s.yaw -= TAU * Math.floor(s.yaw / TAU);
+    const a = -JOLT_OMEGA * JOLT_OMEGA * s.jolt - 2 * JOLT_ZETA * JOLT_OMEGA * s.joltV;
+    s.joltV += a * dt;
+    s.jolt += s.joltV * dt;
+    const ph = rand4(0, 0, s.seed, 29) * TAU;
+    s.pitch = 0.045 * Math.sin((t / 17) * TAU + ph) + 0.02 * Math.sin((t / 7.3) * TAU + ph * 2);
+    s.roll = 0.022 * Math.sin((t / 23) * TAU + ph * 3);
+    s.jawAngle = 0;
+  } else {
+    // The skull looks at the cursor; with the cursor far away it sways by itself.
+    const away = smoothstep(AWAY_FROM, AWAY_TO, Math.max(Math.abs(s.tx), Math.abs(s.ty)));
+    const swayYaw = SWAY_YAW * Math.sin((t / 9) * TAU) + 0.1 * Math.sin((t / 3.7) * TAU + 1.1);
+    const swayPitch = SWAY_PITCH * Math.sin((t / 12.5) * TAU + 0.6);
+    const drift = 0.025 * Math.sin((t / 5.3) * TAU) + 0.012 * s.flicker;
+    const goalYaw = lerp(clamp(s.tx, -1, 1) * YAW_MAX, swayYaw, away) + drift;
+    const goalPitch = lerp(clamp(s.ty, -1, 1) * PITCH_MAX, swayPitch, away) + 0.4 * drift;
+    spring(s.yaw, s.yawV, goalYaw, FOLLOW_OMEGA, dt, SPRING);
+    s.yaw = SPRING[0] as number;
+    s.yawV = SPRING[1] as number;
+    spring(s.pitch, s.pitchV, goalPitch, FOLLOW_OMEGA, dt, SPRING);
+    s.pitch = SPRING[0] as number;
+    s.pitchV = SPRING[1] as number;
+    s.roll = 0.5 * s.yawV * 0.02;
+    const jm = cfg.jawMax;
     let drop = 0;
     if (ct < CHATTER_LEN) {
+      // snaps wide open, hangs there for an instant, then chatters while the swing dies away
       const attack = smoothstep(0, CHATTER_ATTACK, ct);
+      const since = Math.max(0, ct - CHATTER_HOLD);
       drop =
         jm *
         attack *
-        Math.exp(-Math.max(0, ct - CHATTER_ATTACK) / CHATTER_TC) *
-        (0.5 + 0.5 * Math.cos(TAU * CHATTER_HZ * (ct - CHATTER_ATTACK)));
+        Math.exp(-since / CHATTER_TC) *
+        (0.5 + 0.5 * Math.cos(TAU * CHATTER_HZ * since));
     }
-    const typed = jm * 0.5 * s.typing * (0.5 + 0.5 * Math.sin(s.typePhase));
-    const rattled = jm * 0.4 * s.rattle * (0.5 + 0.5 * Math.sin(t * TAU * 24));
-    s.jaw = Math.min(jm, Math.max(drop, typed, rattled));
-  } else {
-    s.jaw = jm * s.typing * (0.45 + 0.55 * (0.5 + 0.5 * Math.sin(s.typePhase * 0.5)));
+    const typed = jm * 0.45 * s.typing * (0.5 + 0.5 * Math.sin(s.typePhase));
+    const rattled = jm * 0.35 * s.rattle * (0.5 + 0.5 * Math.sin(t * TAU * 24));
+    s.jawAngle = Math.min(jm, Math.max(drop, typed, rattled));
   }
+  buildMatrix(s);
 }

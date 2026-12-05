@@ -1,0 +1,624 @@
+import type { MutableEffects } from '@asci/engine';
+import type { ThemeSurface } from '../types';
+import { clamp, clamp01, hash4, lerp, rand4, smoothstep as smooth01, TAU } from '../math';
+import * as K from '../eye/constants';
+import { put } from '../eye/render';
+import { LUT_N, RAMP_CHARS } from '../eye/tables';
+import { CRACK_REACH } from './crack';
+import { lightInModel, transformPoints, viewNormal } from './pose';
+import { BURST_LEN, CRACK_HEAL, CRACK_HOLD, CRACK_SPEED, type HeadState } from './state';
+
+/** Design rows: the model is drawn at `rows / DESIGN_ROWS` cells per model row. */
+const DESIGN_ROWS = 74;
+/** Dither: +- half of this many ramp steps, static per cell (as the eye's). */
+const DITHER_STEPS = 1;
+/** Splat footprint of a point (half size in cells at the design scale). */
+const SPLAT_X = 0.95;
+const SPLAT_Y = 0.8;
+/** Back faces further turned away than this are culled (their points never show). */
+const CULL = -0.12;
+/** Shadow map: texels per side, splat size, and the depth bias (model rows). */
+const SM = 128;
+const SM_BIAS = 1.5;
+/** Burst glitch levels. */
+const BURST_TEAR = 0.12;
+const BURST_SCAN = 0.25;
+const AMBIENT_TEAR = 0.05;
+const AMBIENT_SPLIT = 0.8;
+const AMBIENT_SCAN = 0.12;
+const SHARD_LEN = 0.38;
+const BANDS = 6;
+/** The background never exceeds this brightness (a quarter of the head's peak). */
+export const BG_CAP = 0.24;
+const BG_HAZE = 0.075;
+const BG_DOTS = 0.2;
+/** Resolution of the tone curve table (steps per unit of brightness). */
+const GAMMA_SCALE = 512;
+/** Cells dimmer than this get a static scatter of this width around the empty threshold. */
+const SOFT_EDGE = 0.1;
+const SOFT_SPREAD = 0.07;
+/** The haze fades to nothing over this many cells at the frame edge. */
+const EDGE_FADE = 6;
+
+export interface HeadCache {
+  readonly cols: number;
+  readonly rows: number;
+  readonly cellAspect: number;
+  /** Nearest depth and winning point (index + 1, 0 = none) per cell. */
+  readonly zb: Float32Array;
+  readonly win: Int32Array;
+  /** Nearest-to-light depth per shadow texel. */
+  readonly smap: Float32Array;
+  /** Per-cell composed tone and palette coordinate, ember core and halo. */
+  readonly vf: Float32Array;
+  readonly qf: Float32Array;
+  readonly emb: Float32Array;
+  readonly hal: Float32Array;
+  /** Static haze behind the head (0..1 of `BG_HAZE`). */
+  readonly haze: Float32Array;
+  /** Tone curve (v^gamma) sampled at `GAMMA_SCALE` steps per unit. */
+  readonly gammaLut: Float32Array;
+  readonly noise: Uint8Array;
+  readonly rowShift: Int16Array;
+  readonly lut: Uint16Array;
+  readonly lutCoverage: Float32Array;
+  lutBuilt: boolean;
+  lutStep: number;
+  /** Light and shadow basis (view space), set once per cache. */
+  readonly lx: Float64Array;
+}
+
+function buildCache(s: HeadState, surface: ThemeSurface): HeadCache {
+  const { cols, rows } = surface;
+  const n = cols * rows;
+  const asp =
+    Number.isFinite(surface.cellAspect) && surface.cellAspect > 0
+      ? surface.cellAspect
+      : K.CELL_ASPECT;
+  const c: HeadCache = {
+    cols,
+    rows,
+    cellAspect: surface.cellAspect,
+    zb: new Float32Array(n),
+    win: new Int32Array(n),
+    smap: new Float32Array(SM * SM),
+    vf: new Float32Array(n),
+    qf: new Float32Array(n),
+    emb: new Float32Array(n),
+    hal: new Float32Array(n),
+    haze: new Float32Array(n),
+    gammaLut: new Float32Array(Math.ceil(GAMMA_SCALE * 1.6) + 1),
+    noise: new Uint8Array(n),
+    rowShift: new Int16Array(rows),
+    lut: new Uint16Array(LUT_N),
+    lutCoverage: new Float32Array(surface.coverage.length),
+    lutBuilt: false,
+    lutStep: 0.1,
+    lx: new Float64Array(9),
+  };
+  // Light and the basis of the shadow map.
+  const [x, y, z] = s.cfg.light;
+  const il = 1 / Math.hypot(x, y, z);
+  const lx = x * il;
+  const ly = y * il;
+  const lz = z * il;
+  // Lx = normalize(up x L) = (lz, 0, -lx) / |.|, Ly = L x Lx
+  const ia = 1 / Math.hypot(lz, lx);
+  const ax = lz * ia;
+  const ay = 0;
+  const az = -lx * ia;
+  c.lx.set([lx, ly, lz, ax, ay, az, ly * az - lz * ay, lz * ax - lx * az, lx * ay - ly * ax]);
+  for (let i = 0; i < c.gammaLut.length; i++) c.gammaLut[i] = (i / GAMMA_SCALE) ** s.cfg.gamma;
+  // The static haze: a soft aura behind the statue, a smouldering glow rising behind the skull.
+  const vs = rows / DESIGN_ROWS;
+  for (let r = 0; r < rows; r++) {
+    for (let col = 0; col < cols; col++) {
+      const i = r * cols + col;
+      const dx = ((col + 0.5 - cols / 2) * asp) / vs;
+      const dy = (r + 0.5 - rows / 2) / vs;
+      let h: number;
+      if (s.cfg.kind === 'statue') {
+        const d = Math.hypot(dx * 0.8, dy);
+        h = Math.exp(-(((d - 30) / 9) ** 2));
+      } else {
+        const low = smooth01(-14, 36, dy);
+        h = Math.exp(-((dx / 44) ** 2)) * low * low;
+      }
+      // nothing glows at the frame edge: true black stays dominant there
+      const edge = Math.min(col + 0.5, cols - col - 0.5, r + 0.5, rows - r - 0.5);
+      c.haze[i] = h * smooth01(0, EDGE_FADE, edge);
+      c.noise[i] = hash4(col, r, 7, 99) & 255;
+    }
+  }
+  return c;
+}
+
+/** Brightness -> glyph lookup, linear in measured coverage (as the engine's, restricted to the ramp). */
+function ensureLut(c: HeadCache, coverage: readonly number[], chars: readonly string[]): void {
+  const n = coverage.length;
+  if (n < 2) throw new Error('head theme: the surface has no glyph coverage');
+  if (chars.length !== n) throw new Error('head theme: characters and coverage differ in length');
+  let same = c.lutBuilt && c.lutCoverage.length === n;
+  for (let i = 0; same && i < n; i++) if (c.lutCoverage[i] !== coverage[i]) same = false;
+  if (same) return;
+  for (let i = 0; i < n; i++) {
+    if (!Number.isFinite(coverage[i])) throw new Error('head theme: non-finite glyph coverage');
+    c.lutCoverage[i] = coverage[i] as number;
+  }
+  const cand: number[] = [];
+  for (const ch of RAMP_CHARS) {
+    const index = chars.indexOf(ch);
+    if (index > 0) cand.push(index);
+  }
+  if (cand.length < 2) throw new Error('head theme: the surface charset lacks the ramp glyphs');
+  cand.sort((a, b) => (coverage[a] as number) - (coverage[b] as number) || a - b);
+  const max = coverage[cand[cand.length - 1] as number] as number;
+  c.lut[0] = 0;
+  let j = 0;
+  for (let k = 1; k < LUT_N; k++) {
+    const goal = (k / (LUT_N - 1)) * max;
+    while (
+      j < cand.length - 1 &&
+      Math.abs((coverage[cand[j + 1] as number] as number) - goal) <=
+        Math.abs((coverage[cand[j] as number] as number) - goal)
+    ) {
+      j++;
+    }
+    c.lut[k] = cand[j] as number;
+  }
+  c.lutStep = 1 / (cand.length - 1);
+  c.lutBuilt = true;
+}
+
+/** Palette coordinate of a tone: bone white for lit planes, through pink to crimson in the shadows. */
+function toneQ(v: number): number {
+  const t = clamp01((0.5 - v) / 0.45);
+  return t * t * (3 - 2 * t);
+}
+
+/** Row displacement table of the shard / slip glitches for this frame (zeros when none is active). */
+function fillRowShift(s: HeadState, c: HeadCache): void {
+  c.rowShift.fill(0);
+  const frame = Math.floor(s.time * 30 + 1e-6);
+  const shard = s.cfg.kind === 'statue' && s.sinceClick < SHARD_LEN;
+  const slip = s.time >= s.ambStart && s.time < s.ambEnd;
+  if (!shard && !slip) return;
+  const n = shard ? BANDS : 3;
+  const reach = shard ? 9 : 6;
+  const salt = shard ? s.burstSeed : hash4(s.ambIdx, 0, s.seed, 40);
+  const decay = shard ? 1 - s.sinceClick / SHARD_LEN : 1;
+  for (let k = 0; k < n; k++) {
+    const r0 = Math.floor(rand4(frame, k, salt, 41) * c.rows);
+    const h = 2 + Math.floor(rand4(frame, k, salt, 42) * 5);
+    const mag = Math.round((2 + rand4(frame, k, salt, 43) * reach) * decay);
+    const sh = rand4(frame, k, salt, 44) < 0.5 ? -mag : mag;
+    for (let r = r0; r < Math.min(c.rows, r0 + h); r++) c.rowShift[r] = sh;
+  }
+}
+
+function setEffects(s: HeadState, fx: MutableEffects): void {
+  fx.tear = 0;
+  fx.split = 0;
+  fx.scan = 0;
+  fx.seed = 0;
+  fx.splitCells = K.DEFAULT_SPLIT_CELLS;
+  const frame = Math.floor(s.time * 30 + 1e-6);
+  if (s.sinceClick < BURST_LEN) {
+    const p = 1 - s.sinceClick / BURST_LEN;
+    fx.tear = BURST_TEAR * (0.4 + 0.6 * p);
+    fx.split = clamp01(1.3 * p);
+    fx.splitCells = lerp(0.75, 1.5, p);
+    fx.scan = BURST_SCAN * p * p;
+    fx.seed = hash4(frame, s.clickCount, s.seed, 50) >>> 0;
+  } else if (s.time >= s.ambStart && s.time < s.ambEnd) {
+    fx.tear = AMBIENT_TEAR;
+    fx.split = AMBIENT_SPLIT;
+    fx.splitCells = 1.25;
+    fx.scan = AMBIENT_SCAN;
+    fx.seed = hash4(frame, s.ambIdx, s.seed, 51) >>> 0;
+  }
+}
+
+/** Crack state of the point being shaded (set by `crackAt`). */
+const CK = { core: 0, bleed: 0, heal: 1 };
+
+function crackAt(s: HeadState, i: number): void {
+  CK.core = 0;
+  CK.bleed = 0;
+  CK.heal = 1;
+  const f = s.crack;
+  const d = f.d[i] as number;
+  if (!f.live || d < 0) return;
+  const ct = s.sinceClick;
+  const front = ct * CRACK_SPEED;
+  if (d > front) return;
+  const scale = 1 - d / CRACK_REACH;
+  const width = 0.8 * (0.5 + 0.9 * scale);
+  const e = f.e[i] as number;
+  if (e > width * 3.4) return;
+  const heal = clamp01((ct - CRACK_HOLD) / CRACK_HEAL);
+  const key = 0.6 * scale + 0.4 * (f.j[i] as number);
+  const w = clamp01((key + 0.12 - heal * 1.12) / 0.12);
+  if (w <= 0) return;
+  const hit = 1 + 1.1 * Math.exp(-(front - d) / 5);
+  CK.core = e < width ? clamp01((1 - e / width) * 1.6) * w * Math.min(1.5, hit) : 0;
+  CK.bleed = clamp01(1 - e / (width * 3.4)) * w;
+  CK.heal = w;
+}
+
+const NRM = new Float64Array(3);
+
+export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffects): void {
+  const cfg = s.cfg;
+  let c = s.cache;
+  if (
+    c === null ||
+    c.cols !== surface.cols ||
+    c.rows !== surface.rows ||
+    c.cellAspect !== surface.cellAspect ||
+    c.lutCoverage.length !== surface.coverage.length
+  ) {
+    c = buildCache(s, surface);
+    s.cache = c;
+  }
+  ensureLut(c, surface.coverage, surface.chars);
+  setEffects(s, fx);
+  fillRowShift(s, c);
+
+  const { cols, rows } = c;
+  const { zb, win, vf, qf, smap, gammaLut } = c;
+  const asp =
+    Number.isFinite(surface.cellAspect) && surface.cellAspect > 0
+      ? surface.cellAspect
+      : K.CELL_ASPECT;
+  const vs = (rows / DESIGN_ROWS) * cfg.scale;
+  const hs = vs / asp;
+  const cx = cols / 2;
+  const cy = rows / 2;
+  const md = s.model;
+  const n = md.n;
+
+  const L = c.lx;
+  const l0 = L[0] as number;
+  const l1 = L[1] as number;
+  const l2 = L[2] as number;
+  const u0 = L[3] as number;
+  const u1 = L[4] as number;
+  const u2 = L[5] as number;
+  const w0 = L[6] as number;
+  const w1 = L[7] as number;
+  const w2 = L[8] as number;
+  lightInModel(s, l0, l1, l2);
+  transformPoints(s);
+  zb.fill(-1e9);
+  win.fill(0);
+  smap.fill(-1e9);
+
+  // --- one pass over the points: z-buffer splat of the front faces, shadow map of the lit side ----
+  const hx = Math.max(0.5, SPLAT_X * vs);
+  const hy = Math.max(0.5, SPLAT_Y * vs);
+  const smScale = (SM * 0.5) / (md.radius * 1.05);
+  const smHalf = SM / 2 - 1;
+  for (let i = 0; i < n; i++) {
+    const x = s.vx[i] as number;
+    const y = s.vy[i] as number;
+    const z = s.vz[i] as number;
+    if ((s.wz[i] as number) >= CULL) {
+      const fx0 = cx + x * hs - 0.5;
+      const fy0 = cy - y * vs - 0.5;
+      let c0 = Math.ceil(fx0 - hx);
+      let c1 = Math.floor(fx0 + hx);
+      let r0 = Math.ceil(fy0 - hy);
+      let r1 = Math.floor(fy0 + hy);
+      if (c0 < 0) c0 = 0;
+      if (r0 < 0) r0 = 0;
+      if (c1 >= cols) c1 = cols - 1;
+      if (r1 >= rows) r1 = rows - 1;
+      for (let r = r0; r <= r1; r++) {
+        const o = r * cols;
+        for (let col = c0; col <= c1; col++) {
+          if (z > (zb[o + col] as number)) {
+            zb[o + col] = z;
+            win[o + col] = i + 1;
+          }
+        }
+      }
+    }
+    if ((s.wl[i] as number) >= -0.3) {
+      const iu = Math.floor((x * u0 + y * u1 + z * u2) * smScale + smHalf);
+      const iw = Math.floor((x * w0 + y * w1 + z * w2) * smScale + smHalf);
+      if (iu >= 0 && iw >= 0 && iu < SM - 1 && iw < SM - 1) {
+        const d = x * l0 + y * l1 + z * l2;
+        const o = iw * SM + iu;
+        if (d > (smap[o] as number)) smap[o] = d;
+        if (d > (smap[o + 1] as number)) smap[o + 1] = d;
+        if (d > (smap[o + SM] as number)) smap[o + SM] = d;
+        if (d > (smap[o + SM + 1] as number)) smap[o + SM + 1] = d;
+      }
+    }
+  }
+
+  // --- shade the visible surface -------------------------------------------------------------------
+  const gain = 1 + 0.05 * s.flicker + 0.04 * (s.breath - 0.5) + 0.08 * s.typing * s.flicker;
+  const rimK = cfg.rim * (1 + 1.8 * s.env + 1.0 * s.flash);
+  const hvx = l0;
+  const hvy = l1;
+  const hvz = l2 + 1;
+  const ih = 1 / Math.hypot(hvx, hvy, hvz);
+  const crackLive =
+    cfg.kind === 'statue' && s.crack.live && s.sinceClick < CRACK_HOLD + CRACK_HEAL + 0.3;
+  const glowPulse = 1 + 0.7 * s.env + 0.9 * s.flash;
+  const fadeFrom = rows * 0.83;
+  const fadeTo = rows * 0.985;
+  const t = s.time;
+  const breath = 0.5 + 0.5 * Math.sin((t / 8.5) * TAU + rand4(0, 0, s.seed, 70) * TAU);
+  const pulse = 1 + 0.5 * s.env + 0.5 * s.flash;
+  const hg = BG_HAZE * (0.72 + 0.28 * breath) * pulse;
+  const gamTop = gammaLut.length - 1;
+  for (let r = 0; r < rows; r++) {
+    const fade = cfg.kind === 'statue' ? 1 - smooth01(fadeFrom, fadeTo, r + 0.5) : 1;
+    for (let col = 0; col < cols; col++) {
+      const cell = r * cols + col;
+      const wi = win[cell] as number;
+      if (wi === 0) {
+        const h = (c.haze[cell] as number) * hg;
+        vf[cell] = h < BG_CAP ? h : BG_CAP;
+        qf[cell] = 0.82;
+        continue;
+      }
+      const i = wi - 1;
+      viewNormal(s, i, NRM);
+      const nx = NRM[0] as number;
+      const ny = NRM[1] as number;
+      const nz = NRM[2] as number;
+      const ao = md.ao[i] as number;
+      const ndl = nx * l0 + ny * l1 + nz * l2;
+      let lit = ndl > 0 ? ndl : 0;
+      if (lit > 0) {
+        const x = s.vx[i] as number;
+        const y = s.vy[i] as number;
+        const z = s.vz[i] as number;
+        const tu = (x * u0 + y * u1 + z * u2) * smScale + smHalf;
+        const tw = (x * w0 + y * w1 + z * w2) * smScale + smHalf;
+        const d = x * l0 + y * l1 + z * l2 + SM_BIAS;
+        const iu = Math.min(SM - 2, Math.max(0, Math.floor(tu)));
+        const iw = Math.min(SM - 2, Math.max(0, Math.floor(tw)));
+        const o = iw * SM + iu;
+        let open = 0;
+        if (d >= (smap[o] as number)) open++;
+        if (d >= (smap[o + 1] as number)) open++;
+        if (d >= (smap[o + SM] as number)) open++;
+        if (d >= (smap[o + SM + 1] as number)) open++;
+        lit *= open * 0.25;
+      }
+      const sky = 0.55 + 0.45 * (ny * 0.5 + 0.5);
+      const rimT = 1 - (nz > 0 ? nz : 0);
+      const ao2 = ao * ao;
+      const rim = rimK * rimT * rimT * (0.4 + 0.6 * ao);
+      let spec = 0;
+      if (cfg.spec > 0 && lit > 0) {
+        const nh = (nx * hvx + ny * hvy + nz * hvz) * ih;
+        if (nh > 0) {
+          const n2 = nh * nh;
+          const n4 = n2 * n2;
+          const n8 = n4 * n4;
+          const n16 = n8 * n8;
+          spec = cfg.spec * n16 * n8 * n4 * n2 * (lit / (ndl > 0 ? ndl : 1));
+        }
+      }
+      let v =
+        (cfg.diffuse * lit * (0.15 + 0.85 * ao2) + cfg.ambient * ao2 * sky + rim + spec) * gain;
+      const gi = Math.round(v * GAMMA_SCALE);
+      v = gi <= 0 ? 0 : (gammaLut[gi > gamTop ? gamTop : gi] as number);
+      let q = toneQ(v);
+      if (crackLive) {
+        crackAt(s, i);
+        if (CK.bleed > 0.01) {
+          const b = CK.bleed;
+          q = q * (1 - b) + 0.95 * b;
+          v = v * (1 - 0.5 * b) + 0.1 * b * glowPulse;
+        }
+        if (CK.core > 0.01) {
+          const k = CK.core;
+          const seam = clamp01((CK.heal - 0.25) / 0.45);
+          q = q * (1 - k) + 0.95 * (1 - seam) * k;
+          const cv = (0.35 + 0.65 * CK.heal) * Math.min(1.2, glowPulse);
+          v = v * (1 - k) + cv * k;
+        }
+      }
+      v *= fade;
+      vf[cell] = v;
+      qf[cell] = q;
+    }
+  }
+
+  // --- embers in the sockets (skull): glow from inside the 3D hollows ---------------------------------
+  if (cfg.embers.length > 0) drawEmbers(s, c, hs, vs, cx, cy, glowPulse);
+
+  drawBackground(s, c, hs, vs, cx, cy);
+
+  // --- emit the glyphs ---------------------------------------------------------------------------------
+  const { glyphs, colors } = surface;
+  const lut = c.lut;
+  const ditherK = DITHER_STEPS * c.lutStep;
+  for (let row = 0; row < rows; row++) {
+    const sh = c.rowShift[row] as number;
+    for (let col = 0; col < cols; col++) {
+      const i = row * cols + col;
+      const sc = col - sh;
+      const j = sc < 0 || sc >= cols ? -1 : row * cols + sc;
+      const v = j < 0 ? 0 : (vf[j] as number);
+      // faint cells (the haze) thin out with a static scatter instead of ending on a hard edge
+      const edge = v < SOFT_EDGE ? ((c.noise[i] as number) / 255 - 0.5) * SOFT_SPREAD : 0;
+      if (!(v + edge >= K.EMPTY_L)) {
+        glyphs[i] = 0;
+        const o = i * 3;
+        colors[o] = 0;
+        colors[o + 1] = 0;
+        colors[o + 2] = 0;
+        continue;
+      }
+      const d = v + ((c.noise[i] as number) / 255 - 0.5) * ditherK;
+      const idx = d <= 0 ? 0 : d >= 1 ? LUT_N - 1 : Math.round(d * (LUT_N - 1));
+      const g = lut[idx] as number;
+      put(
+        glyphs,
+        colors,
+        i,
+        g === 0 ? 1 : g,
+        qf[j] as number,
+        K.COLOR_K + K.COLOR_K_SPAN * (v > 1 ? 1 : v),
+      );
+    }
+  }
+}
+
+function drawEmbers(
+  s: HeadState,
+  c: HeadCache,
+  hs: number,
+  vs: number,
+  cx: number,
+  cy: number,
+  glowPulse: number,
+): void {
+  const { cols, rows, zb, win, vf, qf, emb, hal } = c;
+  emb.fill(0);
+  hal.fill(0);
+  const glow = clamp(
+    (0.78 + 0.22 * s.breath) * glowPulse * (1 + 0.14 * s.flicker + 0.06 * (s.breath - 0.5)),
+    0,
+    1.5,
+  );
+  const m = s.m;
+  const list = s.cfg.embers;
+  for (let e = 0; e < list.length; e++) {
+    const p = list[e] as readonly [number, number, number];
+    const ex = (m[0] as number) * p[0] + (m[1] as number) * p[1] + (m[2] as number) * p[2];
+    const ey = (m[3] as number) * p[0] + (m[4] as number) * p[1] + (m[5] as number) * p[2];
+    const ez = (m[6] as number) * p[0] + (m[7] as number) * p[1] + (m[8] as number) * p[2];
+    const ecx = cx + ex * hs - 0.5;
+    const ecy = cy - ey * vs - 0.5;
+    const sx = 2.1 * hs;
+    const sy = 1.55 * vs;
+    const wx = sx * 3.4;
+    const wy = sy * 3.4;
+    const c0 = Math.max(0, Math.floor(ecx - wx));
+    const c1 = Math.min(cols - 1, Math.ceil(ecx + wx));
+    const r0 = Math.max(0, Math.floor(ecy - wy));
+    const r1 = Math.min(rows - 1, Math.ceil(ecy + wy));
+    for (let r = r0; r <= r1; r++) {
+      for (let col = c0; col <= c1; col++) {
+        const cell = r * cols + col;
+        const dx = col - ecx;
+        const dy = r - ecy;
+        const g2 = (dx * dx) / (sx * sx) + (dy * dy) / (sy * sy);
+        const surf = zb[cell] as number;
+        // the ember is hidden by anything nearer to the viewer than itself
+        const vis = clamp01((ez + 1.2 - surf) / 2.2);
+        const core = Math.exp(-g2 * 0.5) * vis * glow;
+        if (core > (emb[cell] as number)) emb[cell] = core;
+        const near = surf > -1e8 ? Math.exp(-(((surf - ez) / 9) ** 2)) : 0;
+        const halo = 0.55 * Math.exp(-g2 * 0.09) * near * glow;
+        if (halo > (hal[cell] as number)) hal[cell] = halo;
+      }
+    }
+    // apply this ember's window right away (cells outside every window keep their tone)
+    for (let r = r0; r <= r1; r++) {
+      for (let col = c0; col <= c1; col++) {
+        const cell = r * cols + col;
+        const h = hal[cell] as number;
+        const em = emb[cell] as number;
+        if (h > 0.01 && win[cell] !== 0) {
+          const hw = clamp01(h * 1.6);
+          qf[cell] = (qf[cell] as number) * (1 - hw) + 0.95 * hw;
+          vf[cell] = Math.max(vf[cell] as number, h * 0.5);
+          hal[cell] = 0;
+        }
+        if (em > 0.01) {
+          const ew = clamp01(em * 1.6);
+          const hot = clamp01((em - 0.82) * 5);
+          qf[cell] = (qf[cell] as number) * (1 - ew) + (1 - 0.68 * hot) * ew;
+          if (em * 0.9 > (vf[cell] as number)) vf[cell] = em * 0.9;
+          emb[cell] = 0;
+        }
+      }
+    }
+  }
+}
+
+/** Plots a background dot (brightness `b`, capped) into a cell the head left empty. */
+function dot(c: HeadCache, col: number, row: number, z: number, b: number): void {
+  if (col < 0 || row < 0 || col >= c.cols || row >= c.rows) return;
+  const i = row * c.cols + col;
+  if (c.win[i] !== 0 && (c.zb[i] as number) > z) return;
+  if (c.win[i] !== 0) return;
+  const v = b < BG_CAP ? b : BG_CAP;
+  if (v > (c.vf[i] as number)) c.vf[i] = v;
+}
+
+/** The quiet background of each theme: orbiting motes and turntable rings (statue) or rising embers (skull). */
+function drawBackground(
+  s: HeadState,
+  c: HeadCache,
+  hs: number,
+  vs: number,
+  cx: number,
+  cy: number,
+): void {
+  const t = s.time;
+  const pulse = 1 + 0.5 * s.env + 0.5 * s.flash;
+  const dotB = BG_DOTS * pulse;
+  const tilt = s.cfg.tilt;
+  const ct = Math.cos(tilt);
+  const st = Math.sin(tilt);
+  if (s.cfg.kind === 'statue') {
+    // Two faint rings on the turntable (they turn with the statue) and slow motes orbiting it.
+    for (let ring = 0; ring < 2; ring++) {
+      const count = ring === 0 ? 72 : 44;
+      const radius = ring === 0 ? 47 : 33;
+      for (let k = 0; k < count; k++) {
+        const a = (k / count) * TAU + s.yaw * (ring === 0 ? 1 : -1.4);
+        const x = radius * Math.cos(a);
+        const z0 = radius * Math.sin(a);
+        const y0 = -33;
+        const yv = y0 * ct - z0 * st;
+        const zv = y0 * st + z0 * ct;
+        const front = 0.55 + 0.45 * (zv / radius);
+        dot(c, Math.floor(cx + x * hs), Math.floor(cy - yv * vs), zv, dotB * front * 0.9);
+      }
+    }
+    for (let k = 0; k < 70; k++) {
+      const radius = 40 + rand4(k, 0, s.seed, 71) * 34;
+      const y0 = (rand4(k, 1, s.seed, 71) * 2 - 1) * 42;
+      const sp = (0.05 + rand4(k, 2, s.seed, 71) * 0.16) * (rand4(k, 3, s.seed, 71) < 0.5 ? -1 : 1);
+      const a = rand4(k, 4, s.seed, 71) * TAU + t * sp;
+      const x = radius * Math.cos(a);
+      const z0 = radius * Math.sin(a);
+      const bob = 1.6 * Math.sin(t * (0.3 + rand4(k, 5, s.seed, 71) * 0.4) + k);
+      const yy = y0 + bob;
+      const yv = yy * ct - z0 * st;
+      const zv = yy * st + z0 * ct;
+      const front = 0.45 + 0.55 * (0.5 + 0.5 * (zv / radius));
+      dot(c, Math.floor(cx + x * hs), Math.floor(cy - yv * vs), zv, dotB * front);
+    }
+  } else {
+    // Embers rising from below, drifting sideways, fading as they climb.
+    for (let k = 0; k < 64; k++) {
+      const speed = 0.035 + rand4(k, 0, s.seed, 72) * 0.07;
+      const life = (t * speed + rand4(k, 1, s.seed, 72)) % 1;
+      const x0 = (rand4(k, 2, s.seed, 72) * 2 - 1) * 62;
+      const sway = 4 * Math.sin(t * (0.4 + rand4(k, 3, s.seed, 72) * 0.5) + k * 1.7);
+      const yy = -40 + life * 84;
+      const z0 = -40 + rand4(k, 4, s.seed, 72) * 70;
+      const fade = Math.sin(life * Math.PI);
+      dot(c, Math.floor(cx + (x0 + sway) * hs), Math.floor(cy - yy * vs), z0, dotB * fade);
+    }
+  }
+}
+
+/** One-line read-out of the live values. */
+export function formatHead(s: HeadState): string {
+  const f = (v: number): string => v.toFixed(2);
+  return `yaw ${f(s.yaw)} pitch ${f(s.pitch)} jaw ${f(s.jawAngle)} typing ${f(s.typing)} env ${f(s.env)} click ${s.clickCount}`;
+}
