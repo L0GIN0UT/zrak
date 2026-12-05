@@ -19,6 +19,7 @@ import {
 } from '../ui/converter/style-model';
 import type { Fit } from '../ui/converter/targets';
 import type { ThemeItem } from './library';
+import { defaultLinks, normalizeLinks, type ReactionLink, type SourceId } from './reactions';
 
 export const OWN_PREFIX = 'own-';
 export const isOwnId = (id: string): boolean => id.startsWith(OWN_PREFIX);
@@ -55,16 +56,38 @@ export interface OwnView {
   /** The file is gone (moved, deleted, drive missing). */
   missing: boolean;
   style: OwnStyle;
+  /** The links «event -> parameter»; an entry never edited has the default list. */
+  links: ReactionLink[];
 }
 
-/** What an own theme reacts to: the host's fixed mapping (see `own-reactions.ts`). */
+/** The reactions an own theme can show, in display order (see `reactions.ts` for the sources). */
 export const OWN_REACTS: readonly ThemeReactionId[] = [
   'pointer',
   'click',
   'audio',
   'typing',
   'time',
+  'load',
 ];
+
+const REACTION_OF: Readonly<Partial<Record<SourceId, ThemeReactionId>>> = {
+  pointerX: 'pointer',
+  pointerY: 'pointer',
+  click: 'click',
+  sound: 'audio',
+  bass: 'audio',
+  mid: 'audio',
+  treble: 'audio',
+  typing: 'typing',
+  daylight: 'time',
+  load: 'load',
+};
+
+/** What the entry really reacts to: the sources of its enabled links (true text, not a claim). */
+export function reactsOf(links: readonly ReactionLink[]): ThemeReactionId[] {
+  const used = new Set(links.filter((l) => l.enabled).map((l) => REACTION_OF[l.source]));
+  return OWN_REACTS.filter((r) => used.has(r));
+}
 
 /** Own cells are 2:3 like the converter's. */
 export const OWN_CELL_ASPECT = 2 / 3;
@@ -97,7 +120,14 @@ export function parseOwnList(raw: unknown): OwnView[] {
     const name = r['name'];
     if (typeof id !== 'string' || !isOwnId(id) || typeof name !== 'string') continue;
     if (out.some((o) => o.id === id)) continue;
-    out.push({ id, name, missing: r['missing'] === true, style: normalizeOwnStyle(r['style']) });
+    out.push({
+      id,
+      name,
+      missing: r['missing'] === true,
+      style: normalizeOwnStyle(r['style']),
+      // An entry saved before the links existed keeps what it did: the default list is that mapping.
+      links: normalizeLinks(r['links']) ?? defaultLinks(),
+    });
   }
   return out;
 }
@@ -119,9 +149,9 @@ export function ownItem(v: OwnView): ThemeItem {
   return {
     id: v.id,
     name: v.name,
-    reacts: OWN_REACTS,
+    reacts: reactsOf(v.links),
     grid: { cols: g.width, rows: g.height },
-    own: { missing: v.missing, style: v.style },
+    own: { missing: v.missing, style: v.style, links: v.links },
   };
 }
 

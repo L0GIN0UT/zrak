@@ -56,7 +56,13 @@ export function installMock(): void {
   };
   // Own photos and videos (development only): a generated picture stands in for the file.
   const ownStyle = { palette: 'crimson', cols: 168, charset: 'symbols', weight: 500, fit: 'cover' };
-  let own: { id: string; name: string; missing: boolean; style: typeof ownStyle }[] =
+  let own: {
+    id: string;
+    name: string;
+    missing: boolean;
+    style: typeof ownStyle;
+    links?: unknown[];
+  }[] =
     q.get('own') === '1'
       ? [
           {
@@ -199,6 +205,11 @@ export function installMock(): void {
         own = own.map((e) => (e.id === id ? { ...e, style } : e));
         return undefined;
       }
+      case 'own_links_set': {
+        const { id, links } = args as { id: string; links: unknown[] };
+        own = own.map((e) => (e.id === id ? { ...e, links } : e));
+        return undefined;
+      }
       case 'own_open': {
         const { id } = args as { id: string };
         const e = own.find((x) => x.id === id);
@@ -217,6 +228,7 @@ export function installMock(): void {
             previewUrl: 'dev:video?w=1920&h=1080&dur=15&fps=30',
           },
           style: e.style,
+          links: e.links ?? null,
         };
       }
       case 'report_stats':

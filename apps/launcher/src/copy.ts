@@ -57,6 +57,59 @@ const ru = {
   'own.fit.cover': 'Заполнить',
   'own.fit.contain': 'Целиком',
   'own.loadFailed': 'Не удалось показать файл',
+  // reaction links of an own photo or video
+  'lk.title': 'Реакции',
+  'lk.presets': 'Готовые наборы',
+  'lk.preset.calm': 'Спокойный',
+  'lk.preset.music': 'Музыка',
+  'lk.preset.typing': 'Печать',
+  'lk.preset.alive': 'Живой',
+  'lk.preset.calm.desc': 'Картинка плывёт за курсором, ночью темнее и холоднее.',
+  'lk.preset.music.desc': 'Бас качает яркость, высокие гонят полосы, громкий удар даёт помехи.',
+  'lk.preset.typing.desc': 'Печать рвёт строки и гонит полосы, щелчок даёт помехи.',
+  'lk.preset.alive.desc': 'Курсор, щелчок, звук, печать и время суток сразу, как раньше.',
+  'lk.replaced': 'Набор «{name}» заменил список.',
+  'lk.undo': 'Вернуть',
+  'lk.add': 'Добавить связь',
+  'lk.add.disabled': 'Больше связей не нужно',
+  'lk.empty': 'Связей нет: картинка остаётся как есть.',
+  'lk.source': 'Что происходит',
+  'lk.target': 'Что меняется',
+  'lk.amount': 'Сила',
+  'lk.amount.number': 'Сила, число',
+  'lk.amount.hint': 'Минус работает наоборот: сильнее, когда события меньше.',
+  'lk.smooth': 'Плавность',
+  'lk.smooth.sharp': 'резко',
+  'lk.smooth.soft': 'мягко',
+  'lk.smooth.slow': 'плавно',
+  'lk.smooth.value': '{s} с',
+  'lk.enable': 'Связь включена',
+  'lk.remove': 'Убрать связь',
+  'lk.meter': 'Сейчас: {value}',
+  'lk.off': 'выключено',
+  'lk.off.title': '«{name}» выключено: переключатель выше или в Настройках',
+  'lk.src.pointerX': 'Курсор по X',
+  'lk.src.pointerY': 'Курсор по Y',
+  'lk.src.click': 'Щелчок',
+  'lk.src.sound': 'Громкость',
+  'lk.src.bass': 'Басы',
+  'lk.src.mid': 'Средние',
+  'lk.src.treble': 'Высокие',
+  'lk.src.typing': 'Скорость печати',
+  'lk.src.daylight': 'Дневной свет',
+  'lk.src.load': 'Нагрузка ПК',
+  'lk.src.battery': 'Заряд батареи',
+  'lk.tgt.shiftX': 'Сдвиг по X',
+  'lk.tgt.shiftY': 'Сдвиг по Y',
+  'lk.tgt.zoom': 'Приближение',
+  'lk.tgt.brightness': 'Яркость',
+  'lk.tgt.detail': 'Детали',
+  'lk.tgt.glitch': 'Вспышка помех',
+  'lk.tgt.tear': 'Разрыв строк',
+  'lk.tgt.split': 'Цветовой сдвиг',
+  'lk.tgt.scan': 'Бегущие полосы',
+  'lk.tgt.night': 'Ночной оттенок',
+  'lk.tgt.density': 'Плотность сетки',
   // preview
   'preview.size': 'Сетка {cols} × {rows} символов',
   'preview.clean': 'Чистый режим',
@@ -474,15 +527,6 @@ export function themeName(id: string, registered: string): string {
   return THEME_NAMES[id] ?? registered;
 }
 
-/** What an own photo or video does for each reaction: one fixed mapping in the host. */
-const OWN_REACTION_TEXT: Readonly<Partial<Record<ThemeReactionId, string>>> = {
-  pointer: 'Картинка слегка смещается за курсором',
-  click: 'Помехи на весь кадр',
-  audio: 'Яркость пульсирует в такт звуку',
-  typing: 'Бегущие полосы: чем быстрее печатаете, тем заметнее',
-  time: 'Ночью темнее и холоднее',
-};
-
 export type ThemeReactionId = 'pointer' | 'click' | 'audio' | 'typing' | 'time' | 'load';
 
 const REACTION_KEYS: Readonly<Record<ThemeReactionId, CopyKey>> = {
@@ -564,7 +608,8 @@ const REACTION_TEXT: Readonly<Record<string, Readonly<Partial<Record<ThemeReacti
 
 /** The line under a reaction's name for this theme; null when the theme has no copy for it. */
 export function reactionText(themeId: string, reaction: ThemeReactionId): string | null {
-  if (isOwnId(themeId)) return OWN_REACTION_TEXT[reaction] ?? null;
+  // An own theme's list of links says what it does; there is no fixed line per reaction.
+  if (isOwnId(themeId)) return null;
   return REACTION_TEXT[themeId]?.[reaction] ?? null;
 }
 

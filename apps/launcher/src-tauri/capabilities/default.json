@@ -41,6 +41,7 @@
     "allow-own-remove",
     "allow-own-undo-remove",
     "allow-own-style-set",
+    "allow-own-links-set",
     "allow-own-open"
   ]
 }

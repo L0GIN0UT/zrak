@@ -1,6 +1,7 @@
 /** The theme list: search, filtering, selection moves. Pure. */
 import type { ThemeReactionId } from '../copy';
 import type { OwnStyle } from './own';
+import type { ReactionLink } from './reactions';
 
 export interface ThemeItem {
   id: string;
@@ -9,7 +10,7 @@ export interface ThemeItem {
   reacts: readonly ThemeReactionId[];
   grid: { cols: number; rows: number };
   /** One of the user's own photos or videos (not a registered theme). */
-  own?: { missing: boolean; style: OwnStyle };
+  own?: { missing: boolean; style: OwnStyle; links: ReactionLink[] };
 }
 
 /** The order reactions are listed in (the drawer, the strip). */

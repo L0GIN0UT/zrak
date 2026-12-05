@@ -65,6 +65,61 @@ impl OwnStyle {
     }
 }
 
+const MAX_LINKS: usize = 24;
+const LINK_SOURCES: [&str; 11] = [
+    "pointerX", "pointerY", "click", "sound", "bass", "mid", "treble", "typing", "daylight",
+    "load", "battery",
+];
+const LINK_TARGETS: [&str; 11] = [
+    "shiftX",
+    "shiftY",
+    "zoom",
+    "brightness",
+    "detail",
+    "glitch",
+    "tear",
+    "split",
+    "scan",
+    "night",
+    "density",
+];
+const LINK_KEYS: [&str; 6] = ["id", "source", "target", "amount", "smooth", "enabled"];
+
+/// The reaction links of an entry (the page's model, kept as JSON): every field checked here.
+pub fn validate_links(links: &[serde_json::Value]) -> CmdResult<()> {
+    let bad = || Err("a reaction link has a value the app does not offer".to_string());
+    if links.len() > MAX_LINKS {
+        return bad();
+    }
+    let mut ids: Vec<&str> = Vec::new();
+    for l in links {
+        let Some(o) = l.as_object() else { return bad() };
+        if o.len() != LINK_KEYS.len() || !LINK_KEYS.iter().all(|k| o.contains_key(*k)) {
+            return bad();
+        }
+        let text = |k: &str| o.get(k).and_then(|v| v.as_str());
+        let num = |k: &str| o.get(k).and_then(|v| v.as_f64());
+        let id = text("id").unwrap_or("");
+        let id_ok = !id.is_empty()
+            && id.len() <= 40
+            && id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+        let ok = id_ok
+            && !ids.contains(&id)
+            && text("source").is_some_and(|s| LINK_SOURCES.contains(&s))
+            && text("target").is_some_and(|s| LINK_TARGETS.contains(&s))
+            && num("amount").is_some_and(|a| (-1.0..=1.0).contains(&a))
+            && num("smooth").is_some_and(|s| (0.0..=3.0).contains(&s))
+            && o.get("enabled").is_some_and(|v| v.is_boolean());
+        if !ok {
+            return bad();
+        }
+        ids.push(id);
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OwnEntry {
@@ -73,6 +128,9 @@ pub struct OwnEntry {
     pub path: String,
     #[serde(default)]
     pub style: OwnStyle,
+    /// The user's links «event → parameter». `None` = never edited: the page uses its default list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<serde_json::Value>>,
 }
 
 impl OwnEntry {
@@ -88,6 +146,9 @@ impl OwnEntry {
             || !Path::new(&self.path).is_absolute()
         {
             return Err("an own theme has a bad path".into());
+        }
+        if let Some(links) = &self.links {
+            validate_links(links)?;
         }
         self.style.validate()
     }
@@ -109,6 +170,15 @@ pub fn validate_all(list: &[OwnEntry]) -> CmdResult<()> {
 
 /// Drops entries that would not validate (a hand-edited or damaged file), first one wins on ids.
 pub fn keep_valid(list: &mut Vec<OwnEntry>) {
+    // Damaged links cost the entry its links (the page falls back to the default list), not the entry.
+    for e in list.iter_mut() {
+        if e.links
+            .as_deref()
+            .is_some_and(|l| validate_links(l).is_err())
+        {
+            e.links = None;
+        }
+    }
     let mut seen: Vec<String> = Vec::new();
     list.retain(|e| {
         let ok = e.validate().is_ok() && !seen.contains(&e.id);
@@ -129,6 +199,8 @@ pub struct OwnView {
     /// The file is not there any more (moved, deleted, drive gone).
     pub missing: bool,
     pub style: OwnStyle,
+    /// `null` = never edited (the page applies its default list).
+    pub links: Option<Vec<serde_json::Value>>,
 }
 
 fn view_of(e: &OwnEntry) -> OwnView {
@@ -137,6 +209,7 @@ fn view_of(e: &OwnEntry) -> OwnView {
         name: e.name.clone(),
         missing: !Path::new(&e.path).is_file(),
         style: e.style.clone(),
+        links: e.links.clone(),
     }
 }
 
@@ -166,6 +239,7 @@ fn views(store: &SettingsStore) -> Vec<OwnView> {
 pub struct OwnOpen {
     pub info: SourceInfo,
     pub style: OwnStyle,
+    pub links: Option<Vec<serde_json::Value>>,
 }
 
 #[tauri::command]
@@ -211,6 +285,7 @@ pub async fn own_add(
             name,
             path,
             style: OwnStyle::default(),
+            links: None,
         };
         let view = view_of(&entry);
         store.update(|s| s.own.push(entry))?;
@@ -299,6 +374,22 @@ pub fn own_style_set(
     Ok(())
 }
 
+/// Saves the links of an entry (the page's list, checked here field by field).
+#[tauri::command]
+pub fn own_links_set(
+    store: State<'_, SettingsStore>,
+    id: String,
+    links: Vec<serde_json::Value>,
+) -> CmdResult<()> {
+    validate_links(&links)?;
+    store.update(|s| {
+        if let Some(e) = s.own.iter_mut().find(|e| e.id == id) {
+            e.links = Some(links);
+        }
+    })?;
+    Ok(())
+}
+
 /// The source token of an entry, made from the stored path (kept while the path stays the same;
 /// the preview protocol serves it to every page). The page never holds the path.
 #[tauri::command]
@@ -333,6 +424,7 @@ pub async fn own_open(
                 return Ok(OwnOpen {
                     info: info.clone(),
                     style: entry.style,
+                    links: entry.links,
                 });
             }
         }
@@ -343,6 +435,7 @@ pub async fn own_open(
         Ok(OwnOpen {
             info,
             style: entry.style,
+            links: entry.links,
         })
     })
     .await
@@ -363,7 +456,43 @@ mod tests {
                 "/media/clip.mp4".into()
             },
             style: OwnStyle::default(),
+            links: None,
         }
+    }
+
+    fn link(id: &str, source: &str, target: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "source": source, "target": target,
+            "amount": 0.5, "smooth": 0.3, "enabled": true
+        })
+    }
+
+    #[test]
+    fn links_are_checked_field_by_field() {
+        assert!(validate_links(&[link("a", "bass", "zoom"), link("b", "click", "glitch")]).is_ok());
+        assert!(validate_links(&[link("a", "bass", "zoom"), link("a", "mid", "zoom")]).is_err());
+        assert!(validate_links(&[link("a", "keys", "zoom")]).is_err());
+        assert!(validate_links(&[link("A b", "bass", "zoom")]).is_err());
+        let mut loud = link("a", "bass", "zoom");
+        loud["amount"] = serde_json::json!(4);
+        assert!(validate_links(&[loud]).is_err());
+        let mut extra = link("a", "bass", "zoom");
+        extra["path"] = serde_json::json!("C:\\x");
+        assert!(validate_links(&[extra]).is_err());
+        let many: Vec<_> = (0..25)
+            .map(|i| link(&format!("l{i}"), "bass", "zoom"))
+            .collect();
+        assert!(validate_links(&many).is_err());
+    }
+
+    #[test]
+    fn damaged_links_cost_the_links_not_the_entry() {
+        let mut e = entry("own-a");
+        e.links = Some(vec![link("a", "nope", "zoom")]);
+        let mut list = vec![e];
+        keep_valid(&mut list);
+        assert_eq!(list.len(), 1);
+        assert!(list[0].links.is_none());
     }
 
     #[test]

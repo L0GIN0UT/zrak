@@ -25,6 +25,7 @@ import {
   ownAdd,
   ownList,
   ownRelink,
+  ownLinksSet,
   ownRemove,
   ownStyleSet,
   ownUndoRemove,
@@ -38,6 +39,7 @@ import { themeRunState } from './model/run-state';
 import { SettingsSync } from './model/settings-sync';
 import type { ThemeItem } from './model/library';
 import { withOwn, type OwnStyle, type OwnView } from './model/own';
+import type { ReactionLink } from './model/reactions';
 import { parseBackendError } from './convert/spec';
 import {
   DEFAULT_SETTINGS,
@@ -200,7 +202,17 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   };
   const ownViews = (): OwnView[] =>
     store.state.themes.flatMap((i) =>
-      i.own ? [{ id: i.id, name: i.name, missing: i.own.missing, style: i.own.style }] : [],
+      i.own
+        ? [
+            {
+              id: i.id,
+              name: i.name,
+              missing: i.own.missing,
+              style: i.own.style,
+              links: i.own.links,
+            },
+          ]
+        : [],
     );
   /** A sentence for a failed pick, from the code the shell rejected with. */
   const ownFailed = (err: unknown): void => {
@@ -258,6 +270,22 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     dispatch({ type: 'own', own: list });
     ownStyleSet(id, next.style).catch(fail);
   };
+  // The list changes the picture at once; the file is written once a slider drag has settled.
+  const LINKS_SAVE_MS = 300;
+  const linkSaves = new Map<string, number>();
+  const setOwnLinks = (id: string, links: ReactionLink[]): void => {
+    const list = ownViews().map((v) => (v.id === id ? { ...v, links } : v));
+    if (!list.some((v) => v.id === id)) return;
+    dispatch({ type: 'own', own: list });
+    window.clearTimeout(linkSaves.get(id));
+    linkSaves.set(
+      id,
+      window.setTimeout(() => {
+        linkSaves.delete(id);
+        ownLinksSet(id, links).catch(fail);
+      }, LINKS_SAVE_MS),
+    );
+  };
 
   const chromeActions: ChromeActions = {
     tab: (tab) => {
@@ -313,6 +341,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       undoRemoveOwn,
       relinkOwn,
       setOwnStyle,
+      setOwnLinks,
     },
     names,
   );

@@ -47,6 +47,7 @@ const APP_COMMANDS: &[&str] = &[
     "own_remove",
     "own_undo_remove",
     "own_style_set",
+    "own_links_set",
     "own_open",
 ];
 

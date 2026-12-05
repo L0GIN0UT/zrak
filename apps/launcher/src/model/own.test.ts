@@ -6,9 +6,11 @@ import {
   normalizeOwnStyle,
   ownItem,
   parseOwnList,
+  reactsOf,
   sameOwnStyle,
   withOwn,
 } from './own';
+import { defaultLinks, presetLinks } from './reactions';
 import { initialState, reduce } from './state';
 import type { ThemeItem } from './library';
 
@@ -67,11 +69,34 @@ describe('own entries', () => {
   it('an entry becomes a card that says what it reacts to and whether the file is there', () => {
     const [a, b] = parseOwnList([raw('own-a'), raw('own-b', { missing: true })]);
     const item = ownItem(a!);
-    expect(item.reacts).toEqual(OWN_REACTS);
-    expect(item.reacts).not.toContain('load');
+    // An entry saved before the links existed reacts to what the old fixed mapping did.
+    expect(item.reacts).toEqual(['pointer', 'click', 'audio', 'typing', 'time']);
+    expect(OWN_REACTS).toContain('load');
     expect(item.own?.missing).toBe(false);
     expect(ownItem(b!).own?.missing).toBe(true);
     expect(item.grid.cols).toBe(168);
+  });
+
+  it('an entry from before the links gets the "Живой" list, an edited one keeps its own', () => {
+    const [old, edited, empty, damaged] = parseOwnList([
+      raw('own-a'),
+      raw('own-b', { links: presetLinks('music') }),
+      raw('own-c', { links: [] }),
+      raw('own-d', { links: [{ id: 'x', source: 'nope' }] }),
+    ]);
+    expect(old?.links).toEqual(defaultLinks());
+    expect(old?.links).toEqual(presetLinks('alive'));
+    expect(edited?.links).toEqual(presetLinks('music'));
+    expect(empty?.links).toEqual([]); // deliberately none: the plain picture
+    expect(damaged?.links).toEqual([]); // a list with only bad entries is a list, not "never edited"
+  });
+
+  it('a card says only what its enabled links react to', () => {
+    const calm = ownItem({ ...parseOwnList([raw('own-a')])[0]!, links: presetLinks('calm') });
+    expect(calm.reacts).toEqual(['pointer', 'time']);
+    const off = presetLinks('calm').map((l) => ({ ...l, enabled: false }));
+    expect(reactsOf(off)).toEqual([]);
+    expect(reactsOf([{ ...presetLinks('music')[0]!, source: 'load' }])).toEqual(['load']);
   });
 
   it('the list keeps registered themes first and replaces the own ones', () => {

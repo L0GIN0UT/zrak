@@ -121,7 +121,16 @@ Tokens in `tokens.css`: `--t-hover-in` 120, `--t-hover-out` 200, `--t-press` 70,
 - "Добавить своё…" (list footer, Ctrl Shift O) opens the native picker; the file becomes a card with a real thumbnail, runs like any theme (preview, "В окне", "На обои"). The path is stored only in `settings.json` (`own`, written by Rust, never sent to a page; pages get `OwnView`s with a `missing` flag). `own_open` makes a pinned source token from the stored path, served by the `asciprev` protocol to the launcher and to theme windows alike.
 - A card has a cross (remove, with "Вернуть" for 8 s) and, when the file is gone, "нет файла": the preview shows a banner with "Найти файл…" / "Убрать из библиотеки"; running is disabled until relinked.
 - The look (palette, density, symbols, weight, fit) is edited in the drawer ("Вид") and saved per entry. A running theme window or wallpaper picks a changed look up at its next start.
-- Reactions are one fixed mapping in `own-reactions.ts`: cursor shifts the picture slightly (eased), click makes a glitch burst, sound pulses gamma, typing adds scan bands, time of day dims and cools the palette. All obey the global switches; the card and the drawer say exactly this. Video loops muted; sound is never played.
+- Reactions are an editable list of links, see "Reaction links" below (replaces the former fixed mapping). Video loops muted; sound is never played.
+
+## Reaction links (own photos and videos)
+
+- A link is `{ id, source, target, amount -1..1, smooth 0..3 s, enabled }` (`model/reactions.ts`, pure). Sources: pointer X / Y, click (impulse falling over 0.7 s), sound, bass / mid / treble (bands 0-7 / 8-21 / 22-31, level when no spectrum), typing, daylight, PC load, battery. Targets: shift X / Y, zoom, brightness, detail, glitch (impulse), tear, split, scan, night tint, grid density (steps of x1.25, hysteresis). Evaluation per frame: contribution per link (negative amount inverts: `1 - v`, or `-v` for the pointer), critically damped smoothing, sum per target, clamp. No links = the plain picture.
+- Glitch is an impulse: it fires when its input rises 0.25 above its slow average (min 0.3, 0.15 s apart), then plays the engine's 0.7 s burst. A steady loud level or a falling click never re-fires.
+- Stored per entry in `settings.json` (`links`, `null` = never edited, validated field by field in Rust, damaged = reset to `null`). `null` reads as the "Живой" list = the old fixed mapping, so nothing changes after an upgrade. Edits show at once; the file is written 300 ms after the last change. Theme windows and wallpapers read the list at their next start.
+- Ready sets replace the list in one action with a "Вернуть" line (Спокойный, Музыка, Печать, Живой); the one that equals the list is pressed.
+- Drawer section «Реакции» (own cards only): a card per link with the event and the parameter on two lines, a live bar of the event (transform only, one rAF loop while the drawer is open and the preview runs), strength slider with a number, smoothness (резко 0 / мягко 0.3 / плавно 1.2 s, seconds in the tooltip), a switch and a cross. A source whose global switch is off shows «выключено» with the reason instead of a bar and its link does nothing. The card's "реагирует на" strip lists only what the enabled links use.
+- `.collapse` without `data-open` is closed now (converter.css, loaded later, had made it open: the unused "Включить" button and "Вернуть" line showed).
 
 ## Performance and layout fixes
 

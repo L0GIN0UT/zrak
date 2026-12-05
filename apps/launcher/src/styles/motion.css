@@ -210,7 +210,10 @@ button:focus:not(:focus-visible) {
   opacity: 1;
   transition-duration: var(--t-enter);
 }
+/* converter.css loads later and makes a bare .collapse open; without the attribute it is closed */
 .collapse:not([data-open]) {
+  grid-template-rows: 0fr;
+  opacity: 0;
   pointer-events: none;
 }
 
@@ -689,6 +692,132 @@ body[data-drawer='closed'] .split > .side.leaving {
 }
 .own-look .h3row {
   margin-top: var(--sp-3);
+}
+
+/* ---- reaction links of an own card: nothing wider than the drawer ------------------------------ */
+.own-links {
+  min-width: 0;
+}
+.lk-presets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-1);
+}
+.lk-presets .btn {
+  min-width: 0;
+  justify-content: center;
+}
+.lk-presets .btn[aria-pressed='true'] {
+  box-shadow: 0 0 0 1px var(--select);
+  color: var(--select);
+  font-weight: 700;
+}
+.lk-desc,
+.own-links .note-line {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-xs);
+  line-height: 16px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.lk-desc[hidden] {
+  display: none;
+}
+.lk-list {
+  display: grid;
+  margin-top: var(--sp-2);
+}
+.lk-row {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 0;
+  padding: var(--sp-2) 4px;
+  border-top: 1px solid var(--line);
+}
+.lk-pair {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  min-width: 0;
+  color: var(--text-3);
+}
+.lk-pair select {
+  padding: 0 var(--sp-2);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.lk-live {
+  display: flex;
+  align-items: center;
+  height: 14px;
+  min-width: 0;
+}
+.lk-meter {
+  position: relative;
+  flex: 1;
+  height: 4px;
+  overflow: hidden;
+  background: var(--line);
+}
+.lk-meter i {
+  position: absolute;
+  inset: 0;
+  background: var(--select);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 60ms linear;
+}
+.lk-off {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+.lk-off[hidden],
+.lk-meter[hidden] {
+  display: none;
+}
+.lk-amount {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+.lk-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+.own-links .lk-foot .seg {
+  flex: 1 1 0;
+  min-width: 0;
+  width: auto;
+}
+.own-links .lk-foot .seg button {
+  padding-inline: var(--sp-1);
+}
+.lk-foot .x {
+  flex: none;
+}
+.lk-disabled .lk-pair,
+.lk-disabled .lk-amount {
+  opacity: 0.5;
+}
+.lk-add {
+  margin-top: var(--sp-2);
+}
+.lk-empty .note-line {
+  margin-top: var(--sp-2);
+}
+@media (prefers-reduced-motion: reduce) {
+  .lk-meter i {
+    transition: none;
+  }
 }
 
 /* ---- drawer: a thin scrollbar and a calm right margin, nothing wider than the panel ------------ */

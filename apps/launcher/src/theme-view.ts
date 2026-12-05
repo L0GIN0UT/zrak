@@ -22,11 +22,19 @@ import {
 } from './input';
 import { pointerSample, ownOpen } from './ipc';
 import { isOwnId, ownStyleSettings } from './model/own';
-import { OwnReactions, gradeColor, quantise, NIGHT_EXPOSURE, PARALLAX_MAX } from './own-reactions';
+import { densityCols, type ReactionLink, type SourceValues } from './model/reactions';
+import {
+  OwnReactions,
+  ZOOM_MAX,
+  gradeColor,
+  quantise,
+  NIGHT_EXPOSURE,
+  PARALLAX_MAX,
+} from './own-reactions';
 import { fillMarker } from './scene';
 import { FrameWindow } from './stats';
 import { openPlayer, type Player } from './ui/converter/media';
-import { gridFor, renderConfig } from './ui/converter/style-model';
+import { COLS_MAX, COLS_MIN, gridFor, renderConfig } from './ui/converter/style-model';
 
 export const FONT_FAMILY = '"JetBrains Mono"';
 
@@ -40,7 +48,11 @@ interface OwnRun {
   base: Partial<Style>;
   /** A new video frame is waiting to be uploaded. */
   dirty: boolean;
-  applied: { gammaAdd: number; night: number };
+  applied: { gammaAdd: number; detailAdd: number; night: number };
+  /** The grid the look asked for and the density step applied on top of it. */
+  baseCols: number;
+  frame: { width: number; height: number };
+  gridStep: number;
 }
 /** Pointer requests are at least this far apart (about 120 Hz); the theme smooths the gaze itself. */
 const POINTER_INTERVAL_MS = 8;
@@ -117,6 +129,8 @@ export class ThemeView {
   private gate: InputGate = OPEN_GATE;
   private cellAspect = 0;
   private own: OwnRun | null = null;
+  /** The newest links the page edited for an entry; they win over what the shell sent at open. */
+  private linksFor: { id: string; links: readonly ReactionLink[] } | null = null;
   private themeBroken = false;
   private reported = false;
   private loadToken = 0;
@@ -320,14 +334,18 @@ export class ThemeView {
         this.leaveOwn(renderer);
         player.muted = true; // never any sound
         if (player.kind === 'video') player.loop = true;
+        const links = this.linksFor?.id === id ? this.linksFor.links : opened.links;
         const run: OwnRun = {
           id,
           token: opened.info.token,
           player,
-          look: new OwnReactions(),
+          look: new OwnReactions(links),
           base: cfg.style,
           dirty: false,
-          applied: { gammaAdd: 0, night: 0 },
+          applied: { gammaAdd: 0, detailAdd: 0, night: 0 },
+          baseCols: cfg.cols,
+          frame,
+          gridStep: 0,
         };
         player.onFrame(() => {
           run.dirty = true;
@@ -337,7 +355,10 @@ export class ThemeView {
         this.opts.host.style.overflow = 'hidden'; // the shifted picture must not leave its box
       } else if (this.own) {
         this.own.base = cfg.style;
-        this.own.applied = { gammaAdd: 0, night: 0 };
+        this.own.applied = { gammaAdd: 0, detailAdd: 0, night: 0 };
+        this.own.baseCols = cfg.cols;
+        this.own.frame = frame;
+        this.own.gridStep = 0;
       }
       this.entry = null;
       this.runner = null;
@@ -354,6 +375,17 @@ export class ThemeView {
       player?.dispose();
       throw err;
     }
+  }
+
+  /** The links of the own picture on screen changed: takes effect on the next frame. */
+  setOwnLinks(id: string, links: readonly ReactionLink[]): void {
+    this.linksFor = { id, links };
+    if (this.own?.id === id) this.own.look.setLinks(links);
+  }
+
+  /** The source values of the last frame (null = off) for the meters; null when no own picture. */
+  liveSources(): Readonly<SourceValues> | null {
+    return this.own ? this.own.look.sources : null;
   }
 
   /** Drops the own picture (if any) when something else takes the renderer. */
@@ -382,18 +414,27 @@ export class ThemeView {
 
   /** One frame of an own picture: upload, reactions, look, shift. */
   private stepOwn(renderer: Renderer, own: OwnRun, t: number): void {
-    const tick = own.look.tick(t, this.pointer.input);
+    const tick = own.look.tick(t, this.pointer.input, this.gate);
     if (own.dirty) {
       own.dirty = false;
       renderer.updateSource();
     }
+    if (tick.densityStep !== own.gridStep) {
+      own.gridStep = tick.densityStep;
+      const cap = this.opts.cols ?? COLS_MAX;
+      const g = gridFor(densityCols(own.baseCols, own.gridStep, COLS_MIN, cap), own.frame);
+      renderer.setGrid(g.width, g.height);
+    }
     const gammaAdd = quantise(tick.gammaAdd, 0.02);
+    const detailAdd = quantise(tick.detailAdd, 0.02);
     const night = quantise(tick.night, 0.02);
-    if (gammaAdd !== own.applied.gammaAdd || night !== own.applied.night) {
-      own.applied = { gammaAdd, night };
+    const a = own.applied;
+    if (gammaAdd !== a.gammaAdd || detailAdd !== a.detailAdd || night !== a.night) {
+      own.applied = { gammaAdd, detailAdd, night };
       const base = own.base;
       renderer.setStyle({
-        gamma: (base.gamma ?? 1) + gammaAdd,
+        gamma: Math.min(5, Math.max(0.2, (base.gamma ?? 1) + gammaAdd)),
+        detail: Math.min(1, Math.max(0, (base.detail ?? 0) + detailAdd)),
         exposure: (base.exposure ?? 0) - NIGHT_EXPOSURE * night,
         ...(base.color ? { color: gradeColor(base.color, night) } : {}),
       });
@@ -403,7 +444,8 @@ export class ThemeView {
     if (c) {
       const sx = tick.shiftX;
       const sy = tick.shiftY;
-      const grow = 1 + 2 * PARALLAX_MAX * Math.max(Math.abs(sx), Math.abs(sy));
+      const grow =
+        1 + 2 * PARALLAX_MAX * Math.max(Math.abs(sx), Math.abs(sy)) + ZOOM_MAX * tick.zoom;
       c.style.transform = `translate(${(-sx * PARALLAX_MAX * c.clientWidth).toFixed(2)}px, ${(-sy * PARALLAX_MAX * c.clientHeight).toFixed(2)}px) scale(${grow.toFixed(4)})`;
     }
   }

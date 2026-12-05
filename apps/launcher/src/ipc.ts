@@ -2,6 +2,7 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { AUDIO_BANDS } from '@asci/themes';
 import type { SourceInfo } from './convert/backend';
 import { normalizeOwnStyle, parseOwnList, type OwnStyle, type OwnView } from './model/own';
+import { defaultLinks, normalizeLinks, type ReactionLink } from './model/reactions';
 
 type Invoker = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 let override: Invoker | null = null;
@@ -406,8 +407,19 @@ export const ownUndoRemove = async (): Promise<OwnView[]> =>
 export const ownStyleSet = (id: string, style: OwnStyle): Promise<void> =>
   invoke<undefined>('own_style_set', { id, style });
 
-/** The entry's source (token, preview URL) and look; rejects `source-gone: ...` when the file is gone. */
-export async function ownOpen(id: string): Promise<{ info: SourceInfo; style: OwnStyle }> {
-  const raw = await invoke<{ info: SourceInfo; style: unknown }>('own_open', { id });
-  return { info: raw.info, style: normalizeOwnStyle(raw.style) };
+export const ownLinksSet = (id: string, links: readonly ReactionLink[]): Promise<void> =>
+  invoke<undefined>('own_links_set', { id, links });
+
+/** The entry's source (token, preview URL), look and links; rejects `source-gone: ...` when the file is gone. */
+export async function ownOpen(
+  id: string,
+): Promise<{ info: SourceInfo; style: OwnStyle; links: ReactionLink[] }> {
+  const raw = await invoke<{ info: SourceInfo; style: unknown; links?: unknown }>('own_open', {
+    id,
+  });
+  return {
+    info: raw.info,
+    style: normalizeOwnStyle(raw.style),
+    links: normalizeLinks(raw.links) ?? defaultLinks(),
+  };
 }

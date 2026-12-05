@@ -9,6 +9,7 @@ import {
 } from '../copy';
 import { declaredReactions, searchVisible, type Move, type ThemeItem } from '../model/library';
 import { OWN_DENSITY, type OwnStyle } from '../model/own';
+import type { ReactionLink } from '../model/reactions';
 import { saverFps } from '../model/power';
 import { themeRunState } from '../model/run-state';
 import {
@@ -29,6 +30,7 @@ import {
 import { ThemeView } from '../theme-view';
 import { append, clear, el, setAttr, setText } from './dom';
 import { icon, type IconName } from './icons';
+import { LinksEditor } from './links-editor';
 import { flipFrom, placeIndicator, duration, cssVar, reducedMotion } from './motion';
 import { privacyNote } from './privacy-note';
 import { Segmented, Swatches } from './converter/controls';
@@ -52,6 +54,7 @@ export interface LibraryActions {
   undoRemoveOwn(id: string): void;
   relinkOwn(id: string): void;
   setOwnStyle(id: string, patch: Partial<OwnStyle>): void;
+  setOwnLinks(id: string, links: ReactionLink[]): void;
 }
 
 const REACTIONS: readonly { id: ThemeReactionId; icon: IconName }[] = [
@@ -263,6 +266,14 @@ export class LibraryView {
   private lookCharset!: Segmented<OwnStyle['charset']>;
   private lookWeight!: Segmented<OwnStyle['weight']>;
   private lookFit!: Segmented<OwnStyle['fit']>;
+  private readonly linksEd = new LinksEditor({
+    change: (links) => {
+      const id = this.state?.selectedId;
+      if (id) this.actions.setOwnLinks(id, links);
+    },
+  });
+  private linksPushed: readonly ReactionLink[] | null = null;
+  private meterRaf = 0;
 
   // preview + peek
   private preview: ThemeView | null = null;
@@ -676,7 +687,8 @@ export class LibraryView {
       ),
     );
     this.buildLook();
-    this.drawer.append(head, sec, this.look, walls);
+    this.drawer.append(head, sec, this.linksEd.root, this.look, walls);
+    this.linksEd.root.hidden = true;
   }
 
   /** The look of an own card: the converter's palette, density, symbols, weight and fit. */
@@ -1110,6 +1122,7 @@ export class LibraryView {
 
   setPaused(paused: boolean): void {
     this.paused = paused;
+    if (this.state) this.renderLinks(this.state, selectedItem(this.state));
     this.preview?.setPaused(paused);
     this.peekView?.setPaused(paused);
     if (paused) this.hidePeek();
@@ -1387,7 +1400,35 @@ export class LibraryView {
     this.pauseSwitch.setAttribute('aria-checked', String(s.settings.pauseFullscreen));
     // Out of the tab order and the reading order while closed.
     this.renderLook(item);
+    this.renderLinks(s, item);
     this.drawer.inert = !drawerOpen(s) || s.clean;
+  }
+
+  /** The links of an own card, and the live meters while they can be seen. */
+  private renderLinks(s: AppState, item: ThemeItem | null): void {
+    const own = item?.own;
+    this.linksEd.root.hidden = !own;
+    if (item && own) {
+      this.linksEd.render(item.id, own.links, (row) => rowState(s.settings, row).checked);
+    }
+    const watch =
+      own !== undefined && !own.missing && drawerOpen(s) && !s.clean && s.tab === 'library';
+    this.watchMeters(watch && !this.paused);
+  }
+
+  /** One requestAnimationFrame loop while the drawer shows an own card; stopped otherwise. */
+  private watchMeters(on: boolean): void {
+    if (!on) {
+      cancelAnimationFrame(this.meterRaf);
+      this.meterRaf = 0;
+      return;
+    }
+    if (this.meterRaf) return;
+    const tick = (): void => {
+      this.linksEd.meter(this.preview?.liveSources() ?? null);
+      this.meterRaf = requestAnimationFrame(tick);
+    };
+    this.meterRaf = requestAnimationFrame(tick);
   }
 
   private syncPreview(s: AppState, prev: AppState | null): void {
@@ -1414,6 +1455,11 @@ export class LibraryView {
         if (this.previewKey === key) this.actions.themeError(err);
       });
     } else if (key === null) this.previewKey = null;
+    // The links apply on the next frame; no restart.
+    if (item?.own && this.linksPushed !== item.own.links) {
+      this.linksPushed = item.own.links;
+      view.setOwnLinks(item.id, item.own.links);
+    }
     view.setActive(s.tab === 'library' && item !== null && !missing && s.dialog === null);
     this.applyFps(s);
   }
