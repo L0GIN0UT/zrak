@@ -51,8 +51,8 @@ export const STORM_TO = 0.85;
 export const NEAR_N = 56;
 export const MID_N = 560;
 /** Share of each layer visible at rest and at full typing. */
-export const NEAR_REST = 0.12;
-export const MID_REST = 0.65;
+export const NEAR_REST = 0.16;
+export const MID_REST = 0.55;
 /** Fall speed (world units / s) at rest and at full typing; per streak x 0.85..1.15. */
 export const NEAR_SPEED: readonly [number, number] = [1.7, 3.6];
 export const MID_SPEED: readonly [number, number] = [0.95, 2.1];
@@ -147,6 +147,13 @@ export const BASS_BANDS = 6;
 export const RUMBLE_ATTACK_TC = 0.04;
 export const RUMBLE_RELEASE_TC = 0.45;
 export const AVG_TC = 0.5;
+
+// --- the backlit glow ---------------------------------------------------------------------------------
+/** The hidden light behind the grove: horizontal stretch of its glow, its radius, shaft bins, drips. */
+export const SRC_STRETCH = 1.35;
+export const SRC_R = 0.5;
+export const SHAFT_N = 128;
+export const DRIPS_N = 24;
 
 // --- the scene ------------------------------------------------------------------------------------------
 /** What the rain picks up from the light, scaled by the fog glow (see render). */

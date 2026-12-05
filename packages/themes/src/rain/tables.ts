@@ -58,6 +58,17 @@ export interface RainTables {
   readonly sPool: Float32Array;
   /** Crimson share of the light (high near the lamp, violet-blue at the edge of the fog). */
   readonly sWarmW: Float32Array;
+  /** Angular bin (0..SHAFT_N-1) of every cell as seen from the source, and its static shaft reach. */
+  readonly sAng: Uint8Array;
+  readonly sRay: Float32Array;
+  /** Per-frame shaft brightness by angular bin (0..1). */
+  readonly shaft: Float32Array;
+  /** Drips from the branches: world x / y of the origin, light there, phase seed. */
+  readonly dripX: Float32Array;
+  readonly dripY: Float32Array;
+  readonly dripL: Float32Array;
+  readonly dripP: Float32Array;
+  dripN: number;
   /** Per-column ray strength (0..1) that streaks the flash backdrop between the trunks. */
   readonly ray: Float32Array;
   /** Per-row hash 0..1 (drifting dashes in the reflection). */
@@ -145,7 +156,25 @@ function buildDrizzle(
 }
 
 /** Fills the static per-cell tables from the photograph layers. */
-function fillScene(t: RainTables, lat: Float32Array): void {
+/**
+ * Brightness of the light shafts by angle around the source (0..1): alternating lit and dim wedges.
+ * `shift` slides them sideways with the fog, `flicker` makes them breathe as billows pass (both 0 in calm).
+ */
+export function shaftTable(
+  out: Float32Array,
+  lat: Float32Array,
+  shift: number,
+  flicker: number,
+  time: number,
+): void {
+  const n = out.length;
+  for (let b = 0; b < n; b++) {
+    const v = lattice(lat, b * 0.2 + shift * 4, 7.7 + flicker * time * 0.5);
+    out[b] = smoothstep(0.3, 0.7, v);
+  }
+}
+
+function fillScene(t: RainTables, lat: Float32Array, seed: number): void {
   const { cols, rows, colX, rowY } = t;
   const a = sceneAssets();
   const level = baseLevel(cols);
@@ -173,24 +202,26 @@ function fillScene(t: RainTables, lat: Float32Array): void {
       t.sTrunk[i] = smoothstep(0.2, 0.6, raw);
       t.sOcc[i] = raw;
       t.bC[i] = areaSample(a.glow, u0, v0, u1, v1, tapsG);
-      const d = Math.hypot(x - lx, y - ly);
-      const lamp = Math.exp(-d / 0.2);
+      const dEl = Math.hypot((x - lx) / C.SRC_STRETCH, y - ly);
+      const lamp = Math.exp(-dEl / 0.35);
       t.sLamp[i] = lamp;
-      t.sCore[i] = Math.exp(-((d / 0.03) ** 2));
-      t.sWarmW[i] = smoothstep(0.06, 0.55, lamp) * 0.85;
+      t.sCore[i] = Math.exp(-((dEl / 0.07) ** 2));
       const back = 1 - smoothstep(H - 0.02, H + 0.05, y);
       t.sBack[i] = back;
       t.groundM[i] = 1 - back;
-      const spread = 0.09 + 0.4 * Math.max(0, y - H);
+      const spread = 0.14 + 0.5 * Math.max(0, y - H);
       const dx = (x - lx) / spread;
       t.sPool[i] = (1 - back) * Math.exp(-dx * dx) * (1 - 0.35 * smoothstep(H, 1, y));
     }
   }
-  // the body of the picture: a round halo with static fog noise, shadow wedges behind the trunks,
-  // a cool ambient fog that fades to black at the edges, and the trunks cut out of both
+  // the body of the picture: a broad backlit glow with static fog noise, long shadow wedges behind
+  // the trunks and branches, shafts that fan out from the source, a cool ambient fog that fades to
+  // black at the edges, and the trunks cut out of all of it
   const lcF = (lx / C.WORLD_W) * cols - 0.5;
   const lrF = ly * rows - 0.5;
-  const STEPS = 12;
+  const sh0 = new Float32Array(C.SHAFT_N);
+  shaftTable(sh0, lat, 0, 0, 0);
+  const TAU = Math.PI * 2;
   for (let r = 0; r < rows; r++) {
     const y = rowY[r] as number;
     const v = (r + 0.5) / rows;
@@ -198,32 +229,56 @@ function fillScene(t: RainTables, lat: Float32Array): void {
     for (let c = 0; c < cols; c++) {
       const i = r * cols + c;
       const x = colX[c] as number;
-      const d = Math.hypot(x - lx, y - ly);
+      const dEl = Math.hypot((x - lx) / C.SRC_STRETCH, y - ly);
       const u = (c + 0.5) / cols;
       const edge = smoothstep(0, 0.2, Math.min(u, 1 - u)) * edgeV;
-      const shaped = Math.pow(t.bC[i] as number, 1.25) * (0.15 + 0.85 * Math.exp(-d / 0.28));
-      t.sGlow[i] = Math.max(shaped, 0.12 * edge);
       let vis = 1;
-      if (d > 0.03) {
-        for (let k = 1; k < STEPS; k++) {
-          const f = k / STEPS;
+      const dc = Math.hypot(c - lcF, r - lrF);
+      if (dc > 2) {
+        const steps = Math.min(64, Math.max(8, Math.ceil(dc)));
+        for (let k = 1; k < steps; k++) {
+          const f = k / steps;
           const cc = Math.round(c + (lcF - c) * f);
           const rr = Math.round(r + (lrF - r) * f);
-          vis *= 1 - 0.5 * smoothstep(0.15, 0.7, t.sOcc[rr * cols + cc] as number);
+          vis *= 1 - 0.3 * smoothstep(0.15, 0.7, t.sOcc[rr * cols + cc] as number);
         }
-        if (vis < 0.12) vis = 0.12;
+        if (vis < 0.1) vis = 0.1;
       }
-      const noise = 0.9 + 0.2 * (lattice(lat, x * 6 + 3, y * 11 + 7) - 0.5) * 2;
-      const halo = 1.05 * Math.exp(-Math.pow(d / 0.26, 1.15)) * vis * noise;
-      const amb = 0.44 * edge * (0.5 + 0.9 * Math.pow(t.bB[i] as number, 0.7));
+      const bin =
+        Math.floor(((Math.atan2(y - ly, x - lx) + Math.PI) / TAU) * C.SHAFT_N) % C.SHAFT_N;
+      t.sAng[i] = bin;
+      const noise = 0.85 + 0.3 * (lattice(lat, x * 5 + 3, y * 9 + 7) - 0.5) * 2;
+      const haloRaw = 1.15 * Math.exp(-Math.pow(dEl / C.SRC_R, 1.25));
+      const halo = haloRaw * vis * noise;
+      const amb = 0.5 * edge * (0.5 + 0.9 * Math.pow(t.bB[i] as number, 0.7));
       const occ = smoothstep(0.1, 0.7, t.sOcc[i] as number);
       const open = 1 - Math.min(1, (t.sTrunk[i] as number) * 2);
       t.sBase[i] = Math.min(
         1,
-        Math.max(halo, amb) * (1 - 0.94 * occ) + 0.4 * Math.exp(-d / 0.07) * open,
+        Math.max(halo, amb) * (1 - 0.94 * occ) + 0.3 * Math.exp(-dEl / 0.08) * open,
       );
+      t.sRay[i] = Math.exp(-dEl / 0.9) * vis * (1 - 0.94 * occ) * edge;
+      t.sWarmW[i] = smoothstep(0.12, 0.6, haloRaw) * 0.95;
+      const lit = Math.pow(Math.min(1, haloRaw), 0.9) * (0.55 + 0.6 * (sh0[bin] as number));
+      t.sGlow[i] = Math.min(1, Math.max(0.14 * edge, lit * edge));
     }
   }
+  // drips: a few branch cells in the light that shed a drop now and then
+  let nd = 0;
+  for (let r = 4; r < rows - 14 && nd < C.DRIPS_N; r++) {
+    for (let c = 0; c < cols && nd < C.DRIPS_N; c++) {
+      const i = r * cols + c;
+      if ((t.sOcc[i] as number) < 0.3 || (t.sOcc[i] as number) > 0.75) continue;
+      if ((t.sGlow[i] as number) < 0.25) continue;
+      if (rand4(c, r, seed, 52) > 0.012) continue;
+      t.dripX[nd] = colX[c] as number;
+      t.dripY[nd] = rowY[r] as number;
+      t.dripL[nd] = t.sGlow[i] as number;
+      t.dripP[nd] = rand4(c, r, seed, 53);
+      nd++;
+    }
+  }
+  t.dripN = nd;
   t.groundFrom = Math.max(0, Math.floor(H * rows) - 1);
   // the rim light: a trunk cell whose neighbour towards the lamp is open fog
   const lc = Math.floor((lx / C.WORLD_W) * cols);
@@ -279,6 +334,14 @@ export function buildTables(
     sPool: f(),
     sWarmW: f(),
     ray: new Float32Array(cols),
+    sAng: new Uint8Array(n),
+    sRay: f(),
+    shaft: new Float32Array(C.SHAFT_N),
+    dripX: new Float32Array(C.DRIPS_N),
+    dripY: new Float32Array(C.DRIPS_N),
+    dripL: new Float32Array(C.DRIPS_N),
+    dripP: new Float32Array(C.DRIPS_N),
+    dripN: 0,
     rowHash: Float32Array.from({ length: rows }, (_, r) => rand4(r, 0, seed, 50)),
     gamma: buildGamma(),
     dzA: buildDrizzle(seed, 43, rows, C.DZ_A),
@@ -310,7 +373,7 @@ export function buildTables(
     rowGlyphs: new Uint16Array(cols),
     rowColors: new Uint8Array(cols * 3),
   };
-  fillScene(t, lat);
+  fillScene(t, lat, seed);
   return t;
 }
 

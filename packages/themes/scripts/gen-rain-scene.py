@@ -14,7 +14,7 @@ Layers written to the TypeScript module, all framed for the 168 x 74 reference g
   trunk   same size: occluders (trunks, branches, the bush) as 0..255, found by local log-contrast and
           by being darker than the fog around them.
   glow    GLOW_W x GLOW_H: the blurred light (where the air scatters; rain and mist show there).
-  LAMP_U / LAMP_V: the lamp (centroid of the brightest blob), shares of the width / height.
+  LAMP_U / LAMP_V: the hidden light source behind the grove, shares of the width / height.
   GROUND_V: where the wet ground starts, share of the height.
 """
 
@@ -38,7 +38,7 @@ SUPER = 4  # supersampling of the working copy per base texel
 # ----- tone --------------------------------------------------------------------------------------------------
 Y_FLOOR, Y_TOP, INK_GAMMA = 0.003, 0.9, 0.6
 GROUND_V = 0.835
-LAMP_UV = (0.518, 0.446)  # shares of the framed width / height
+LAMP_UV = (0.55, 0.62)  # the hidden light behind the grove: shares of the framed width / height
 TRUNK_SIGMA = 6.0  # texels: the neighbourhood a trunk is measured against
 TRUNK_LO, TRUNK_HI = 0.28, 0.75  # log-contrast (natural log of the luminance ratio) that maps to 0 .. 1
 
@@ -78,7 +78,7 @@ def load(src: Path) -> np.ndarray:
 def build(src: Path) -> dict:
     lin = load(src)
     Y = 0.2126 * lin[..., 0] + 0.7152 * lin[..., 1] + 0.0722 * lin[..., 2]
-    # the lamp: the disc beside the big trunk, measured on the photograph (the fog around it is blown out)
+    # the light source: a hidden lamp / moon low in the fog behind the trees, slightly off-centre (chosen, not measured)
     lamp_u, lamp_v = LAMP_UV
     # ink: a graded body (a power curve spreads the fog across the whole ramp)
     ink = np.clip((Y - Y_FLOOR) / (Y_TOP - Y_FLOOR), 0, 1) ** INK_GAMMA

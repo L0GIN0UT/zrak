@@ -24,7 +24,7 @@ pass the path to `scripts/gen-rain-scene.py`.
 | `base`             | 336 x 148 bytes | The scene as ink (2 texels per cell): the lit fog as a graded body, trunks as true black. |
 | `trunk`            | 336 x 148 bytes | Occluders (trunks, branches, undergrowth) found by local log-contrast: 255 = solid.       |
 | `glow`             | 84 x 37 bytes   | The blurred light: where the fog scatters (rain, mist and splashes show there).           |
-| `LAMP_U`, `LAMP_V` | numbers         | The lamp disc as shares of the width / height (measured on the photograph).               |
+| `LAMP_U`, `LAMP_V` | numbers         | The hidden light source behind the grove as shares of the width / height (chosen).        |
 | `GROUND_V`         | number          | Where the wet ground starts, share of the height.                                         |
 
 The rest (the radial halo shaping, the rim light on the trunks, the lamp's reflection pool, the flash

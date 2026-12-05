@@ -5,7 +5,7 @@ import type { ThemeSurface } from '../types';
 import * as C from './constants';
 import { lattice } from './noise';
 import { CH, wetAt, type RainState } from './state';
-import { ensureLut, ensureTables, type RainTables } from './tables';
+import { ensureLut, ensureTables, shaftTable, type RainTables } from './tables';
 
 const REF_ROWS = C.GRID.rows;
 
@@ -133,6 +133,8 @@ function drawScene(s: RainState, t: RainTables, st: Strike): void {
   const rimK = 0.3 * (1 - 0.6 * flash);
   const bill = 0.5 * storm;
   const fogOn = storm > 0.03;
+  shaftTable(t.shaft, lat, s.fogX, storm, time);
+  const { shaft, sAng, sRay } = t;
   const n1 = t.nzA;
   const n2 = t.nzB;
   const S1 = 3;
@@ -164,7 +166,10 @@ function drawScene(s: RainState, t: RainTables, st: Strike): void {
       b *= 1 + breath * (0.25 + 0.75 * lamp);
       b *= 1 - dip * (0.1 + 0.5 * (sCore[i] as number) + 0.2 * lamp);
       if (fogOn) b *= 1 + bill * (v - 0.5) * 2 * (0.3 + gl);
-      b *= lampDim * (1 - 0.3 * (1 - (wet[i] as number)));
+      const sh = shaft[sAng[i] as number] as number;
+      b = b * (0.72 + 0.56 * sh) + 0.16 * sh * (sRay[i] as number);
+      b *=
+        lampDim * (1 - 0.3 * (1 - (wet[i] as number))) * (1 - 0.8 * flash * (sTrunk[i] as number));
       b += (sRim[i] as number) * rimK;
       if (b > 0.88) b = 0.88 + (b - 0.88) * 0.4;
       const core = (sCore[i] as number) * (1 - Math.min(1, (sTrunk[i] as number) * 2));
@@ -281,7 +286,8 @@ function drawDrizzle(s: RainState, t: RainTables, light: number): void {
         gA * (dzA[rowA + (u & MW)] as number) + gB * (dzB[rowB + ((u + 97) & MW)] as number);
       if (d > 0) {
         bA[i] =
-          (bA[i] as number) + d * gain * (C.DRIZZLE_LIT + 7 * gl * (0.4 + gl)) * (wet[i] as number);
+          (bA[i] as number) +
+          d * gain * (C.DRIZZLE_LIT + 4.5 * gl * (0.4 + gl)) * (wet[i] as number);
       }
     }
   }
@@ -330,7 +336,7 @@ function drawStreaks(s: RainState, t: RainTables, light: number): void {
       const u = 1 - k / (n + 1);
       // near streaks always catch some light; the mid ones mostly where the air is lit
       const gl = sGlow[ri * cols + ci] as number;
-      const lit = (near ? 9 : 7) * gl * (0.4 + gl);
+      const lit = (near ? 6 : 4.5) * gl * (0.4 + gl);
       const v = peak * (dim ? 0.9 : 0.6) * u * (wet[ri * cols + ci] as number) * lit;
       if (v > 0.002) {
         splat(bA, cols, rows, fc, fr, v, false);
@@ -416,6 +422,23 @@ function drawSplashes(s: RainState, t: RainTables): void {
       v * 0.5,
       false,
     );
+  }
+}
+
+/** Drops that fall from a few branches in the light, one after another. */
+function drawDrips(s: RainState, t: RainTables, light: number): void {
+  const { cols, rows, bA, dripX, dripY, dripL, dripP } = t;
+  for (let k = 0; k < t.dripN; k++) {
+    const p = dripP[k] as number;
+    const ph = s.time * (0.32 + 0.3 * p) + p * 7;
+    const f = ph - Math.floor(ph);
+    if (f > 0.55) continue;
+    const fall = f / 0.55;
+    const x = (dripX[k] as number) + s.sinA * fall * 0.06;
+    const y = (dripY[k] as number) + fall * fall * 0.22;
+    const v = (0.5 + 1.4 * (dripL[k] as number)) * light * (1 - 0.5 * fall);
+    splat(bA, cols, rows, (x / C.WORLD_W) * cols - 0.5, y * rows - 0.5, v, false);
+    splat(bA, cols, rows, (x / C.WORLD_W) * cols - 0.5, (y - 0.012) * rows - 0.5, v * 0.5, false);
   }
 }
 
@@ -719,6 +742,7 @@ export function renderRain(s: RainState, surface: ThemeSurface, fx: MutableEffec
   drawStreaks(s, t, light);
   drawRipples(s, t);
   drawSplashes(s, t);
+  drawDrips(s, t, light);
   drawUmbrella(s, t, light);
   drawBolt(s, t, st);
   compose(t, s.tanA, glyphs, colors);

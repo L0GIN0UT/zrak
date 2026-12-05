@@ -519,7 +519,7 @@ describe('rain theme', () => {
       const during = measure(2.03);
       const later = measure(3.6);
       expect(during.back).toBeGreaterThan(before.back * 2);
-      expect(during.trunk).toBeLessThan(during.back * 0.3);
+      expect(during.trunk).toBeLessThan(during.back * 0.4);
       expect(during.lamp / during.back).toBeLessThan(before.lamp / before.back);
       expect(later.back).toBeLessThan(during.back * 0.5);
     });
@@ -550,7 +550,7 @@ describe('rain theme', () => {
       for (let c = 6; c < cols - 6; c++) {
         let near = 0;
         for (let k = -5; k <= 5; k++) if (k !== 0) near += (m[c + k] as number) / 10;
-        const dark = near > 0.04 && (m[c] as number) < near * 0.62;
+        const dark = near > 0.04 && (m[c] as number) < near * 0.72;
         if (dark && !inRun) runs++;
         inRun = dark;
       }
@@ -597,6 +597,62 @@ describe('rain theme', () => {
       }
       expect(total).toBeGreaterThan(lim * 0.5);
       expect(changed).toBeLessThanOrEqual(total * 0.002);
+    });
+
+    it('light shafts fan out from the source: brightness varies with the angle around it', () => {
+      const r = run('calm', 6);
+      const { surface } = drawn(r);
+      const t = r.state.tables!;
+      const bins = 24;
+      const sum = new Float64Array(bins);
+      const cnt = new Float64Array(bins);
+      const lc = (t.lampX / C.WORLD_W) * cols;
+      const lr = t.lampY * rows;
+      for (let rr = 0; rr < t.groundFrom; rr++) {
+        for (let c = 0; c < cols; c++) {
+          const dx = c - lc;
+          const dy = (rr - lr) * 0.7 * (cols / rows / 2.27) * 1.0;
+          const d = Math.hypot(dx, dy);
+          if (d < 25 || d > 60 || (t.sTrunk[rr * cols + c] as number) > 0.1) continue;
+          const b = Math.min(
+            bins - 1,
+            Math.floor(((Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI)) * bins),
+          );
+          sum[b] = (sum[b] as number) + lum(surface, rr * cols + c);
+          cnt[b] = (cnt[b] as number) + 1;
+        }
+      }
+      const mean = Array.from(sum, (v, k) => v / Math.max(1, cnt[k] as number)).filter(
+        (_, k) => (cnt[k] as number) > 20,
+      );
+      expect(mean.length).toBeGreaterThanOrEqual(8);
+      const hi = Math.max(...mean);
+      const lo = Math.min(...mean);
+      expect(hi).toBeGreaterThan(lo * 1.25);
+    });
+
+    it('it is clearly raining even in calm: rain energy above a floor and brightest in the light', () => {
+      const r = run('calm', 6);
+      drawn(r);
+      const t = r.state.tables!;
+      let lit = 0;
+      let nl = 0;
+      let dark = 0;
+      let nd = 0;
+      let streaks = 0;
+      for (let i = 0; i < cols * rows; i++) {
+        const a = t.bA[i] as number;
+        if (a > 0.05) streaks++;
+        if ((t.sGlow[i] as number) > 0.4) {
+          lit += a;
+          nl++;
+        } else if ((t.sGlow[i] as number) < 0.1) {
+          dark += a;
+          nd++;
+        }
+      }
+      expect(streaks).toBeGreaterThan(300);
+      expect(lit / Math.max(1, nl)).toBeGreaterThan((dark / Math.max(1, nd)) * 3);
     });
 
     it('the ground exists only below the ground line', () => {

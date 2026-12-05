@@ -525,7 +525,7 @@ export function updateRain(s: RainState, input: ThemeInput, dt: number): void {
   s.fall1 += byTyping(C.DRIZZLE_SPEED, ty) * dt;
   s.fall2 += byTyping(C.DRIZZLE_SPEED, ty) * 0.8 * dt;
   s.mistT += dt;
-  s.fogX += (0.012 + 0.12 * s.storm) * s.windSign * dt;
+  s.fogX += 0.12 * s.storm * s.windSign * dt;
 
   // --- pointer: critically damped follow of the clamped cursor, umbrella presence ---------------------
   const rawX = finiteOr(input.pointerX, 3);
