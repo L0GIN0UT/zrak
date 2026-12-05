@@ -185,6 +185,7 @@ export class Swatches<T extends string> {
         class: 'sw',
         role: 'radio',
         'aria-checked': 'false',
+        'data-palette': item.value,
       });
       b.append(strip, item.label);
       b.addEventListener('click', () => {

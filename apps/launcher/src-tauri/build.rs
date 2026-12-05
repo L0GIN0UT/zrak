@@ -37,6 +37,7 @@ const APP_COMMANDS: &[&str] = &[
     "convert_push",
     "convert_finish",
     "convert_cancel",
+    "convert_free_space",
 ];
 
 /// What only a spike build adds: diagnostics, the transport spike and the converter check (which
@@ -66,6 +67,7 @@ const SPIKE_EXTRA_COMMANDS: &[&str] = &[
     "convcheck_spec",
     "convcheck_source",
     "convcheck_output",
+    "convcheck_dump",
     "convcheck_report",
 ];
 

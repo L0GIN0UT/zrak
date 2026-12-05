@@ -98,7 +98,7 @@ pub fn build(app: &App) -> tauri::Result<()> {
                         eprintln!("asci-launcher: tray stop dropped: {e}");
                     }
                 },
-                QUIT => lifecycle::quit,
+                QUIT => lifecycle::quit_requested,
                 _ => return,
             };
             let handle = app.clone();

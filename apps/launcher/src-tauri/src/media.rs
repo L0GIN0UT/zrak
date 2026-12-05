@@ -21,6 +21,7 @@ use tauri::{
     Window, WindowEvent,
 };
 
+use crate::disk;
 use crate::export::ExportFormat;
 use crate::ffmpeg::FfmpegManager;
 use crate::util::{lock, CmdResult};
@@ -587,6 +588,11 @@ pub async fn convert_pick_output(
             let mut dlg = rfd::FileDialog::new()
                 .set_parent(&window)
                 .set_file_name(name_in_dialog.clone());
+            // The folder the page's "free space" warning talks about (the user may navigate away,
+            // the real answer is asked again for the picked output).
+            if let Some(dir) = disk::default_folder(format) {
+                dlg = dlg.set_directory(dir);
+            }
             if let Some(ext) = format.extension() {
                 dlg = dlg.add_filter(labels.output.clone(), &[ext]);
             }
@@ -639,6 +645,25 @@ pub async fn convert_pick_output(
     })
     .await
     .map_err(|e| err("internal", e))?
+}
+
+/// Bytes free on the drive of an output the user picked (`output_token`) or, before that, on the
+/// drive of the folder the save dialog opens in (`format` decides which). `None` when unknown.
+#[tauri::command]
+pub async fn convert_free_space(
+    library: State<'_, Library>,
+    output_token: Option<String>,
+    format: Option<ExportFormat>,
+) -> CmdResult<Option<u64>> {
+    let dir = match output_token {
+        Some(token) => library
+            .output(&token)
+            .and_then(|e| e.path.parent().map(Path::to_path_buf)),
+        None => format.and_then(disk::default_folder),
+    };
+    tauri::async_runtime::spawn_blocking(move || dir.and_then(|d| disk::free_bytes(&d)))
+        .await
+        .map_err(|e| err("internal", e))
 }
 
 #[tauri::command]

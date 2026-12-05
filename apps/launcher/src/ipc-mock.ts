@@ -4,7 +4,7 @@
  * behind `import.meta.env.DEV` and never reaches a production build.
  *
  * Query options: `monitors=1|2`, `fail=1` (wallpaper attach fails), `run=wallpaper|window`,
- * `dialog=1` (opens the close dialog), `typing=off`, `sound=on` (sound and typing switched on), `firstrun=1` (first-run card), `empty=1` is not supported (themes come from
+ * `dialog=1` (opens the close dialog), `dialog=export` (the "export is running" dialog), `typing=off`, `sound=on` (sound and typing switched on), `firstrun=1` (first-run card), `empty=1` is not supported (themes come from
  * the real registry).
  */
 import {
@@ -151,6 +151,12 @@ export function installMock(): void {
     }
   });
 
+  if (q.get('dialog') === 'export') {
+    // The "export is running" question (use with `cv=exporting`, which starts the dev export).
+    setTimeout(() => {
+      window.__asciEmit?.({ type: 'close-requested', themes: [], id: 2, export: true });
+    }, 2500);
+  }
   if (q.get('dialog') === '1') {
     setTimeout(() => {
       window.__asciEmit?.({ type: 'close-requested', themes: ['Глаз — фото'], id: 1 });

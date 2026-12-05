@@ -255,7 +255,7 @@ export type ShellEvent =
   | { type: 'runtime'; snapshot: Snapshot }
   | { type: 'settings'; settings: Settings }
   | { type: 'window'; maximized: boolean }
-  | { type: 'close-requested'; themes: string[]; id: number }
+  | { type: 'close-requested'; themes: string[]; id: number; export?: boolean; quit?: boolean }
   | { type: 'monitors'; monitors: MonitorInfo[] }
   | { type: 'wallpaper-failed'; themeId: string; monitor: number | null }
   | { type: 'monitor-lost'; themeId: string; monitor: number | null }

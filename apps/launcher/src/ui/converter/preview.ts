@@ -317,6 +317,46 @@ export class Preview {
     if (playing) this.invalidate();
   };
 
+  /**
+   * The picture as the export would draw it: the same renderer, style and source, at exactly
+   * `width` x `height` (top-down RGBA). The end-to-end check compares these bytes with an exported
+   * file; the on-screen state is restored afterwards.
+   */
+  captureAt(width: number, height: number, alpha: boolean, time: number): Uint8Array | null {
+    const r = this.renderer;
+    if (!r || this.disposed) return null;
+    try {
+      r.setOutput({ width, height, alpha });
+      if (this.sourceDirty) {
+        r.updateSource();
+        this.sourceDirty = false;
+      }
+      r.draw(time);
+      const bytes = new Uint8Array(width * height * 4);
+      r.readPixelsInto(bytes);
+      return bytes;
+    } catch (err) {
+      this.fail(err);
+      return null;
+    } finally {
+      try {
+        if (this.alphaMode) {
+          r.setOutput({
+            width: Math.max(1, this.lastW),
+            height: Math.max(1, this.lastH),
+            alpha: true,
+          });
+        } else {
+          r.setOutput(null);
+          r.resize(Math.max(1, this.lastW), Math.max(1, this.lastH));
+        }
+      } catch (err) {
+        this.fail(err);
+      }
+      this.invalidate();
+    }
+  }
+
   private blitAlpha(r: Renderer): void {
     const ctx = this.flatCtx;
     if (!ctx) return;

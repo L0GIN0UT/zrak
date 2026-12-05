@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatBytes,
+  formatBytesRange,
   formatDims,
   formatDuration,
   formatEta,
@@ -29,28 +30,44 @@ describe('formatDuration', () => {
 
 describe('formatBytes', () => {
   it('writes decimal megabytes and gigabytes with a comma', () => {
-    expect(formatBytes(600_000)).toBe('0,6 МБ');
-    expect(formatBytes(24_400_000)).toBe('24 МБ');
-    expect(formatBytes(6_000_000_000)).toBe('6,0 ГБ');
-    expect(formatBytes(26_900_000_000)).toBe('26,9 ГБ');
+    expect(formatBytes(600_000)).toBe('0,6 МБ');
+    expect(formatBytes(24_400_000)).toBe('24 МБ');
+    expect(formatBytes(6_000_000_000)).toBe('6,0 ГБ');
+    expect(formatBytes(26_900_000_000)).toBe('26,9 ГБ');
   });
   it('never says 0,0 and gives nothing for an unknown size', () => {
-    expect(formatBytes(100)).toBe('0,1 МБ');
+    expect(formatBytes(100)).toBe('0,1 МБ');
     expect(formatBytes(Number.NaN)).toBe('');
     expect(formatBytes(-1)).toBe('');
   });
 });
 
+describe('formatBytesRange', () => {
+  it('shows one figure while the estimate is tight', () => {
+    expect(formatBytesRange(24_000_000, 20_000_000, 28_000_000)).toBe('24 МБ');
+  });
+  it('shows a range with one unit when low and high are far apart', () => {
+    expect(formatBytesRange(50_000_000, 30_000_000, 80_000_000)).toBe('30–80 МБ');
+    expect(formatBytesRange(1_300_000_000, 900_000_000, 1_600_000_000)).toBe('0,9–1,6 ГБ');
+    expect(formatBytesRange(3_000_000, 1_000_000, 8_000_000)).toBe('1,0–8,0 МБ');
+  });
+  it('falls back to the single figure when the ends print the same or are garbage', () => {
+    expect(formatBytesRange(5e6, 4.96e6, 5.04e6)).toBe(formatBytes(5e6));
+    expect(formatBytesRange(5e6, Number.NaN, 8e6)).toBe(formatBytes(5e6));
+    expect(formatBytesRange(5e6, 9e6, 3e6)).toBe(formatBytes(5e6));
+  });
+});
+
 describe('formatEta', () => {
   it('rounds to a readable unit', () => {
-    expect(formatEta(0.2)).toBe('≈ 1 с');
-    expect(formatEta(8)).toBe('≈ 8 с');
-    expect(formatEta(190)).toBe('≈ 3 мин');
-    expect(formatEta(4320)).toBe('≈ 1 ч 12 мин');
-    expect(formatEta(7199)).toBe('≈ 2 ч');
+    expect(formatEta(0.2)).toBe('≈ 1 с');
+    expect(formatEta(8)).toBe('≈ 8 с');
+    expect(formatEta(190)).toBe('≈ 3 мин');
+    expect(formatEta(4320)).toBe('≈ 1 ч 12 мин');
+    expect(formatEta(7199)).toBe('≈ 2 ч');
   });
   it('can drop the approximation sign and tolerates garbage', () => {
-    expect(formatEta(14, false)).toBe('14 с');
+    expect(formatEta(14, false)).toBe('14 с');
     expect(formatEta(Number.NaN)).toBe('');
   });
 });
@@ -61,10 +78,10 @@ describe('dims, fps, frames, percent', () => {
     expect(formatDims(7680, 4320, true)).toBe('7680 × 4320');
   });
   it('formats rates', () => {
-    expect(formatFps(30)).toBe('30 к/с');
-    expect(formatFps(29.97)).toBe('29,97 к/с');
-    expect(formatFps(23.976)).toBe('23,98 к/с');
-    expect(formatFps(1)).toBe('1 к/с');
+    expect(formatFps(30)).toBe('30 к/с');
+    expect(formatFps(29.97)).toBe('29,97 к/с');
+    expect(formatFps(23.976)).toBe('23,98 к/с');
+    expect(formatFps(1)).toBe('1 к/с');
     expect(formatFps(0)).toBe('');
   });
   it('declines frames', () => {

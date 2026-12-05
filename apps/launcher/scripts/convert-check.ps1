@@ -9,11 +9,11 @@ the screen, never touches windows other than the check's own, never plays sound,
 Native dialogs cannot be driven unattended: pick-source / pick-output / drop are NOT covered here
 (see the report for the manual step).
 
-  -Scenario formats | edge | cancel | exit | kill | folder | source | preview | all
+  -Scenario formats | calibrate | edge | cancel | exit | kill | folder | source | preview | screen | all
 #>
 param(
   [Parameter(Mandatory)][string]$Exe,
-  [ValidateSet('formats', 'calibrate', 'edge', 'cancel', 'exit', 'kill', 'folder', 'source', 'preview', 'all')][string]$Scenario = 'all',
+  [ValidateSet('formats', 'calibrate', 'edge', 'cancel', 'exit', 'kill', 'folder', 'source', 'preview', 'screen', 'all')][string]$Scenario = 'all',
   [int]$TimeoutSec = 600,
   [string[]]$Only = @()
 )
@@ -59,7 +59,9 @@ function Invoke-Check($Scenarios, [scriptblock]$OnNote = $null, [bool]$KillOnNot
   $id = [guid]::NewGuid().ToString('N').Substring(0, 8)
   $specPath = Join-Path $tmp "convcheck-spec-$id.json"
   $resultPath = Join-Path $tmp "convcheck-result-$id.json"
-  Write-Utf8 $specPath (@{ scenarios = @($Scenarios) } | ConvertTo-Json -Depth 8)
+  $specBody = @{ scenarios = @($Scenarios) }
+  if ($script:windowSize) { $specBody.window = $script:windowSize }
+  Write-Utf8 $specPath ($specBody | ConvertTo-Json -Depth 8)
   $app = Start-Process -FilePath $Exe -ArgumentList '--convert-check', "`"$resultPath`"", '--convert-check-spec', "`"$specPath`"" -PassThru
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $script:peakByName = @{}
@@ -335,6 +337,43 @@ function Run-Source {
   Add-Row 'source-deleted-mid-export' @{ scenario = 'source'; sourceDeleted = $info.deleted; deleteError = $info.error; outcome = $r.outcome.kind; code = $r.outcome.code; message = $r.outcome.message; ffmpegLeft = (Ffmpeg-Count) }
 }
 
+# The REAL converter screen driven by the check command: the source and the output come from the
+# command instead of the native dialogs; everything else (preview over asciprev, a click on a palette
+# and a target, the Export path, free space, shared memory, ffmpeg) is the screen's own code.
+# Photos are compared byte for byte with what the preview showed at the same size.
+function Run-Screen {
+  $script:windowSize = @{ width = 1280; height = 800 }
+  $photo = Join-Path $work 'photo.png'
+  & ffmpeg -v error -y -f lavfi -i 'testsrc2=size=1600x900:rate=1' -frames:v 1 $photo
+  if ($LASTEXITCODE -ne 0) { throw 'photo generation failed' }
+  $clip = New-Clip 'screen-clip.mp4' @('-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30') 3
+  $rows = @(
+    @{ id = 'screen-photo-png'; src = $photo; target = 'still'; palette = 'amber'; fmt = 'png'; ext = '.png'; w = 1600; h = 900; alpha = $false },
+    @{ id = 'screen-photo-png-alpha'; src = $photo; target = 'stillAlpha'; palette = 'crimson'; fmt = 'png'; ext = '.png'; w = 1600; h = 900; alpha = $true },
+    @{ id = 'screen-photo-jpg'; src = $photo; target = 'stillJpg'; palette = 'mono'; fmt = 'jpg'; ext = '.jpg'; w = 1600; h = 900; alpha = $false },
+    @{ id = 'screen-video-mp4'; src = $clip; target = 'reels'; palette = 'amber'; fmt = 'mp4'; ext = '.mp4'; w = 1080; h = 1920; alpha = $false }
+  )
+  if ($Only.Count -gt 0) { $rows = @($rows | Where-Object { $_.id -in $Only }) }
+  $scen = foreach ($r in $rows) { @{ id = $r.id; kind = 'screen'; source = $r.src; output = (Out-For $r.id $r.ext); target = $r.target; palette = $r.palette; seekSec = $(if ($r.fmt -eq 'mp4') { 1 } else { 0 }) } }
+  $run = Invoke-Check $scen
+  $script:windowSize = $null
+  foreach ($r in $rows) {
+    $res = $run.result.results | Where-Object { $_.id -eq $r.id }
+    $out = Out-For $r.id $r.ext
+    $v = $null
+    if ($res.endedAs -eq 'done') {
+      if ($r.fmt -eq 'mp4') {
+        $v = Test-Output @{ path = $out; format = 'mp4'; frames = 90; fps = 30; width = $r.w; height = $r.h; audio = $true; counter = $false; alpha = $false; startSec = 0 }
+      } else {
+        $v = Test-Output @{ path = $out; format = $r.fmt; frames = 1; fps = 1; width = $r.w; height = $r.h; audio = $false; alpha = $r.alpha; previewDump = $res.previewDump }
+      }
+    }
+    $previewOk = [bool]($res.preview -and $res.preview.ink -gt 0.02 -and $res.preview.colours -gt 8)
+    Add-Row $r.id @{ scenario = 'screen'; opened = $res.openedAs; ended = $res.endedAs; error = $res.error; failText = $res.failText; doneText = $res.doneText; previewInk = $res.preview.ink; previewColours = $res.preview.colours; previewShowsAscii = $previewOk; previewStable = ($res.previewStable.equal); exportMs = [math]::Round($res.exportMs); ok = ($v -and $v.ok -and $previewOk); failed = (Failed-Checks $v); facts = $v.facts }
+    if ($res.previewDump) { Remove-Item $res.previewDump -ErrorAction SilentlyContinue }
+  }
+}
+
 function Run-Preview {
   $long = Join-Path $work 'tenmin.mp4'
   if (-not (Test-Path $long)) {
@@ -359,7 +398,8 @@ try {
     'folder' { Run-Folder }
     'source' { Run-Source }
     'preview' { Run-Preview }
-    'all' { Run-Formats; Run-Edge; Run-Cancel; Run-Exit; Run-Kill; Run-Folder; Run-Source; Run-Preview }
+    'screen' { Run-Screen }
+    'all' { Run-Formats; Run-Edge; Run-Cancel; Run-Exit; Run-Kill; Run-Folder; Run-Source; Run-Preview; Run-Screen }
   }
   $report | ConvertTo-Json -Depth 8
 } finally {

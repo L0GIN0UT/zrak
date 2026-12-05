@@ -82,7 +82,7 @@ describe('sizes', () => {
 describe('targets', () => {
   it('lists video targets and still targets', () => {
     expect(targetsFor('video').map((t) => t.id)).toEqual(['reels', 'youtube', 'overlay', 'gif']);
-    expect(targetsFor('image').map((t) => t.id)).toEqual(['still', 'stillAlpha']);
+    expect(targetsFor('image').map((t) => t.id)).toEqual(['still', 'stillAlpha', 'stillJpg']);
   });
   it('maps each target to a format with the right fit and alpha', () => {
     expect(targetById('video', 'reels')).toMatchObject({
@@ -209,7 +209,9 @@ describe('choice to spec', () => {
     const c = initialChoice(src);
     expect(c).toMatchObject({ targetId: 'still', fps: 1, startSec: 0, endSec: 0 });
     expect(buildSpec(src, c)).toMatchObject({
-      format: 'png-sequence',
+      format: 'png',
+      alpha: false,
+      decodeMaxSide: 4096,
       fps: 1,
       startSec: 0,
       endSec: 0,
@@ -217,6 +219,15 @@ describe('choice to spec', () => {
       width: 3840,
       height: 2880,
     });
+  });
+  it('exports a photo as one PNG (alpha as the target says) or one JPG', () => {
+    const src = photo();
+    const alpha = buildSpec(src, withTarget(src, initialChoice(src), 'stillAlpha'));
+    expect(alpha).toMatchObject({ format: 'png', alpha: true });
+    const jpg = buildSpec(src, withTarget(src, initialChoice(src), 'stillJpg'));
+    expect(jpg.format).toBe('jpg');
+    expect('alpha' in jpg).toBe(false);
+    expect([alpha, jpg].every((s) => !s.keepAudio && s.endSec === 0 && s.fps === 1)).toBe(true);
   });
   it('handles an 8K, 3-hour, 1 fps worst case', () => {
     const src = video({ width: 7680, height: 4320, fps: 1, durationSec: 10_800 });
@@ -234,6 +245,7 @@ describe('suggested name', () => {
     );
     expect(suggestedFileName('a', targetById('video', 'overlay'))).toBe('a_ascii.mov');
     expect(suggestedFileName('x', targetById('image', 'still'))).toBe('x_ascii.png');
+    expect(suggestedFileName('x', targetById('image', 'stillJpg'))).toBe('x_ascii.jpg');
   });
   it('shortens a 300-character name and removes forbidden characters', () => {
     const name = suggestedFileName(`a:b${'я'.repeat(300)}`, targetById('video', 'gif'));

@@ -4,7 +4,7 @@
  * clip (`mock-assets/clip.webm`: 640x360, 4 s, 30 fps, with sound), runs the real export loop over
  * simulated pull / push calls and calls the screen's own `FrameRenderer` for every frame.
  *
- * Query options: `source=image` (a generated picture instead of the clip), `fail=export` (the
+ * Query options: `free=<GB>` (free space reported for the target drive, default 180), `source=image` (a generated picture instead of the clip), `fail=export` (the
  * export fails half way), `slow=1` (a quarter of the speed), `fail=pick` (the pick is refused).
  * `window.__asciMockDrop()` simulates dropping a file.
  */
@@ -20,7 +20,7 @@ import clipUrl from './mock-assets/clip.webm?url';
 import { estimateExport } from './estimate';
 import { runExportLoop, type LoopIo } from './export-loop';
 import { ProgressMeter } from './progress';
-import { BackendError, exactFps, frameCount, normalizeSize } from './spec';
+import { BackendError, exactFps, extensionOf, frameCount, normalizeSize } from './spec';
 
 const CLIP = { width: 640, height: 360, fps: 30, frames: 120, durationSec: 4 };
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -104,22 +104,19 @@ export function createMockBackend(): ConverterBackend {
     },
     async pickOutput(suggestedName, format) {
       await sleep(100);
-      const ext =
-        format === 'mp4'
-          ? '.mp4'
-          : format === 'prores4444'
-            ? '.mov'
-            : format === 'gif'
-              ? '.gif'
-              : '';
+      const ext = extensionOf(format);
       const stem = suggestedName.replace(/\.[^.]+$/, '');
       return {
         token: `mock-out-${++counter}`,
-        name: `${stem}${ext}`,
+        name: ext ? `${stem}.${ext}` : stem,
         folder: 'C:\\Users\\mock\\Videos',
       };
     },
     estimate: (spec) => estimateExport(spec),
+    freeSpace() {
+      const free = Number(q.get('free') ?? 180);
+      return Promise.resolve(Number.isFinite(free) && free >= 0 ? free * 1e9 : null);
+    },
     async start(
       spec: ExportSpec,
       renderer: FrameRenderer,

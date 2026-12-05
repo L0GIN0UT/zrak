@@ -18,6 +18,23 @@ const base = (format: ExportFormat, over: Partial<Spec> = {}): Spec => ({
 
 const FORMATS: ExportFormat[] = ['mp4', 'prores4444', 'png-sequence', 'gif'];
 
+describe('estimateExport for a picture', () => {
+  for (const f of ['png', 'jpg'] as const) {
+    it(`${f}: one frame, a size range around the estimate`, () => {
+      const e = estimateExport(base(f, { fps: 1, endSec: 1 }));
+      expect(e.bytes).toBeGreaterThan(0);
+      expect(e.bytesLow).toBeLessThanOrEqual(e.bytes);
+      expect(e.bytesHigh).toBeGreaterThanOrEqual(e.bytes);
+      expect(e.seconds).toBeLessThan(10);
+    });
+  }
+  it('a jpg is smaller than a png of the same size', () => {
+    const png = estimateExport(base('png', { fps: 1, endSec: 1 })).bytes;
+    const jpg = estimateExport(base('jpg', { fps: 1, endSec: 1 })).bytes;
+    expect(jpg).toBeLessThan(png);
+  });
+});
+
 describe('estimateExport', () => {
   it('grows with length, pixels and frame rate, for every format', () => {
     for (const f of FORMATS) {

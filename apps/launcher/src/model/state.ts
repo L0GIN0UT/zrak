@@ -20,7 +20,12 @@ import { DEFAULT_SETTINGS } from './settings-model';
 
 export type Tab = 'library' | 'converter' | 'settings';
 
-export type DialogState = null | { kind: 'close'; themes: string[] };
+/**
+ * `close`: closing the launcher while wallpapers run. `export`: closing (or quitting from the tray,
+ * `quit`) while an export runs.
+ */
+export type DialogState =
+  null | { kind: 'close'; themes: string[] } | { kind: 'export'; quit: boolean };
 
 export interface AppState {
   tab: Tab;

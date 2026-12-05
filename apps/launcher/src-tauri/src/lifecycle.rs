@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, RunEvent, Window, WindowEvent};
 
 use crate::commands::{hwnd_from, on_main};
+use crate::export;
 use crate::runs::{self, Run, RunKind, Runs};
 use crate::settings::{CloseAction, Settings, SettingsStore, Switches};
 use crate::stats::StatsStore;
@@ -483,15 +484,39 @@ pub fn spawn_monitor(app: AppHandle) {
     }
 }
 
-/// Quits the app (tray: "Quit"); the wallpapers are put away in the exit handler.
+/// Quits the app; the wallpapers are put away in the exit handler.
 pub fn quit(app: &AppHandle) {
     QUITTING.store(true, Ordering::Relaxed);
     app.exit(0);
 }
 
+/// Tray "Quit": quits at once, unless an export is running. Then the launcher is shown with the
+/// "export is running" question (wait, cancel it and quit, or stay); quitting kills the export and
+/// throws its partial file away, so the user decides.
+pub fn quit_requested(app: &AppHandle) {
+    if QUITTING.load(Ordering::Relaxed) || !export::is_running(app) {
+        quit(app);
+        return;
+    }
+    show_main(app);
+    let settings = app.state::<SettingsStore>().get();
+    ask_page(
+        app,
+        &[],
+        &settings,
+        Ask {
+            export: true,
+            quit: true,
+        },
+    );
+}
+
 /// After a theme window closed: leaves if the launcher was closed and nothing runs any more.
 pub fn quit_if_nothing_left(app: &AppHandle) {
-    if EXIT_WHEN_IDLE.load(Ordering::SeqCst) && app.state::<Runs>().is_empty() {
+    if EXIT_WHEN_IDLE.load(Ordering::SeqCst)
+        && app.state::<Runs>().is_empty()
+        && !export::is_running(app)
+    {
         quit(app);
     }
 }
@@ -524,6 +549,8 @@ pub enum CloseStep {
     Allow,
     /// Ask the page (wallpapers run and the question is on).
     Ask,
+    /// Ask the page about the running export (always asked: closing would destroy its output).
+    AskExport,
     /// Hide the window, the app lives on in the tray.
     Hide,
     Quit,
@@ -535,8 +562,15 @@ pub fn close_step(
     windows: bool,
     settings: &Settings,
     quitting: bool,
+    exporting: bool,
 ) -> CloseStep {
-    if quitting || (!wallpapers && !windows) {
+    if quitting {
+        return CloseStep::Allow;
+    }
+    if exporting {
+        return CloseStep::AskExport;
+    }
+    if !wallpapers && !windows {
         return CloseStep::Allow;
     }
     if !wallpapers {
@@ -562,9 +596,19 @@ fn on_launcher_close_request(app: &AppHandle) -> CloseStep {
         windows,
         &settings,
         QUITTING.load(Ordering::Relaxed),
+        export::is_running(app),
     );
     match step {
         CloseStep::Allow => {}
+        CloseStep::AskExport => ask_page(
+            app,
+            &[],
+            &settings,
+            Ask {
+                export: true,
+                quit: false,
+            },
+        ),
         CloseStep::Ask => {
             let mut names: Vec<String> = all
                 .iter()
@@ -573,7 +617,7 @@ fn on_launcher_close_request(app: &AppHandle) -> CloseStep {
                 .collect();
             names.sort();
             names.dedup();
-            ask_page(app, &names, &settings);
+            ask_page(app, &names, &settings, Ask::default());
         }
         CloseStep::Hide => {
             if !wallpapers {
@@ -614,15 +658,31 @@ pub fn close_ack(id: u64) {
     CLOSE_ACKED.fetch_max(id, Ordering::SeqCst);
 }
 
+/// Which question the page is asked on close.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Ask {
+    /// An export is running (the page offers wait / cancel it and close / stay).
+    export: bool,
+    /// The way out is "quit the app" (the tray entry), not just closing the window.
+    quit: bool,
+}
+
 /// Asks the page what to do on close; when it does not acknowledge in time (not loaded yet, hung,
 /// crashed) the saved answer is applied, so the window always reacts.
-fn ask_page(app: &AppHandle, names: &[String], settings: &Settings) {
+fn ask_page(app: &AppHandle, names: &[String], settings: &Settings, ask: Ask) {
     let id = CLOSE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     emit_main(
         app,
-        &serde_json::json!({ "type": "close-requested", "themes": names, "id": id }),
+        &serde_json::json!({
+            "type": "close-requested", "themes": names, "id": id,
+            "export": ask.export, "quit": ask.quit
+        }),
     );
-    let step = fallback_step(settings);
+    let step = if ask.quit {
+        CloseStep::Quit
+    } else {
+        fallback_step(settings)
+    };
     let handle = app.clone();
     let spawned = std::thread::Builder::new()
         .name("close-ack".into())
@@ -857,21 +917,44 @@ mod tests {
     #[test]
     fn closing_the_launcher_follows_what_runs_and_the_settings() {
         let ask = Settings::default();
-        assert_eq!(close_step(false, false, &ask, false), CloseStep::Allow);
         assert_eq!(
-            close_step(true, true, &ask, true),
+            close_step(false, false, &ask, false, false),
+            CloseStep::Allow
+        );
+        assert_eq!(
+            close_step(true, true, &ask, true, false),
             CloseStep::Allow,
             "quitting"
         );
-        assert_eq!(close_step(false, true, &ask, false), CloseStep::Hide);
-        assert_eq!(close_step(true, false, &ask, false), CloseStep::Ask);
-        assert_eq!(close_step(true, true, &ask, false), CloseStep::Ask);
+        assert_eq!(close_step(false, true, &ask, false, false), CloseStep::Hide);
+        assert_eq!(close_step(true, false, &ask, false, false), CloseStep::Ask);
+        assert_eq!(close_step(true, true, &ask, false, false), CloseStep::Ask);
         let mut quiet = Settings {
             ask_on_close: false,
             ..Settings::default()
         };
-        assert_eq!(close_step(true, false, &quiet, false), CloseStep::Hide);
+        assert_eq!(
+            close_step(true, false, &quiet, false, false),
+            CloseStep::Hide
+        );
         quiet.close_action = CloseAction::Quit;
-        assert_eq!(close_step(true, false, &quiet, false), CloseStep::Quit);
+        assert_eq!(
+            close_step(true, false, &quiet, false, false),
+            CloseStep::Quit
+        );
+        // A running export is always asked about, whatever the saved choice is, and never when the
+        // app is already quitting.
+        assert_eq!(
+            close_step(false, false, &quiet, false, true),
+            CloseStep::AskExport
+        );
+        assert_eq!(
+            close_step(true, true, &quiet, false, true),
+            CloseStep::AskExport
+        );
+        assert_eq!(
+            close_step(false, false, &quiet, true, true),
+            CloseStep::Allow
+        );
     }
 }

@@ -12,6 +12,8 @@ export interface ChromeActions {
   close(): void;
   drag(): void;
   closeAnswer(action: 'tray' | 'quit' | 'cancel', remember: boolean): void;
+  /** The "export is running" dialog: wait for it, cancel it and close, or stay. */
+  exportCloseAnswer(action: 'wait' | 'cancel-export' | 'stay'): void;
   dismissNotice(): void;
 }
 
@@ -242,11 +244,11 @@ export class CloseDialog {
   }
 
   render(s: AppState, prev: AppState | null): void {
-    const open = s.dialog !== null;
-    if (open && s.dialog) {
+    const open = s.dialog?.kind === 'close';
+    if (s.dialog?.kind === 'close') {
       setText(this.body, t('close.body', { themes: s.dialog.themes.join(', ') }));
     }
-    if (open === (prev?.dialog !== null && prev?.dialog !== undefined)) return;
+    if (open === (prev?.dialog?.kind === 'close')) return;
     this.root.toggleAttribute('data-open', open);
     this.root.inert = !open;
     if (open) {
@@ -254,6 +256,88 @@ export class CloseDialog {
       this.remember.setAttribute('aria-checked', 'false');
       // Focus moves as the sheet starts to appear, not after it has finished.
       this.buttons[0]?.focus({ preventScroll: true }); // the safe choice: wallpapers keep running
+    } else if (this.opener instanceof HTMLElement) {
+      this.opener.focus();
+      this.opener = null;
+    }
+  }
+}
+
+/**
+ * "An export is running": «Дождаться» (the window closes by itself when it is done), «Отменить
+ * экспорт и закрыть» and «Отмена». Same sheet, backdrop, focus trap and keys as `CloseDialog`.
+ */
+export class ExportCloseDialog {
+  readonly root = el('div', { class: 'modal', inert: true });
+  private readonly body = el('p');
+  private readonly cancelExport = el('button', { type: 'button', class: 'btn stop wide' });
+  private readonly buttons: HTMLButtonElement[] = [];
+  private opener: Element | null = null;
+  /** Percent shown in the text; set by the app before the dialog opens. */
+  percent = (): number => 0;
+
+  constructor(private readonly actions: ChromeActions) {
+    const title = el('h2', { id: 'xclose-title' }, t('xclose.title'));
+    const wait = el('button', { type: 'button', class: 'btn primary wide two' });
+    wait.append(el('span', {}, t('xclose.wait')));
+    wait.append(el('small', {}, t('xclose.waitSub')));
+    const stay = el('button', { type: 'button', class: 'btn wide two' });
+    stay.append(el('span', {}, t('xclose.cancel')), el('small', {}, t('xclose.cancelSub')));
+    this.buttons.push(wait, this.cancelExport, stay);
+    wait.addEventListener('click', () => actions.exportCloseAnswer('wait'));
+    this.cancelExport.addEventListener('click', () => actions.exportCloseAnswer('cancel-export'));
+    stay.addEventListener('click', () => actions.exportCloseAnswer('stay'));
+    const x = el('button', {
+      type: 'button',
+      class: 'x',
+      'aria-label': t('xclose.cancel'),
+      title: t('xclose.cancel'),
+    });
+    x.append(icon('close'));
+    x.addEventListener('click', () => actions.exportCloseAnswer('stay'));
+    this.buttons.push(x);
+    const dialog = el(
+      'div',
+      { class: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'xclose-title' },
+      x,
+      title,
+      this.body,
+      el('div', { class: 'choices' }, wait, this.cancelExport, stay),
+    );
+    dialog.addEventListener('keydown', (e) => {
+      if (e.code !== 'Tab') return;
+      const at = this.buttons.indexOf(document.activeElement as HTMLButtonElement);
+      const next = e.shiftKey ? at - 1 : at + 1;
+      const target = this.buttons[(next + this.buttons.length) % this.buttons.length];
+      if (target) {
+        e.preventDefault();
+        target.focus();
+      }
+    });
+    this.root.append(dialog);
+    this.root.addEventListener('mousedown', (e) => {
+      if (e.target === this.root) actions.exportCloseAnswer('stay');
+    });
+  }
+
+  /** Escape: the same as «Отмена». */
+  cancel(): void {
+    this.actions.exportCloseAnswer('stay');
+  }
+
+  render(s: AppState, prev: AppState | null): void {
+    const d = s.dialog;
+    const open = d?.kind === 'export';
+    if (d?.kind === 'export') {
+      setText(this.body, t(d.quit ? 'xclose.bodyQuit' : 'xclose.body', { pct: this.percent() }));
+      setText(this.cancelExport, t(d.quit ? 'xclose.cancelExportQuit' : 'xclose.cancelExport'));
+    }
+    if (open === (prev?.dialog?.kind === 'export')) return;
+    this.root.toggleAttribute('data-open', open);
+    this.root.inert = !open;
+    if (open) {
+      this.opener = document.activeElement;
+      this.buttons[0]?.focus({ preventScroll: true }); // the safe choice: the export goes on
     } else if (this.opener instanceof HTMLElement) {
       this.opener.focus();
       this.opener = null;

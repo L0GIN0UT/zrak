@@ -186,6 +186,70 @@ if (format === 'png-sequence') {
   done(checks);
 }
 
+if (format === 'png' || format === 'jpg') {
+  // One picture: codec, size, pixel format and (png) the exact pixels the preview showed.
+  const info1 = probe(spec.path);
+  if (!info1) done({ probeable: false });
+  const v1 = info1.streams.find((s) => s.codec_type === 'video');
+  out.facts = { size: `${v1?.width}x${v1?.height}`, pixFmt: v1?.pix_fmt, codec: v1?.codec_name };
+  const checks1 = {
+    size: out.facts.size === `${width}x${height}`,
+    noPartLeft: !existsSync(`${spec.path}.part`),
+    sizeOnDisk: statSync(spec.path).size > 0,
+  };
+  if (format === 'png') {
+    checks1.codecPng = v1?.codec_name === 'png';
+    checks1.pixFmt = v1?.pix_fmt === (spec.alpha ? 'rgba' : 'rgb24');
+  } else {
+    checks1.codecJpeg = v1?.codec_name === 'mjpeg';
+    checks1.pixFmt = /^yuvj444p$/.test(v1?.pix_fmt ?? '');
+  }
+  const dec = spawnSync(
+    'ffmpeg',
+    [
+      '-v',
+      'error',
+      '-i',
+      spec.path,
+      '-frames:v',
+      '1',
+      '-pix_fmt',
+      'rgba',
+      '-f',
+      'rawvideo',
+      'pipe:1',
+    ],
+    { maxBuffer: 1 << 28 },
+  );
+  const exported = dec.stdout;
+  let ink = 0;
+  for (let i = 0; i < exported.length; i += 4)
+    if (exported[i] + exported[i + 1] + exported[i + 2] > 0) ink++;
+  out.facts.inkShare = Number((ink / Math.max(1, exported.length / 4)).toFixed(3));
+  checks1.hasPicture = ink > 0 && exported.length === width * height * 4;
+  if (spec.previewDump && existsSync(spec.previewDump)) {
+    const seen = readFileSync(spec.previewDump);
+    let differing = 0;
+    let maxDiff = 0;
+    const n = Math.min(seen.length, exported.length);
+    for (let i = 0; i < n; i++) {
+      const d = Math.abs(seen[i] - exported[i]);
+      if (d) differing++;
+      if (d > maxDiff) maxDiff = d;
+    }
+    out.facts.previewVsExport = {
+      bytes: n,
+      differing,
+      maxDiff,
+      sameLength: seen.length === exported.length,
+    };
+    // PNG is lossless: the file must be the preview's pixels. JPEG is lossy, so only closeness.
+    checks1.previewMatches =
+      seen.length === exported.length && (format === 'png' ? differing === 0 : maxDiff <= 24);
+  }
+  done(checks1);
+}
+
 const info = probe(spec.path);
 if (!info) done({ probeable: false });
 const v = info.streams.find((s) => s.codec_type === 'video');

@@ -1,6 +1,31 @@
 /** Pure rules shared by the backend, the mock, the estimate and the converter screen. */
 import type { ExportErrorCode, ExportFormat } from './backend';
 
+/**
+ * Every code the backend (Rust or this folder) can fail with; the screen has a Russian sentence for
+ * each (`ex.err.<code>` in `copy.ts`, a test asserts none is missing). `no-space` is raised by the
+ * screen itself before an export that cannot fit on the target drive.
+ */
+export const ERROR_CODES = [
+  'busy',
+  'invalid-spec',
+  'source-gone',
+  'source-failed',
+  'output-failed',
+  'output-locked',
+  'output-gone',
+  'encoder-failed',
+  'no-ffmpeg',
+  'shared-memory',
+  'renderer-failed',
+  'unreadable',
+  'not-a-file',
+  'unsupported',
+  'too-large',
+  'no-space',
+  'internal',
+] as const;
+
 /** The export frame rate as an exact fraction: whole numbers and the NTSC rates (as in Rust). */
 export function exactFps(fps: number): { num: number; den: number } {
   for (const [num, den, v] of [
@@ -44,29 +69,28 @@ export function extensionOf(format: ExportFormat): string | null {
       return 'mov';
     case 'gif':
       return 'gif';
+    case 'png':
+      return 'png';
+    case 'jpg':
+      return 'jpg';
     case 'png-sequence':
       return null;
   }
 }
 
-/** The format keeps transparency, so the renderer should produce straight-alpha frames. */
-export function formatHasAlpha(format: ExportFormat): boolean {
-  return format === 'prores4444' || format === 'png-sequence';
+/** The output is one picture (no frame rate, no sound, no trim). */
+export function isStillFormat(format: ExportFormat): boolean {
+  return format === 'png' || format === 'jpg';
 }
 
-const CODES: readonly string[] = [
-  'busy',
-  'invalid-spec',
-  'source-gone',
-  'source-failed',
-  'output-failed',
-  'output-locked',
-  'encoder-failed',
-  'no-ffmpeg',
-  'shared-memory',
-  'renderer-failed',
-  'internal',
-];
+/**
+ * The export keeps transparency, so the renderer should produce straight-alpha frames. `alpha`
+ * is the choice of a `png` (default: yes); the other formats decide it themselves.
+ */
+export function formatHasAlpha(format: ExportFormat, alpha?: boolean): boolean {
+  if (format === 'png') return alpha ?? true;
+  return format === 'prores4444' || format === 'png-sequence';
+}
 
 /** An error from the backend: a stable `code` for the screen's own wording, English `message`. */
 export class BackendError extends Error {
@@ -87,5 +111,5 @@ export function parseBackendError(raw: unknown): BackendError {
 }
 
 export function exportErrorCode(code: string): ExportErrorCode {
-  return (CODES.includes(code) ? code : 'internal') as ExportErrorCode;
+  return ((ERROR_CODES as readonly string[]).includes(code) ? code : 'internal') as ExportErrorCode;
 }

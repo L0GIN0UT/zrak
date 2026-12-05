@@ -4,20 +4,30 @@
  * (`renderConfig` feeds both), so what is exported is what was on screen.
  */
 import { createRenderer, loadFont, type Renderer } from '@asci/engine';
-import type { FrameRenderer } from '../../convert/backend';
+import type { ExportFormat, FrameRenderer } from '../../convert/backend';
+import { normalizeSize } from '../../convert/spec';
 import type { RenderConfig } from './style-model';
 
 export interface ExportRenderer {
   readonly renderer: FrameRenderer;
+  /** The size the frames really have (what the backend will expect). */
+  readonly size: { width: number; height: number };
   /** Releases the GPU resources. Call when the export has finished, whatever the outcome. */
   dispose(): void;
 }
 
 export interface OutputSize {
+  /** The format decides the real size (`normalizeSize`: an odd MP4 side is cut by one pixel). */
+  format: ExportFormat;
   width: number;
   height: number;
   /** Transparent background (straight alpha). */
   alpha: boolean;
+  /**
+   * The source is a still picture, which may carry transparency of its own (straight alpha).
+   * Decoded video frames are opaque and take the fast upload path.
+   */
+  still?: boolean;
 }
 
 function makeCanvas(): OffscreenCanvas | HTMLCanvasElement {
@@ -33,6 +43,7 @@ export async function createExportRenderer(
   out: OutputSize,
 ): Promise<ExportRenderer> {
   await loadFont(cfg.font, cfg.charsetText);
+  const { width, height } = normalizeSize(out.format, out.width, out.height);
   let failure: unknown = null;
   const canvas = makeCanvas();
   const engine: Renderer = createRenderer(canvas, {
@@ -42,13 +53,13 @@ export async function createExportRenderer(
     cellAspect: cfg.cellAspect,
     style: cfg.style,
     fit: cfg.fit,
-    output: { width: out.width, height: out.height, alpha: out.alpha },
+    output: { width, height, alpha: out.alpha },
     onError: (e) => {
       failure ??= e;
     },
   });
   engine.setEffects(cfg.effects);
-  const bytes = out.width * out.height * 4;
+  const bytes = width * height * 4;
   let sw = 0;
   let sh = 0;
 
@@ -58,8 +69,8 @@ export async function createExportRenderer(
       if (target.byteLength < bytes) throw new Error('the output buffer is too small');
       const frame = { data: rgba, width: w, height: h };
       if (w !== sw || h !== sh) {
-        // Decoded video frames are opaque: the fast upload path.
-        engine.setSource(frame, { opaque: true });
+        // Decoded video frames are opaque (the fast upload path); a still keeps its alpha.
+        engine.setSource(frame, { opaque: out.still !== true });
         sw = w;
         sh = h;
       } else {
@@ -75,6 +86,7 @@ export async function createExportRenderer(
 
   return {
     renderer,
+    size: { width, height },
     dispose() {
       engine.dispose();
       if (canvas instanceof HTMLCanvasElement) {

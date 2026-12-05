@@ -1,15 +1,29 @@
 // End-to-end check of the converter backend (spike builds only, see convert-check.html and
 // vite.config.ts). Runs the scenarios of the spec the Rust side read through the REAL backend
 // (`createTauriBackend`) and writes the results; a script verifies the files with ffprobe.
+// The screen scenario mounts the real converter screen, so it needs the launcher's own styles.
+import '@fontsource/jetbrains-mono/cyrillic-400.css';
+import '@fontsource/jetbrains-mono/cyrillic-500.css';
+import '@fontsource/jetbrains-mono/cyrillic-700.css';
+import '@fontsource/jetbrains-mono/latin-400.css';
+import '@fontsource/jetbrains-mono/latin-500.css';
+import '../../styles/tokens.css';
+import '../../styles/app.css';
+import '../../styles/motion.css';
+import '../../styles/converter.css';
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  ConverterBackend,
   ExportFormat,
   ExportOutcome,
   ExportProgress,
   FrameRenderer,
   SourceInfo,
 } from '../backend';
-import { createEngineFrameRenderer } from '../engine-frame-renderer';
+import { installSprite } from '../../ui/icons';
+import { createExportRenderer } from '../../ui/converter/frame-renderer';
+import { DEFAULT_STYLE_SETTINGS, renderConfig } from '../../ui/converter/style-model';
+import { ConverterView } from '../../ui/converter/view';
 import { createTauriBackend } from '../tauri-backend';
 import { formatHasAlpha, normalizeSize, parseBackendError } from '../spec';
 import { createProxyRenderer } from './proxy-renderer';
@@ -18,7 +32,12 @@ type RendererKind = 'copy' | 'copy-nv12' | 'engine';
 
 interface Scenario {
   id: string;
-  kind: 'export' | 'probe' | 'preview' | 'second-start';
+  kind: 'export' | 'probe' | 'preview' | 'second-start' | 'screen';
+  /** `screen`: what to click before exporting. */
+  palette?: string;
+  target?: string;
+  /** `screen`: media time (seconds) of the frame compared with the preview. */
+  seekSec?: number;
   source: string;
   output?: string;
   format?: ExportFormat;
@@ -51,11 +70,24 @@ const report = (extra: Record<string, unknown>, exit = false): Promise<void> =>
 
 const backend = createTauriBackend();
 
-function makeRenderer(s: Scenario, alpha: boolean): Promise<FrameRenderer & { dispose(): void }> {
+async function makeRenderer(
+  s: Scenario,
+  alpha: boolean,
+): Promise<FrameRenderer & { dispose(): void }> {
   // The renderer must be sized like the frames the backend will take (an odd MP4 side is cut).
-  const { width, height } = normalizeSize(s.format ?? 'mp4', s.width ?? 1920, s.height ?? 1080);
+  const format = s.format ?? 'mp4';
+  const { width, height } = normalizeSize(format, s.width ?? 1920, s.height ?? 1080);
   const kind = s.renderer ?? 'copy';
-  if (kind === 'engine') return createEngineFrameRenderer({ width, height, alpha });
+  if (kind === 'engine') {
+    // The screen's own renderer with its default look: the one implementation of `FrameRenderer`.
+    const cfg = renderConfig(DEFAULT_STYLE_SETTINGS, { width, height }, 'cover');
+    const r = await createExportRenderer(cfg, { format, width, height, alpha });
+    return {
+      outputLayout: r.renderer.outputLayout,
+      render: (rgba, w, h, t, out) => r.renderer.render(rgba, w, h, t, out),
+      dispose: () => r.dispose(),
+    };
+  }
   return Promise.resolve(
     createProxyRenderer({
       width,
@@ -269,6 +301,146 @@ async function runPreview(s: Scenario): Promise<Record<string, unknown>> {
   return out;
 }
 
+/** Mean and max absolute difference between two RGBA buffers, and how many bytes differ. */
+function compareBytes(a: Uint8Array, b: Uint8Array): { equal: boolean; differing: number } {
+  let differing = 0;
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) differing++;
+  return { equal: differing === 0 && a.length === b.length, differing };
+}
+
+/** Share of pixels that are not black, and the number of distinct colours (a flat grey is not ASCII). */
+function inkStats(rgba: Uint8Array): { ink: number; colours: number } {
+  let ink = 0;
+  const seen = new Set<number>();
+  for (let i = 0; i < rgba.length; i += 4) {
+    const px = ((rgba[i] ?? 0) << 16) | ((rgba[i + 1] ?? 0) << 8) | (rgba[i + 2] ?? 0);
+    if (px !== 0) ink++;
+    if (seen.size < 4096) seen.add(px);
+  }
+  return { ink: ink / (rgba.length / 4), colours: seen.size };
+}
+
+const nextFrame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
+
+/**
+ * Drives the REAL converter screen (`ConverterView`) as far as dialogs allow: the source and the
+ * output come from the check command instead of the native dialogs, everything else is the screen's
+ * own code path: the preview over the `asciprev` URL, a click on a palette and a target, the Export
+ * key path, the real backend, free-space query, shared memory, ffmpeg. The preview's pixels at the
+ * export size are written to the temp folder so that the driving script can compare them with the
+ * exported file.
+ */
+async function runScreen(s: Scenario): Promise<Record<string, unknown>> {
+  const info = await registerSource(s.source);
+  const real = createTauriBackend();
+  const fmtOf = (target: string): ExportFormat =>
+    target === 'stillJpg'
+      ? 'jpg'
+      : target === 'still' || target === 'stillAlpha'
+        ? 'png'
+        : target === 'overlay'
+          ? 'prores4444'
+          : target === 'gif'
+            ? 'gif'
+            : 'mp4';
+  let pickedFormat: ExportFormat = 'mp4';
+  const backend: ConverterBackend = {
+    pickSource: () => Promise.resolve(info),
+    onDrop: (h) => real.onDrop(h),
+    async pickOutput(_name, format) {
+      pickedFormat = format;
+      const token = await invoke<string>('convcheck_output', { path: s.output, format });
+      const name = (s.output ?? '').split(/[\\/]/).pop() ?? 'out';
+      return { token, name, folder: '' };
+    },
+    estimate: (spec) => real.estimate(spec),
+    freeSpace: (format, token) => real.freeSpace(format, token),
+    start: (spec, renderer, onProgress) => real.start(spec, renderer, onProgress),
+    cancel: () => real.cancel(),
+    reveal: (token) => real.reveal(token),
+    release: (token) => real.release(token),
+  };
+
+  installSprite();
+  document.body.dataset['state'] = 'idle';
+  const stage = document.createElement('div');
+  stage.id = 'app';
+  stage.style.cssText = 'position:fixed;inset:0;z-index:20;background:#06080a';
+  const win = document.createElement('div');
+  win.className = 'win';
+  const bar = document.createElement('header');
+  bar.className = 'titlebar';
+  const foot = document.createElement('footer');
+  foot.className = 'statusbar';
+  const view = new ConverterView(backend, { showConverter: () => undefined });
+  win.append(bar, view.root, foot);
+  stage.append(win);
+  document.body.append(stage);
+  view.setActive(true);
+  const out: Record<string, unknown> = { fileKind: info.kind };
+  const waitFor = async (what: string, ok: () => boolean, ms = 30000): Promise<void> => {
+    const t0 = now();
+    while (!ok()) {
+      if (now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
+      await sleep(40);
+    }
+  };
+  try {
+    // 1. open: the screen's own load path (previewUrl over `asciprev`, crossOrigin, WebGL upload).
+    await view.openFile();
+    await waitFor('the file to open', () => document.body.dataset['cv'] === 'ready');
+    out.openedAs = document.body.dataset['cv'];
+    await sleep(400);
+    await nextFrame();
+    // 2. a click on a palette and on a target, like the user.
+    if (s.palette) {
+      document.querySelector<HTMLElement>(`[data-palette="${s.palette}"]`)?.click();
+    }
+    if (s.target) {
+      document.querySelector<HTMLElement>(`.preset[data-id="${s.target}"]`)?.click();
+    }
+    await sleep(500); // the look is applied asynchronously (font loading)
+    await nextFrame();
+    if (s.seekSec !== undefined && info.kind === 'video') await view.seekPreview(s.seekSec);
+    await sleep(300);
+    // 3. what the preview shows, at the export size.
+    const seen = view.previewPixels(s.seekSec ?? 0);
+    if (!seen) throw new Error('the preview has no renderer');
+    const stats = inkStats(seen.rgba);
+    out.preview = { width: seen.width, height: seen.height, ...stats };
+    out.previewDump = await invoke<string>('convcheck_dump', seen.rgba, {
+      headers: { 'x-name': s.id.replace(/[^A-Za-z0-9_-]/g, '-') },
+    });
+    // 4. the export key path (Ctrl E), the real backend, to the output the check command named.
+    out.targetFormat = fmtOf(s.target ?? '');
+    const t0 = now();
+    await view.startExport();
+    await waitFor(
+      'the export to end',
+      () => {
+        const k = document.body.dataset['cv'];
+        return k === 'done' || k === 'failed' || k === 'ready';
+      },
+      180000,
+    );
+    out.endedAs = document.body.dataset['cv'];
+    out.exportMs = now() - t0;
+    out.pickedFormat = pickedFormat;
+    out.doneText = document.querySelector('.alert.done .msg')?.textContent ?? null;
+    out.failText = document.querySelector('.alert.float .msg')?.textContent ?? null;
+    // Same pixels again after the export: the preview must not have been disturbed.
+    const again = view.previewPixels(s.seekSec ?? 0);
+    out.previewStable = again ? compareBytes(seen.rgba, again.rgba) : null;
+  } catch (e) {
+    out.error = String(e instanceof Error ? (e.stack ?? e.message) : e);
+  }
+  view.dispose();
+  stage.remove();
+  await backend.release(info.token);
+  return out;
+}
+
 async function main(): Promise<void> {
   const spec = await invoke<{ scenarios: Scenario[] | null }>('convcheck_spec');
   for (const s of spec.scenarios ?? []) {
@@ -282,7 +454,9 @@ async function main(): Promise<void> {
             ? await runPreview(s)
             : s.kind === 'second-start'
               ? await runSecondStart(s)
-              : await runExport(s);
+              : s.kind === 'screen'
+                ? await runScreen(s)
+                : await runExport(s);
     } catch (e) {
       r = { error: String(e instanceof Error ? (e.stack ?? e.message) : e) };
     }

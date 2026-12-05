@@ -384,3 +384,157 @@
   min-height: var(--hit-primary);
   padding-block: 6px;
 }
+
+/* ---- export box, compact: one row of targets, the rest behind one disclosure ------------------ */
+/* The frequent style controls (palette, detail, symbols, weight) must stay visible next to it. */
+.xsec[data-mode='idle'] .xbody {
+  gap: var(--sp-2);
+}
+.presets {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 0;
+  box-shadow: 0 0 0 1px var(--line-strong);
+  border-radius: var(--r-md);
+}
+.preset {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--hit-primary);
+  padding: 0 var(--sp-1);
+  text-align: center;
+  box-shadow: none;
+  border-radius: 0;
+  position: relative;
+  transition:
+    background var(--t-hover-out) var(--ease-out),
+    color var(--t-hover-out) var(--ease-out);
+}
+.preset + .preset {
+  box-shadow: -1px 0 0 var(--line-strong);
+}
+.preset b {
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+  color: var(--text-2);
+}
+.preset:hover {
+  background: var(--raised);
+}
+.preset:hover b {
+  color: var(--text);
+}
+.preset:active {
+  background: var(--text);
+  transition: none;
+}
+.preset:active b {
+  color: var(--bg);
+}
+.preset[aria-checked='true'] {
+  background: var(--raised);
+  box-shadow: inset 0 -2px 0 var(--select);
+}
+.preset[aria-checked='true'] + .preset {
+  box-shadow: -1px 0 0 var(--line-strong);
+}
+.preset[aria-checked='true'] b {
+  color: var(--text);
+}
+.preset[aria-checked='true'] b::before {
+  content: none;
+}
+.preset-desc {
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+  min-height: 16px;
+}
+@media (max-width: 1100px) {
+  .go-sub .u[data-opt] {
+    display: none;
+  }
+}
+.more-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.disclose {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  height: var(--hit);
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  box-shadow: 0 0 0 1px var(--line-strong);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  text-align: left;
+  transition:
+    background var(--t-hover-out) var(--ease-out),
+    color var(--t-hover-out) var(--ease-out);
+}
+.disclose:hover {
+  background: var(--raised);
+  color: var(--text);
+  transition-duration: var(--t-hover-in);
+}
+.disclose:active {
+  background: var(--text);
+  color: var(--bg);
+  transition: none;
+}
+.disclose[aria-disabled='true'] {
+  color: var(--text-dis);
+  box-shadow: 0 0 0 1px var(--line);
+  pointer-events: none;
+}
+.disclose .ic {
+  flex: none;
+  transition: transform var(--t-layout) var(--ease-drawer);
+}
+.disclose[aria-expanded='true'] .ic {
+  transform: rotate(90deg);
+}
+.more-wrap .xbody {
+  padding-top: var(--sp-3);
+}
+
+/* the button's second line: pieces that never break inside a value and its unit */
+.exportbox .btn.two small.go-sub {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: 0.6ch;
+  white-space: normal;
+}
+.go-sub .u {
+  white-space: nowrap;
+}
+.warn-line[data-level='stop'] .warn-mark {
+  color: var(--accent);
+}
+.warn-line[data-level='stop'] .link {
+  color: var(--accent);
+}
+
+/* the "export is running" dialog shares the close dialog's sheet */
+.dialog .btn.two {
+  height: auto;
+  min-height: 52px;
+  padding-block: 6px;
+}
+.dialog .btn.two small {
+  white-space: normal;
+}

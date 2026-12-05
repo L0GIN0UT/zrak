@@ -93,3 +93,25 @@ Tokens in `tokens.css`: `--t-hover-in` 120, `--t-hover-out` 200, `--t-press` 70,
 - Two more global reactions, both on by default: «Время суток» (a clock read on the page, eased about once a second, never jumps, also not across midnight) and «Нагрузка ПК» (CPU, or the busier of CPU and GPU, smoothed in Rust, one number). They are in Settings under «Реакции на компьютер» and in the drawer only for themes that declare `time` / `load` in `reacts` (none yet). One short privacy line with «Подробнее»: only a clock and a load percentage, nothing about what the user does.
 - Rust side: `sysload.rs` samples once a second, only while the page asks and the switch is on (it stops 4 s after the last request); `--no-load` (always available) turns it off. The GPU part uses the `GPU Engine` performance counters and is simply absent if they are missing. No process is started and nothing per process is read.
 - Themes get `dayPhase` / `load` in `ThemeInput` only when the switch is on; `daylight(dayPhase)` in `@asci/themes` gives a night-to-day scalar. Mock: `?mock&day=0.8`; playground: `?day=` and `?load=` feed fixed values.
+
+## Converter: how it is wired
+
+- One screen, one renderer. `ui/converter/view.ts` (`ConverterView`) owns the screen; `createBackend()` in `convert/backend.ts` gives it the real backend (`tauri-backend.ts`) in the app and the mock only in a dev browser tab (`?mock`, `?mock=ui` for the designed test cases). The export renders through `ui/converter/frame-renderer.ts` (`createExportRenderer`), the only `FrameRenderer` implementation; the preview (`preview.ts`) and the export both take their look from `renderConfig(settings, frame, fit)` in `style-model.ts`, so palette, grid, effects, fit and background cannot drift apart. The renderer sizes itself with `normalizeSize` (an odd MP4 side is cut by one pixel), the same function the backend uses.
+- Preview source: `SourceInfo.previewUrl` (custom `asciprev` protocol, Range and CORS headers from Rust, `crossOrigin = 'anonymous'` before the WebGL upload).
+- Photo: formats `png` (transparent or flat) and `jpg`; the panel shows no frame rate, sound or trim. Targets: "Соцсети" (PNG), "Монтаж" (PNG with transparency), "JPG".
+- Estimates: `estimate()` returns `bytes` plus `bytesLow` / `bytesHigh`; the button and the summary show a range ("≈ 30–80 МБ") when the spread is wide. From about 1 GB (high estimate) a warning shows the free space of the drive the save dialog opens on (`convert_free_space`); after the save dialog the exact drive is checked again and a too-small disk fails early with `no-space`.
+- Error codes: every code in `ERROR_CODES` (`convert/spec.ts`) has `ex.err.<code>` in `copy.ts`; `copy-errors.test.ts` fails when one is missing.
+- Closing during an export: the window cross and the tray's "Quit" open the "Идёт экспорт" dialog (wait / cancel the export and close / stay). Switching tabs never stops an export; the status bar shows it. A wallpaper keeps running.
+- Layout: the export box is one row of targets plus a collapsed "Размер, кадры, звук" disclosure, so palette, detail, symbols and weight stay visible at 1280×800 without scrolling (at 960×600 the style list scrolls).
+
+## Converter: checks
+
+- Unit tests: `pnpm test` (format, targets, estimate, error copy, state machine).
+- Screens: start `pnpm --filter @asci/launcher dev` and open `http://localhost:1420/?mock=ui&tab=converter&cv=ready|exporting|done|failed&case=photo|worst&free=<GB>&dialog=export`.
+- Unattended end to end: `scripts/build-convert-check.ps1` (spike exe, own target dir), then `scripts/convert-check.ps1 -Exe <exe> [-Scenario formats|edge|cancel|exit|kill|folder|source|preview|screen|all]`. The `screen` scenario mounts the real `ConverterView` inside the check window, takes the source and output from the check command instead of the native dialogs, clicks a palette and a target, exports, and compares the exported PNG byte for byte with the preview's pixels for the same size (`Preview.captureAt`). Nothing captures the screen.
+
+## Converter: needs a human
+
+- The native open/save dialogs, drag and drop of a file onto the window, and Explorer's "show in folder".
+- How the ASCII looks (preview and file) on a real photo and a real clip; the checks prove that the pictures agree and are not blank, not that they are good.
+- The close dialog with a real export running (the logic is tested, the native close event is not driven unattended).

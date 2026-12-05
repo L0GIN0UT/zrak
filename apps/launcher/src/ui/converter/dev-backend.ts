@@ -5,7 +5,7 @@
  *
  * Query options: `case=` (default | portrait | photo | worst | noaudio | ultrawide | fps1 | long),
  * `cv=badfile` (picking fails), `hold=0.37` (the export stops at that share until cancelled),
- * `cv=failed` (the export fails at 37 %), `speed=` (seconds a whole export takes, default 6).
+ * `cv=failed` (the export fails at 37 %), `free=<GB>` (free space of the target drive, default 180), `speed=` (seconds a whole export takes, default 6).
  * Every call after the first to `pickSource` returns the next case, so "Другой файл" shows variety.
  */
 import type {
@@ -15,8 +15,9 @@ import type {
   FrameRenderer,
   SourceInfo,
 } from '../../convert/backend';
+import { estimateExport } from '../../convert/estimate';
+import { frameCount } from '../../convert/spec';
 import { devFrameRgba } from './dev-source';
-import { frameCount } from './targets';
 
 const LONG_NAME = `${'очень_длинное_имя_файла_'.repeat(11)}финал.mov`.slice(0, 300);
 
@@ -113,10 +114,12 @@ export function createDevBackend(): ConverterBackend {
       });
     },
     estimate(spec) {
-      const frames = frameCount(spec.startSec, spec.endSec, spec.fps);
-      const px = spec.width * spec.height;
-      const perPixel = spec.format === 'prores4444' ? 1.4 : spec.format === 'gif' ? 0.25 : 0.05;
-      return { bytes: Math.round(frames * px * perPixel), seconds: frames / (7e7 / px / 1.0) + 1 };
+      // The real model, so that the screen's ranges and warnings can be looked at in a browser.
+      return estimateExport(spec);
+    },
+    freeSpace() {
+      const free = Number(q.get('free') ?? 180);
+      return Promise.resolve(Number.isFinite(free) && free >= 0 ? free * 1e9 : null);
     },
     async start(
       spec: ExportSpec,

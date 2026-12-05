@@ -13,6 +13,16 @@ export interface ChoiceItem {
   id: string;
   label: string;
   sub?: string;
+  /** Short label for the segmented row (the full label and `sub` go to the line under it). */
+  short?: string;
+}
+
+/** An amber note above the button; `stop` (red) says the export will not fit. */
+export interface WarnModel {
+  text: string;
+  level: 'warn' | 'stop';
+  /** A link that fixes it ("Выбрать отрезок"). */
+  action?: string | undefined;
 }
 
 export interface IdleModel {
@@ -20,6 +30,10 @@ export interface IdleModel {
   opening: boolean;
   targets: readonly ChoiceItem[];
   targetId: string;
+  /** What the chosen target means: its full name and format ("Для монтажа · MOV · прозрачный"). */
+  targetDesc: string;
+  /** The label of the disclosure that holds size, frame rate and sound. */
+  moreLabel: string;
   sizes: readonly ChoiceItem[];
   sizeId: string;
   fit: Fit;
@@ -29,11 +43,10 @@ export interface IdleModel {
   fpsId: string;
   audio: { on: boolean; disabled: boolean; label: string; aria: string };
   summary: string;
-  /** A long file: the amber warning with its link to the trim. */
-  warn: { text: string; action: string } | null;
-  path: string;
-  pathTitle: string;
-  button: { label: string; sub: string; enabled: boolean };
+  /** A long or huge file, or one that will not fit on the disk. */
+  warn: WarnModel | null;
+  /** The button's second line as pieces that never break inside (a value and its unit). */
+  button: { label: string; parts: string[]; enabled: boolean };
 }
 
 export interface RunModel {
@@ -97,10 +110,14 @@ export class ExportPanel {
     'aria-label': t('ex.target'),
   });
   private readonly presetBtns = new Map<string, HTMLButtonElement>();
-  private readonly presetSelect = el('select', {
-    class: 'preset-select',
-    'aria-label': t('ex.target'),
+  private readonly presetDesc = el('p', { class: 'sumline preset-desc' });
+  private readonly moreBtn = el('button', {
+    type: 'button',
+    class: 'disclose',
+    'aria-expanded': 'false',
   });
+  private readonly moreText = el('span', {});
+  private readonly more = el('div', { class: 'collapse', 'data-open': 'false' });
   private readonly size = el('select', { 'aria-label': t('ex.size') });
   private readonly fit: Segmented<Fit>;
   private readonly fpsSelect = el('select', { 'aria-label': t('ex.fps') });
@@ -115,10 +132,9 @@ export class ExportPanel {
   private readonly warn = el('p', { class: 'sumline warn-line' });
   private readonly warnText = el('span', {});
   private readonly warnLink = el('button', { type: 'button', class: 'link' });
-  private readonly path = el('p', { class: 'sumline path' });
   private readonly go = el('button', { type: 'button', class: 'btn primary two' });
   private readonly goLabel = el('span', {});
-  private readonly goSub = el('small', { class: 'num' });
+  private readonly goSub = el('small', { class: 'num go-sub' });
 
   // running
   private readonly bar = el('div', {
@@ -157,7 +173,10 @@ export class ExportPanel {
       (f) => a.fit(f),
       'seg sm tight',
     );
-    this.presetSelect.addEventListener('change', () => a.target(this.presetSelect.value));
+    this.moreBtn.addEventListener('click', () => {
+      if (this.moreBtn.getAttribute('aria-disabled') === 'true') return;
+      this.setMore(this.more.dataset['open'] !== 'true');
+    });
     this.size.addEventListener('change', () => a.size(this.size.value));
     this.fpsSelect.addEventListener('change', () => a.fps(this.fpsSelect.value));
     this.audioSwitch.addEventListener('click', () => {
@@ -178,9 +197,9 @@ export class ExportPanel {
 
     const label = (text: string, control: HTMLElement): HTMLElement =>
       el('label', {}, el('span', { class: 'lbl' }, text), control);
-    inner(this.idle).append(
-      this.presets,
-      this.presetSelect,
+    const moreBody = el(
+      'div',
+      { class: 'collapse-in xbody' },
       el(
         'div',
         { class: 'fields2' },
@@ -188,9 +207,16 @@ export class ExportPanel {
         el('div', { class: 'fitwrap' }, el('span', { class: 'lbl' }, t('ex.frame')), this.fit.root),
       ),
       this.fpsRow,
+    );
+    this.more.append(moreBody);
+    this.more.inert = true;
+    this.moreBtn.append(this.moreText, icon('chevron'));
+    inner(this.idle).append(
+      this.presets,
+      this.presetDesc,
+      el('div', { class: 'more-wrap' }, this.moreBtn, this.more),
       this.summary,
       this.warn,
-      this.path,
       this.go,
     );
     this.fpsRow.append(
@@ -232,6 +258,13 @@ export class ExportPanel {
     );
 
     this.root.append(el('h2', {}, t('ex.title')), this.idle, this.running, this.done);
+  }
+
+  /** Opens or closes the size / rate / sound rows (they slide, nothing jumps). */
+  private setMore(open: boolean): void {
+    this.more.dataset['open'] = String(open);
+    this.more.inert = !open;
+    setAttr(this.moreBtn, 'aria-expanded', open);
   }
 
   /** Where Esc and a failure send the keyboard: the main button of the visible view. */
@@ -287,8 +320,10 @@ export class ExportPanel {
         class: 'preset',
         role: 'radio',
         'aria-checked': 'false',
+        'data-id': item.id,
       });
-      b.append(el('b', {}, item.label), el('small', {}, item.sub ?? ''));
+      b.append(el('b', {}, item.short ?? item.label));
+      b.title = item.sub ? `${item.label} · ${item.sub}` : item.label;
       b.addEventListener('click', () => this.a.target(item.id));
       b.addEventListener('keydown', (e) => {
         const dir =
@@ -317,10 +352,12 @@ export class ExportPanel {
       b.tabIndex = on ? 0 : -1;
       setAttr(b, 'aria-disabled', !m.hasFile);
     }
-    this.fillSelect(this.presetSelect, m.targets, m.targetId);
+    setText(this.presetDesc, m.targetDesc);
+    setText(this.moreText, m.moreLabel);
+    setAttr(this.moreBtn, 'aria-disabled', !m.hasFile);
+    if (!m.hasFile) this.setMore(false);
     this.fillSelect(this.size, m.sizes, m.sizeId);
     this.fit.set(m.fit, !m.hasFile);
-    this.presetSelect.disabled = !m.hasFile;
     this.size.disabled = !m.hasFile;
     this.fpsRow.hidden = m.still;
     this.fillSelect(this.fpsSelect, m.fps, m.fpsId);
@@ -334,13 +371,26 @@ export class ExportPanel {
     this.warn.hidden = m.warn === null;
     if (m.warn) {
       setText(this.warnText, m.warn.text);
-      setText(this.warnLink, m.warn.action);
+      setText(this.warnLink, m.warn.action ?? '');
+      this.warnLink.hidden = !m.warn.action;
+      this.warn.dataset['level'] = m.warn.level;
     }
-    setText(this.path, m.path);
-    setAttr(this.path, 'title', m.pathTitle);
-    this.path.hidden = m.path === '';
     setText(this.goLabel, m.button.label);
-    setText(this.goSub, m.button.sub);
+    const parts = m.button.parts;
+    const key = parts.join('');
+    if (this.goSub.dataset['key'] !== key) {
+      this.goSub.dataset['key'] = key;
+      this.goSub.replaceChildren(
+        ...parts.flatMap((p, i) => [
+          ...(i > 0 ? [document.createTextNode(' ')] : []),
+          el(
+            'span',
+            { class: 'u', 'data-opt': parts.length === 4 && i === 2 ? '1' : undefined },
+            i < parts.length - 1 ? `${p} ·` : p,
+          ),
+        ]),
+      );
+    }
     const enabled = m.button.enabled && !m.opening;
     setAttr(this.go, 'aria-disabled', !enabled);
     setAttr(this.go, 'title', t('ex.go.title'));

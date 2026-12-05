@@ -7,7 +7,8 @@
 //! data `{"session":n,"kind":"src"|"sink","slot":i}`.
 
 use std::io::{Read, Write};
-use tauri::WebviewWindow;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Environment12, ICoreWebView2SharedBuffer, ICoreWebView2_17,
     COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_WRITE,
@@ -16,9 +17,26 @@ use windows::core::{Interface, HSTRING, PCWSTR};
 
 use crate::util::CmdResult;
 
+/// Runs a closure on the webview's UI thread (the thread WebView2 objects belong to).
+pub type OnUiThread = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+
+/// The COM object on its way to the UI thread to be closed there.
+struct UiBound(ICoreWebView2SharedBuffer);
+
+// SAFETY: the object is only touched once it has arrived on the UI thread (`Close` and the final
+// `Release` in `Drop`); while it travels nobody uses it.
+unsafe impl Send for UiBound {}
+
 /// One shared buffer. Closed (the backing memory released on this side) when dropped.
+///
+/// WebView2 states that its objects are single threaded: "requests into the WebView2 must be done
+/// on that thread" (threading model, learn.microsoft.com). The reference page of `Close` does not
+/// exempt it, so `Close` and the release of the object are sent to the UI thread instead of being
+/// run on whichever thread drops the session (a command's worker). The pointer stays valid until
+/// then, and nothing reads it any more: a ring is dropped only when its session has ended.
 pub struct ShmBuf {
-    obj: ICoreWebView2SharedBuffer,
+    obj: Option<ICoreWebView2SharedBuffer>,
+    ui: OnUiThread,
     ptr: *mut u8,
     len: usize,
 }
@@ -31,9 +49,16 @@ unsafe impl Sync for ShmBuf {}
 
 impl Drop for ShmBuf {
     fn drop(&mut self) {
-        // SAFETY: `Close` is called once, from `drop`, after every thread that used `ptr` was
-        // joined (a `Ring` is only dropped when its session has ended).
-        let _ = unsafe { self.obj.Close() };
+        let Some(obj) = self.obj.take() else {
+            return;
+        };
+        let bound = UiBound(obj);
+        (self.ui)(Box::new(move || {
+            let bound = bound;
+            // SAFETY: `Close` is called once, on the UI thread, after every thread that used `ptr`
+            // was joined (a `Ring` is only dropped when its session has ended).
+            let _ = unsafe { bound.0.Close() };
+        }));
     }
 }
 
@@ -73,6 +98,7 @@ pub fn create_ring(
     pv: &tauri::webview::PlatformWebview,
     session: u64,
     layout: &[(&str, usize, usize)],
+    ui: &OnUiThread,
 ) -> CmdResult<Ring> {
     let env: ICoreWebView2Environment12 = pv
         .environment()
@@ -110,7 +136,8 @@ pub fn create_ring(
             }
             .map_err(|e| format!("shared-memory: PostSharedBufferToScript: {e}"))?;
             let sb = ShmBuf {
-                obj: buf,
+                obj: Some(buf),
+                ui: Arc::clone(ui),
                 ptr,
                 len: *bytes,
             };
@@ -124,6 +151,15 @@ pub fn create_ring(
     Ok(ring)
 }
 
+/// A dispatcher onto the main thread, which is where the webviews live. When the event loop is gone
+/// (the app is exiting) the task is dropped and the OS frees the memory with the process.
+pub fn ui_thread(app: &AppHandle) -> OnUiThread {
+    let app = app.clone();
+    Arc::new(move |task| {
+        let _ = app.run_on_main_thread(task);
+    })
+}
+
 /// Creates the ring for `window`'s webview from any thread (the work runs on the UI thread).
 pub fn create_ring_for(
     window: &WebviewWindow,
@@ -131,9 +167,10 @@ pub fn create_ring_for(
     layout: Vec<(&'static str, usize, usize)>,
 ) -> CmdResult<std::sync::mpsc::Receiver<CmdResult<Ring>>> {
     let (tx, rx) = std::sync::mpsc::channel();
+    let ui = ui_thread(window.app_handle());
     window
         .with_webview(move |pv| {
-            let _ = tx.send(create_ring(&pv, session, &layout));
+            let _ = tx.send(create_ring(&pv, session, &layout, &ui));
         })
         .map_err(|e| format!("shared-memory: with_webview: {e}"))?;
     Ok(rx)

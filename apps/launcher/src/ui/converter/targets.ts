@@ -7,7 +7,8 @@ import { safeFileName } from './format';
 
 export type Fit = 'cover' | 'contain';
 
-export type TargetId = 'reels' | 'youtube' | 'overlay' | 'gif' | 'still' | 'stillAlpha';
+export type TargetId =
+  'reels' | 'youtube' | 'overlay' | 'gif' | 'still' | 'stillAlpha' | 'stillJpg';
 
 export interface Target {
   id: TargetId;
@@ -29,17 +30,15 @@ const VIDEO_TARGETS: readonly Target[] = [
   { id: 'gif', format: 'gif', alpha: false, fit: 'cover', audio: false, ext: '.gif' },
 ];
 
+/** A photo is one picture: no frame rate, no sound, no trim (`isStill`). */
 const IMAGE_TARGETS: readonly Target[] = [
-  { id: 'still', format: 'png-sequence', alpha: false, fit: 'cover', audio: false, ext: '.png' },
-  {
-    id: 'stillAlpha',
-    format: 'png-sequence',
-    alpha: true,
-    fit: 'contain',
-    audio: false,
-    ext: '.png',
-  },
+  { id: 'still', format: 'png', alpha: false, fit: 'cover', audio: false, ext: '.png' },
+  { id: 'stillAlpha', format: 'png', alpha: true, fit: 'contain', audio: false, ext: '.png' },
+  { id: 'stillJpg', format: 'jpg', alpha: false, fit: 'cover', audio: false, ext: '.jpg' },
 ];
+
+/** The longest side of the picture decoded for a photo export (as large as the preview's). */
+export const STILL_DECODE_SIDE = 4096;
 
 export function targetsFor(kind: MediaKind): readonly Target[] {
   return kind === 'image' ? IMAGE_TARGETS : VIDEO_TARGETS;
@@ -131,6 +130,8 @@ export function sizeChoices(target: Target, src: Dims): SizeChoice[] {
       return [sourceChoice(src), fixed(1080, 1350), fixed(1920, 1080), fixed(1080, 1920)];
     case 'stillAlpha':
       return [sourceChoice(src), fixed(1920, 1080), fixed(1080, 1920)];
+    case 'stillJpg':
+      return [sourceChoice(src), fixed(1080, 1350), fixed(1920, 1080), fixed(1080, 1920)];
   }
 }
 
@@ -274,6 +275,8 @@ export function buildSpec(src: SourceFacts, c: ExportChoice): Omit<ExportSpec, '
     startSec: still ? 0 : c.startSec,
     endSec: still ? 0 : c.endSec,
     keepAudio: !still && c.keepAudio && audioReason(target, src.hasAudio) === null,
+    ...(still ? { decodeMaxSide: STILL_DECODE_SIDE } : {}),
+    ...(target.format === 'png' ? { alpha: target.alpha } : {}),
   };
 }
 

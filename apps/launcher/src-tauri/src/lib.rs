@@ -10,6 +10,7 @@ mod commands;
 #[cfg(feature = "spike")]
 mod convert_check;
 mod diag;
+mod disk;
 mod export;
 #[cfg(feature = "spike")]
 mod export_spike;
@@ -127,9 +128,11 @@ pub fn run() {
         export::convert_push,
         export::convert_finish,
         export::convert_cancel,
+        media::convert_free_space,
         convert_check::convcheck_spec,
         convert_check::convcheck_source,
         convert_check::convcheck_output,
+        convert_check::convcheck_dump,
         convert_check::convcheck_report,
         commands::ffmpeg_start_test,
         commands::ffmpeg_cancel,
@@ -188,6 +191,7 @@ pub fn run() {
         export::convert_push,
         export::convert_finish,
         export::convert_cancel,
+        media::convert_free_space,
         commands::ffmpeg_cancel,
         commands::ffmpeg_status,
     ]);

@@ -8,6 +8,7 @@
  */
 
 import { estimateExport } from './estimate';
+import type { ERROR_CODES } from './spec';
 
 export type MediaKind = 'image' | 'video';
 
@@ -38,7 +39,8 @@ export interface SourceInfo {
   previewPlayable?: boolean;
 }
 
-export type ExportFormat = 'mp4' | 'prores4444' | 'png-sequence' | 'gif';
+/** `png` / `jpg`: one picture (a photo, or a single frame); the others are clips or frame folders. */
+export type ExportFormat = 'mp4' | 'prores4444' | 'png-sequence' | 'gif' | 'png' | 'jpg';
 
 export interface ExportSpec {
   /** Source token. */
@@ -56,6 +58,8 @@ export interface ExportSpec {
   keepAudio: boolean;
   /** Longest side of the frames decoded for the renderer; default 1280, never above the source. */
   decodeMaxSide?: number;
+  /** `png` only: keep transparency (default true). Other formats decide it themselves (`formatHasAlpha`). */
+  alpha?: boolean;
 }
 
 export interface ExportProgress {
@@ -76,19 +80,8 @@ export type ExportOutcome =
   | { kind: 'cancelled' }
   | { kind: 'failed'; message: string; code?: ExportErrorCode };
 
-/** Stable codes behind `failed`; the screen maps them to its own text. */
-export type ExportErrorCode =
-  | 'busy'
-  | 'invalid-spec'
-  | 'source-gone'
-  | 'source-failed'
-  | 'output-failed'
-  | 'output-locked'
-  | 'encoder-failed'
-  | 'no-ffmpeg'
-  | 'shared-memory'
-  | 'renderer-failed'
-  | 'internal';
+/** Stable codes behind `failed`; the screen maps them to its own text (list: `ERROR_CODES` in `spec.ts`). */
+export type ExportErrorCode = (typeof ERROR_CODES)[number];
 
 export interface FrameRenderer {
   /**
@@ -119,6 +112,11 @@ export interface ConverterBackend {
     bytesLow?: number;
     bytesHigh?: number;
   };
+  /**
+   * Bytes free on the drive of an output the user picked (`outputToken`) or, without one, on the
+   * drive of the folder the save dialog opens in for `format`. `null` when it cannot be told.
+   */
+  freeSpace(format: ExportFormat, outputToken?: string): Promise<number | null>;
   /** Runs one export; resolves when it is finished, cancelled or failed. Rejected while one runs. */
   start(
     spec: ExportSpec,
@@ -160,6 +158,7 @@ function lazyBackend(load: () => Promise<ConverterBackend>): ConverterBackend {
     },
     pickOutput: async (name, format) => (await get()).pickOutput(name, format),
     estimate: (spec) => estimateExport(spec),
+    freeSpace: async (format, token) => (await get()).freeSpace(format, token),
     start: async (spec, renderer, onProgress) => (await get()).start(spec, renderer, onProgress),
     cancel: async () => (await get()).cancel(),
     reveal: async (token) => (await get()).reveal(token),

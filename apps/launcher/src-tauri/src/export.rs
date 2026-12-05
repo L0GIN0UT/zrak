@@ -51,6 +51,12 @@ pub enum ExportFormat {
     PngSequence,
     #[serde(rename = "gif")]
     Gif,
+    /// One picture (a photo or a single frame), PNG, with or without transparency.
+    #[serde(rename = "png")]
+    Png,
+    /// One picture, JPEG (no transparency).
+    #[serde(rename = "jpg")]
+    Jpg,
 }
 
 impl ExportFormat {
@@ -60,12 +66,20 @@ impl ExportFormat {
             Self::Mp4 => Some("mp4"),
             Self::Prores4444 => Some("mov"),
             Self::Gif => Some("gif"),
+            Self::Png => Some("png"),
+            Self::Jpg => Some("jpg"),
             Self::PngSequence => None,
         }
     }
 
+    /// The format can carry transparency (PNG only when the request asks for it).
     pub fn has_alpha(self) -> bool {
-        matches!(self, Self::Prores4444 | Self::PngSequence)
+        matches!(self, Self::Prores4444 | Self::PngSequence | Self::Png)
+    }
+
+    /// The output is one picture, not a clip.
+    pub fn is_still(self) -> bool {
+        matches!(self, Self::Png | Self::Jpg)
     }
 
     pub fn can_carry_audio(self) -> bool {
@@ -96,6 +110,9 @@ pub struct ExportSpecDto {
     pub keep_audio: bool,
     #[serde(default)]
     pub decode_max_side: Option<u32>,
+    /// A PNG with transparency (default: yes for PNG, ignored by the other formats).
+    #[serde(default)]
+    pub alpha: Option<bool>,
 }
 
 fn bad(text: impl std::fmt::Display) -> String {
@@ -135,19 +152,24 @@ pub fn frame_count(start: f64, end: f64, num: u32, den: u32) -> u64 {
 }
 
 /// Size of the decoded frames: the source's shape, longest side at most `max_side`, never enlarged,
-/// both sides even.
-pub fn decode_size(src_w: u32, src_h: u32, max_side: u32) -> (u32, u32) {
+/// both sides even when `even` (video); a picture keeps its own odd sizes, so that the export
+/// draws the very pixels the preview shows.
+pub fn decode_size(src_w: u32, src_h: u32, max_side: u32, even: bool) -> (u32, u32) {
     let long = src_w.max(src_h);
     let scale = if long > max_side {
         f64::from(max_side) / f64::from(long)
     } else {
         1.0
     };
-    let even = |v: u32| -> u32 {
+    let fit = |v: u32| -> u32 {
         let s = (f64::from(v) * scale).round() as u32;
-        (s.max(2) + 1) & !1
+        if even {
+            (s.max(2) + 1) & !1
+        } else {
+            s.max(1)
+        }
     };
-    (even(src_w), even(src_h))
+    (fit(src_w), fit(src_h))
 }
 
 /// A validated export, with everything the argument builders need.
@@ -167,6 +189,8 @@ pub struct Plan {
     pub dec_h: u32,
     /// Audio of the source goes into the output.
     pub audio: bool,
+    /// The output keeps transparency (PNG: as asked; ProRes 4444 and a PNG sequence: always).
+    pub alpha: bool,
     pub final_path: PathBuf,
     pub partial: PathBuf,
 }
@@ -182,6 +206,15 @@ impl Plan {
 
     pub fn src_frame_bytes(&self) -> usize {
         self.dec_w as usize * self.dec_h as usize * 4
+    }
+
+    /// Source frames the page may hold: one picture needs one slot, a clip a small ring.
+    pub fn src_slots(&self) -> usize {
+        if self.frames == 1 {
+            1
+        } else {
+            SRC_SLOTS
+        }
     }
 
     pub fn out_frame_bytes(&self) -> usize {
@@ -219,7 +252,7 @@ pub fn plan_export(
     if spec.layout == OutLayout::Nv12 && (f != ExportFormat::Mp4) {
         return Err(bad("NV12 frames can only go into an MP4"));
     }
-    if f.has_alpha() && spec.layout != OutLayout::Rgba {
+    if (f.has_alpha() || f.is_still()) && spec.layout != OutLayout::Rgba {
         return Err(bad("this format needs RGBA frames"));
     }
     let (num, den) = fps_rational(spec.fps)?;
@@ -247,11 +280,19 @@ pub fn plan_export(
     if frames > MAX_FRAMES {
         return Err(bad("too many frames"));
     }
+    if f.is_still() && frames != 1 {
+        return Err(bad("a single picture holds one frame"));
+    }
     let side = spec.decode_max_side.unwrap_or(DEFAULT_DECODE_SIDE);
     if !(64..=4096).contains(&side) {
         return Err(bad("decodeMaxSide must be 64 to 4096"));
     }
-    let (dec_w, dec_h) = decode_size(probe.width, probe.height, side);
+    let (dec_w, dec_h) = decode_size(
+        probe.width,
+        probe.height,
+        side,
+        probe.kind == MediaKind::Video,
+    );
     let audio =
         spec.keep_audio && probe.has_audio && f.can_carry_audio() && probe.kind == MediaKind::Video;
     let partial = {
@@ -280,6 +321,10 @@ pub fn plan_export(
         dec_w,
         dec_h,
         audio,
+        alpha: match f {
+            ExportFormat::Png => spec.alpha.unwrap_or(true),
+            other => other.has_alpha(),
+        },
         final_path: output_path.to_path_buf(),
         partial,
     })
@@ -468,6 +513,23 @@ pub fn encoder_args(plan: &Plan) -> Vec<String> {
             ]));
             a.extend(s(&["-start_number", "1", "-f", "image2"]));
         }
+        ExportFormat::Png => {
+            // Opaque pictures are stored without an alpha channel (a smaller, plainer file).
+            a.extend(s(&[
+                "-c:v",
+                "png",
+                "-pix_fmt",
+                if plan.alpha { "rgba" } else { "rgb24" },
+                "-compression_level",
+                "6",
+            ]));
+            a.extend(s(&["-frames:v", "1", "-update", "1", "-f", "image2"]));
+        }
+        ExportFormat::Jpg => {
+            // 4:4:4 keeps the colour edges of glyphs sharp; quality 2 is visually lossless.
+            a.extend(s(&["-c:v", "mjpeg", "-pix_fmt", "yuvj444p", "-q:v", "2"]));
+            a.extend(s(&["-frames:v", "1", "-update", "1", "-f", "image2"]));
+        }
         ExportFormat::Gif => {
             // One palette per frame: it streams (a single global palette would need the whole clip
             // held in memory), and a crimson / white / black picture needs few colours anyway.
@@ -495,6 +557,9 @@ pub fn encoder_args(plan: &Plan) -> Vec<String> {
 
 /// The output paths of exports in flight, kept so that a crash does not leave a `.part` behind for
 /// ever: the next start deletes what is listed (and only that, only names ending in `.part`).
+///
+/// The list is user data (it names the user's files), so it exists on disk only while an export is
+/// in flight: when the last entry is removed the file is deleted, not left behind as `[]`.
 #[derive(Default)]
 pub struct Journal {
     file: Mutex<Option<PathBuf>>,
@@ -511,6 +576,10 @@ impl Journal {
             return;
         };
         let list = lock(&self.entries).clone();
+        if list.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
         let _ = write_json_atomic(&path, &serde_json::json!(list));
     }
 
@@ -893,6 +962,11 @@ impl ExportState {
     }
 }
 
+/// An export is in flight (started and not yet finished or cancelled).
+pub fn is_running(app: &AppHandle) -> bool {
+    app.state::<ExportState>().busy.load(Ordering::SeqCst)
+}
+
 /// Called at exit: kills a running export and removes its partial output.
 pub fn cleanup(app: &AppHandle) {
     let state = app.state::<ExportState>();
@@ -939,7 +1013,7 @@ fn spawn_session(
 ) -> CmdResult<Arc<Session>> {
     let ffmpeg = app.state::<FfmpegManager>();
     let layout = vec![
-        ("src", SRC_SLOTS, plan.src_frame_bytes()),
+        ("src", plan.src_slots(), plan.src_frame_bytes()),
         ("sink", SINK_SLOTS, plan.out_frame_bytes()),
     ];
     // The buffers are created on the webview's thread; wait for them off the async runtime.
@@ -966,9 +1040,10 @@ fn spawn_session(
     let enc_out = encoder.stdout.take();
     let enc_err_pipe = encoder.stderr.take();
     let enc_in = encoder.stdin.take();
-    let (tx, rx): (SyncSender<usize>, Receiver<usize>) = sync_channel(SRC_SLOTS);
-    let (free_tx, free_rx): (SyncSender<usize>, Receiver<usize>) = sync_channel(SRC_SLOTS);
-    for i in 0..SRC_SLOTS {
+    let slots = plan.src_slots();
+    let (tx, rx): (SyncSender<usize>, Receiver<usize>) = sync_channel(slots);
+    let (free_tx, free_rx): (SyncSender<usize>, Receiver<usize>) = sync_channel(slots);
+    for i in 0..slots {
         let _ = free_tx.send(i);
     }
     let session = Arc::new(Session {
@@ -1105,7 +1180,7 @@ pub async fn convert_start(
             fps_den: plan.fps_den,
             dec_width: plan.dec_w,
             dec_height: plan.dec_h,
-            src_slots: SRC_SLOTS,
+            src_slots: plan.src_slots(),
             sink_slots: SINK_SLOTS,
             src_bytes: plan.src_frame_bytes(),
             out_bytes: plan.out_frame_bytes(),
@@ -1274,6 +1349,7 @@ mod tests {
             end_sec: 10.0,
             keep_audio: true,
             decode_max_side: None,
+            alpha: None,
         }
     }
 
@@ -1317,13 +1393,16 @@ mod tests {
 
     #[test]
     fn decode_size_keeps_the_shape_and_never_enlarges() {
-        assert_eq!(decode_size(1920, 1080, 1280), (1280, 720));
-        assert_eq!(decode_size(1080, 1920, 1280), (720, 1280));
-        assert_eq!(decode_size(640, 360, 1280), (640, 360));
-        assert_eq!(decode_size(3840, 2160, 1280), (1280, 720));
-        let (w, h) = decode_size(1001, 563, 500);
+        assert_eq!(decode_size(1920, 1080, 1280, true), (1280, 720));
+        assert_eq!(decode_size(1080, 1920, 1280, true), (720, 1280));
+        assert_eq!(decode_size(640, 360, 1280, true), (640, 360));
+        assert_eq!(decode_size(3840, 2160, 1280, true), (1280, 720));
+        let (w, h) = decode_size(1001, 563, 500, true);
         assert!(w % 2 == 0 && h % 2 == 0);
-        assert_eq!(decode_size(1, 1, 1280), (2, 2));
+        assert_eq!(decode_size(1, 1, 1280, true), (2, 2));
+        // A picture keeps odd sizes (the preview shows exactly these pixels).
+        assert_eq!(decode_size(801, 501, 4096, false), (801, 501));
+        assert_eq!(decode_size(8001, 4001, 4096, false).0, 4096);
     }
 
     #[test]
@@ -1400,6 +1479,58 @@ mod tests {
         assert!(has_pair(&a, "-map", "[v]"));
         assert!(!a.contains(&"0:v:0".to_owned()));
         assert!(!a.contains(&"-c:a".to_owned()));
+    }
+
+    fn still_plan(format: ExportFormat, alpha: Option<bool>) -> CmdResult<Plan> {
+        let mut sp = spec(format);
+        sp.end_sec = 0.0;
+        sp.fps = 1.0;
+        sp.keep_audio = false;
+        sp.alpha = alpha;
+        let out = format!(r"C:\out\photo.{}", format.extension().unwrap_or("png"));
+        plan_export(&sp, &source(MediaKind::Image), Path::new(&out), format)
+    }
+
+    #[test]
+    fn a_single_picture_is_one_frame_png_or_jpeg() {
+        let p = still_plan(ExportFormat::Png, Some(true)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((p.frames, p.src_slots(), p.alpha), (1, 1, true));
+        let a = encoder_args(&p);
+        assert!(has_pair(&a, "-c:v", "png") && has_pair(&a, "-pix_fmt", "rgba"));
+        assert!(has_pair(&a, "-frames:v", "1") && has_pair(&a, "-update", "1"));
+        assert!(has_pair(&a, "-f", "image2"));
+        assert_eq!(a.last().map(String::as_str), Some(r"C:\out\photo.png.part"));
+        // Without transparency the file has no alpha channel.
+        let p = still_plan(ExportFormat::Png, Some(false)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!p.alpha && has_pair(&encoder_args(&p), "-pix_fmt", "rgb24"));
+        let p = still_plan(ExportFormat::Jpg, None).unwrap_or_else(|e| panic!("{e}"));
+        let a = encoder_args(&p);
+        assert!(!p.alpha && has_pair(&a, "-c:v", "mjpeg") && has_pair(&a, "-q:v", "2"));
+        assert!(
+            !a.contains(&"-c:a".to_owned()),
+            "a picture carries no audio"
+        );
+        assert_eq!(a.last().map(String::as_str), Some(r"C:\out\photo.jpg.part"));
+        // A clip does not fit in one picture, and a picture needs RGBA frames.
+        assert!(plan(ExportFormat::Png).is_err_and(|e| e.starts_with("invalid-spec:")));
+        let mut sp = spec(ExportFormat::Jpg);
+        sp.end_sec = 0.0;
+        sp.layout = OutLayout::Nv12;
+        assert!(plan_export(
+            &sp,
+            &source(MediaKind::Image),
+            Path::new(r"C:\o.jpg"),
+            ExportFormat::Jpg
+        )
+        .is_err());
+        assert_eq!(ExportFormat::Png.extension(), Some("png"));
+        assert_eq!(ExportFormat::Jpg.extension(), Some("jpg"));
+    }
+
+    #[test]
+    fn a_clip_gets_the_full_ring_of_source_slots() {
+        let p = plan(ExportFormat::Mp4).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(p.src_slots(), SRC_SLOTS);
     }
 
     #[test]
@@ -1589,7 +1720,14 @@ mod tests {
         fresh.set_file(dir.join("journal.json"));
         assert_eq!(fresh.sweep(), 1);
         assert!(!leftover.exists() && keep.exists());
+        // The list names the user's files: once nothing is in flight it is gone from the disk.
+        assert!(!dir.join("journal.json").exists());
+        j.add(&leftover);
+        assert!(dir.join("journal.json").exists());
         j.remove(&leftover);
+        lock(&j.entries).clear();
+        j.save();
+        assert!(!dir.join("journal.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

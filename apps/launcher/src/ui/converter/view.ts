@@ -7,16 +7,24 @@ import { t, type CopyKey } from '../../copy';
 import type {
   ConverterBackend,
   ExportErrorCode,
+  ExportFormat,
   ExportProgress,
   ExportOutcome,
   SourceInfo,
 } from '../../convert/backend';
+import {
+  formatHasAlpha,
+  isStillFormat,
+  normalizeSize,
+  parseBackendError,
+} from '../../convert/spec';
 import { el, setAttr, setText } from '../dom';
 import { icon } from '../icons';
 import { fadeIn, flipFrom } from '../motion';
 import { createExportRenderer } from './frame-renderer';
 import {
   formatBytes,
+  formatBytesRange,
   formatDims,
   formatDuration,
   formatEta,
@@ -25,6 +33,7 @@ import {
   percentOf,
   splitName,
   stemOf,
+  withApprox,
 } from './format';
 import { openPlayer, PreviewUnavailable, type Player } from './media';
 import { Preview } from './preview';
@@ -39,7 +48,7 @@ import {
   type Phase,
   type PhaseEvent,
 } from './phase';
-import { ExportPanel, type ChoiceItem, type IdleModel } from './export-panel';
+import { ExportPanel, type ChoiceItem, type IdleModel, type WarnModel } from './export-panel';
 import {
   DEFAULT_STYLE_SETTINGS,
   renderConfig,
@@ -78,9 +87,32 @@ export interface ConverterHost {
 const SLOW_LOAD_MS = 300;
 /** Progress is announced to screen readers every this many percent. */
 const ANNOUNCE_STEP = 10;
-const EXPORT_KIND = { mp4: 'MP4', prores4444: 'MOV', 'png-sequence': 'PNG', gif: 'GIF' } as const;
+const EXPORT_KIND = {
+  mp4: 'MP4',
+  prores4444: 'MOV',
+  'png-sequence': 'PNG',
+  gif: 'GIF',
+  png: 'PNG',
+  jpg: 'JPG',
+} as const;
+
+/** From this size on the screen warns before the export (ProRes 4444 at 1080p is ~1.6 GB per 10 s). */
+export const BIG_BYTES = 1_000_000_000;
+/** Below this high estimate the free space of the drive is not worth a question. */
+const CHECK_FREE_BYTES = 100_000_000;
+/** The free space of a drive is asked again after this long (and when the window gets focus). */
+const FREE_TTL_MS = 10_000;
 
 const copyKey = (key: string): CopyKey => key as CopyKey;
+
+/** Open errors that have a sentence of their own (`conv.bad.<code>`); the rest get the general one. */
+const BAD_REASONS: ReadonlySet<string> = new Set([
+  'unreadable',
+  'not-a-file',
+  'unsupported',
+  'too-large',
+  'source-gone',
+]);
 
 function facts(src: SourceInfo): SourceFacts {
   return {
@@ -132,6 +164,7 @@ export class ConverterView {
   private readonly dropEmpty = el('div', { class: 'drop layer' });
   private readonly dropBad = el('div', { class: 'drop bad layer', role: 'alert' });
   private readonly badTitle = el('h2', {}, t('conv.bad.title'));
+  private readonly badBody = el('p', {}, t('conv.bad.body'));
   private readonly badDetails = el('pre', { class: 'bad-details' });
   private readonly detailsBtn = el('button', {
     type: 'button',
@@ -174,6 +207,12 @@ export class ConverterView {
   private announced = -1;
   private opening = false;
   private lastAspect = 0;
+  private badReason = '';
+  /** Free bytes of the drive a save would land on, per format family, and when it was asked. */
+  private free: { still: boolean; bytes: number | null; at: number } | null = null;
+  private freeAsking = false;
+  /** Called when the running export has finished (the user chose to wait, then close). */
+  private afterDone: (() => void) | null = null;
 
   constructor(
     private readonly backend: ConverterBackend,
@@ -273,7 +312,7 @@ export class ConverterView {
     this.dropBad.append(
       warnIcon,
       this.badTitle,
-      el('p', {}, t('conv.bad.body')),
+      this.badBody,
       el('div', { class: 'row-btns' }, badPick, this.detailsBtn),
       this.badDetails,
     );
@@ -343,7 +382,8 @@ export class ConverterView {
       const info = await this.backend.pickSource();
       if (info) await this.load(info);
     } catch (err) {
-      this.fileFailed(err instanceof Error ? err.message : String(err));
+      const e = parseBackendError(err);
+      this.fileFailed(e.message, e.code);
     } finally {
       this.opening = false;
       this.render();
@@ -354,11 +394,14 @@ export class ConverterView {
   accept(info: SourceInfo | { error: string }): void {
     if (!canOpen(this.phase)) return;
     this.host.showConverter();
-    if ('error' in info) this.fileFailed(info.error);
-    else void this.load(info);
+    if ('error' in info) {
+      const e = parseBackendError(info.error);
+      this.fileFailed(e.message, e.code);
+    } else void this.load(info);
   }
 
-  private fileFailed(message: string): void {
+  private fileFailed(message: string, code = ''): void {
+    this.badReason = BAD_REASONS.has(code) ? t(copyKey(`conv.bad.${code}`)) : '';
     this.apply({ type: 'open-begin' });
     this.releaseSource();
     this.apply({ type: 'open-failed', message });
@@ -592,14 +635,30 @@ export class ConverterView {
       return;
     }
     this.output = saved;
+    // The drive the user picked may be a different one from the one the warning talked about.
+    const need = this.backend.estimate(spec);
+    const room = await this.backend.freeSpace(spec.format, saved.token).catch(() => null);
+    if (room !== null && room < (need.bytesLow ?? need.bytes)) {
+      this.apply({
+        type: 'outcome',
+        outcome: {
+          kind: 'failed',
+          message: `free ${room} B, need ${need.bytes} B`,
+          code: 'no-space',
+        },
+      });
+      return;
+    }
     this.apply({ type: 'export-running' });
     let outcome: ExportOutcome;
     let renderer: Awaited<ReturnType<typeof createExportRenderer>> | null = null;
     try {
       renderer = await createExportRenderer(renderConfig(this.settings, spec, c.fit), {
+        format: spec.format,
         width: spec.width,
         height: spec.height,
-        alpha: target.alpha,
+        alpha: formatHasAlpha(spec.format, spec.alpha),
+        still: f.kind === 'image',
       });
       outcome = await this.backend.start({ ...spec, output: saved.token }, renderer.renderer, (p) =>
         this.queueProgress(p),
@@ -622,6 +681,9 @@ export class ConverterView {
       this.pendingProgress = null;
     }
     this.apply({ type: 'outcome', outcome });
+    const closeNext = this.afterDone;
+    this.afterDone = null;
+    if (outcome.kind === 'done') closeNext?.();
     this.focusSoon(
       this.exportPanel.root.querySelector(
         outcome.kind === 'done' ? '.btn.primary.wide' : '.btn.primary',
@@ -645,6 +707,28 @@ export class ConverterView {
         this.say(t('ex.live.progress', { pct: step }));
       }
     });
+  }
+
+  /**
+   * Runs `then` once the export that is running has finished successfully (the window was asked to
+   * close and the user chose to wait). A failure or a cancel drops it: the user stays and sees why.
+   * `null` forgets a pending one.
+   */
+  closeAfterExport(then: (() => void) | null): void {
+    this.afterDone = then;
+    this.render();
+  }
+
+  /** Stops the running export without asking again (the window is closing); resolves when it ended. */
+  async cancelExport(): Promise<void> {
+    if (this.phase.kind !== 'exporting') return;
+    this.afterDone = null;
+    this.apply({ type: 'cancel-ask' });
+    this.apply({ type: 'cancel-confirm' });
+    await this.backend.cancel().catch(() => undefined);
+    for (let i = 0; i < 200 && this.phase.kind === 'exporting'; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
   }
 
   /** Esc and the "Отменить экспорт" button. */
@@ -787,16 +871,70 @@ export class ConverterView {
     };
   }
 
+  /** Free bytes on the drive a save of `format` would land on (cached, asked again when stale). */
+  private freeBytes(format: ExportFormat): number | null {
+    const still = isStillFormat(format);
+    const f = this.free;
+    const stale = !f || f.still !== still || performance.now() - f.at > FREE_TTL_MS;
+    if (stale && !this.freeAsking) {
+      this.freeAsking = true;
+      void this.backend
+        .freeSpace(format)
+        .catch(() => null)
+        .then((bytes) => {
+          this.freeAsking = false;
+          this.free = { still, bytes, at: performance.now() };
+          if (this.phase.kind !== 'exporting') this.render();
+        });
+    }
+    return f && f.still === still ? f.bytes : null;
+  }
+
+  /** The note above the button: no room, a huge file, or a long one (in that order of weight). */
+  private warning(
+    format: ExportFormat,
+    est: { bytes: number; bytesLow?: number; bytesHigh?: number },
+    longText: string | null,
+    canTrim: boolean,
+  ): WarnModel | null {
+    const low = est.bytesLow ?? est.bytes;
+    const high = est.bytesHigh ?? est.bytes;
+    const free = high >= CHECK_FREE_BYTES ? this.freeBytes(format) : null;
+    const size = withApprox(formatBytesRange(est.bytes, low, high));
+    const action = canTrim ? t('ex.sum.pick') : undefined;
+    if (free !== null && free < low) {
+      return {
+        level: 'stop',
+        text: t('ex.warn.noSpace', { size, free: formatBytes(free) }),
+        action,
+      };
+    }
+    if (high >= BIG_BYTES) {
+      return {
+        level: 'warn',
+        text:
+          free === null
+            ? t('ex.warn.bigNoFree', { size })
+            : t('ex.warn.big', { size, free: formatBytes(free) }),
+        action,
+      };
+    }
+    return longText ? { level: 'warn', text: longText, action } : null;
+  }
+
   private idleModel(): IdleModel {
     const f = this.facts;
     const c = this.choice;
     const src = this.source;
     const has = f !== null && c !== null && src !== null;
     const kind = f?.kind ?? 'video';
+    const labelOf = (id: string): string => t(copyKey(`ex.target.${id}`));
+    const subOf = (id: string): string => t(copyKey(`ex.target.${id}.sub`));
     const targets: ChoiceItem[] = targetsFor(kind).map((x) => ({
       id: x.id,
-      label: t(copyKey(`ex.target.${x.id}`)),
-      sub: t(copyKey(`ex.target.${x.id}.sub`)),
+      label: labelOf(x.id),
+      sub: subOf(x.id),
+      short: t(copyKey(`ex.target.${x.id}.short`)),
     }));
     if (!has) {
       return {
@@ -804,6 +942,8 @@ export class ConverterView {
         opening: this.opening,
         targets,
         targetId: targets[0]?.id ?? '',
+        targetDesc: '',
+        moreLabel: t('ex.more'),
         sizes: [{ id: 'none', label: '—' }],
         sizeId: 'none',
         fit: 'cover',
@@ -813,9 +953,11 @@ export class ConverterView {
         audio: { on: false, disabled: true, label: t('ex.audio'), aria: t('ex.audio.switch') },
         summary: '',
         warn: null,
-        path: '',
-        pathTitle: '',
-        button: { label: t('ex.go', { fmt: '' }).trim(), sub: t('ex.go.empty'), enabled: false },
+        button: {
+          label: t('ex.go', { fmt: '' }).trim(),
+          parts: [t('ex.go.empty')],
+          enabled: false,
+        },
       };
     }
     const target = targetById(f.kind, c.targetId);
@@ -838,31 +980,25 @@ export class ConverterView {
     const reason = audioReason(target, f.hasAudio);
     const fmt = EXPORT_KIND[target.format];
     const dims = formatDims(size.width, size.height);
-    const bytes = formatBytes(est.bytes);
+    const bytes = withApprox(formatBytesRange(est.bytes, est.bytesLow ?? 0, est.bytesHigh ?? 0));
     const range = t('ex.sum.range', {
       from: formatDuration(c.startSec),
       to: formatDuration(c.endSec),
       eta,
     });
     const long = est.seconds >= 600 && !isTrimmed(c, f.durationSec) && !still;
-    const sub = still
-      ? [dims, bytes ? `≈${bytes}` : ''].filter(Boolean).join(' · ')
-      : [
-          dims,
-          formatFps(spec.fps),
-          formatDuration(spec.endSec - spec.startSec),
-          bytes ? `≈${bytes}` : '',
-        ]
-          .filter(Boolean)
-          .join(' · ');
+    const parts = still
+      ? [dims, bytes]
+      : [dims, formatFps(spec.fps), formatDuration(spec.endSec - spec.startSec), bytes];
     const note =
       this.phase.kind === 'ready' && this.phase.note === 'cancelled' ? t('ex.sum.cancelled') : '';
-    const pathName = this.output?.name ?? suggestedFileName(stemOf(src.name), target);
     return {
       hasFile: true,
       opening: this.opening,
       targets,
       targetId: c.targetId,
+      targetDesc: `${labelOf(target.id)} · ${subOf(target.id)}`,
+      moreLabel: still ? t('ex.more.still') : t('ex.more'),
       sizes: sizes.map((s) => ({ id: s.id, label: sizeLabel(s) })),
       sizeId: size.id,
       fit: c.fit,
@@ -881,17 +1017,15 @@ export class ConverterView {
         aria: t('ex.audio.switch'),
       },
       summary: note || (still ? t('ex.sum.still', { eta }) : range),
-      warn: long
-        ? {
-            text: t('ex.sum.warn', { dur: formatDuration(f.durationSec), eta }),
-            action: t('ex.sum.pick'),
-          }
-        : null,
-      path: t('ex.path', { name: pathName }),
-      pathTitle: pathName,
+      warn: this.warning(
+        target.format,
+        est,
+        long ? t('ex.sum.warn', { dur: formatDuration(f.durationSec), eta }) : null,
+        !still,
+      ),
       button: {
         label: t('ex.go', { fmt }),
-        sub,
+        parts: parts.filter(Boolean),
         enabled: true,
       },
     };
@@ -939,6 +1073,7 @@ export class ConverterView {
     this.veilText.textContent = veil;
     this.layer(this.veil, veil !== '');
     if (p.kind === 'badfile') {
+      setText(this.badBody, this.badReason || t('conv.bad.body'));
       setText(this.badDetails, p.message);
       this.badDetails.hidden = this.detailsBtn.getAttribute('aria-expanded') !== 'true';
       this.detailsBtn.hidden = p.message === '';
@@ -976,7 +1111,10 @@ export class ConverterView {
     }
     // chip
     this.chip.hidden = p.kind !== 'exporting';
-    if (p.kind === 'exporting') setText(this.chip, t('ex.chip', { pct: this.exportPercent }));
+    if (p.kind === 'exporting') {
+      const key = this.afterDone ? 'ex.chip.closing' : 'ex.chip';
+      setText(this.chip, t(key, { pct: this.exportPercent }));
+    }
   }
 
   private renderRun(p: Extract<Phase, { kind: 'exporting' }>): void {
@@ -1005,6 +1143,30 @@ export class ConverterView {
       confirming: p.confirming,
       cancelLabel: t('ex.cancel'),
     });
+  }
+
+  /**
+   * End-to-end check only: the preview's pixels at the size and look of the current export choice
+   * and at media time `time` (the playhead by default).
+   */
+  previewPixels(time = this.clock): { width: number; height: number; rgba: Uint8Array } | null {
+    const f = this.facts;
+    const c = this.choice;
+    if (!f || !c) return null;
+    const spec = buildSpec(f, c);
+    const { width, height } = normalizeSize(spec.format, spec.width, spec.height);
+    const rgba = this.preview.captureAt(
+      width,
+      height,
+      formatHasAlpha(spec.format, spec.alpha),
+      time,
+    );
+    return rgba ? { width, height, rgba } : null;
+  }
+
+  /** End-to-end check only: moves the preview's playhead (and waits for the frame). */
+  seekPreview(time: number): Promise<void> {
+    return this.preview.seek(time);
   }
 
   /** Development only: opens the file and starts the export, to look at a state without clicking. */

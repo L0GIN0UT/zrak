@@ -46,7 +46,14 @@ import {
 import { Store } from './model/store';
 import { gpuName } from './theme-view';
 import { DEFAULT_THEME_ID, resolveThemeId } from './theme-select';
-import { CloseDialog, StatusBar, TitleBar, applyBodyState, type ChromeActions } from './ui/chrome';
+import {
+  CloseDialog,
+  ExportCloseDialog,
+  StatusBar,
+  TitleBar,
+  applyBodyState,
+  type ChromeActions,
+} from './ui/chrome';
 import { byId, isTyping } from './ui/dom';
 import { installSprite } from './ui/icons';
 import { fadeIn } from './ui/motion';
@@ -181,6 +188,18 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       dispatch({ type: 'dialog', dialog: null });
       void closeDecision(action, remember).catch(fail);
     },
+    exportCloseAnswer: (action) => {
+      const d = store.state.dialog;
+      const quit = d?.kind === 'export' && d.quit;
+      dispatch({ type: 'dialog', dialog: null });
+      // What closing means once the export is out of the way: the tray's "Выйти" quits for good,
+      // the window's cross goes through the normal close path (which may ask about wallpapers).
+      const proceed = (): void =>
+        void (quit ? closeDecision('quit', false) : windowClose()).catch(fail);
+      if (action === 'wait') converter.closeAfterExport(proceed);
+      else if (action === 'cancel-export') void converter.cancelExport().then(proceed);
+      else converter.closeAfterExport(null);
+    },
     dismissNotice: () => dispatch({ type: 'notice', text: null }),
   };
 
@@ -189,6 +208,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   const titleBar = new TitleBar(chromeActions);
   const statusBar = new StatusBar(nameOf);
   const dialog = new CloseDialog(chromeActions);
+  const exportDialog = new ExportCloseDialog(chromeActions);
   const library = new LibraryView(
     {
       dispatch,
@@ -208,13 +228,14 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   const converter = new ConverterView(await converterBackend(), {
     showConverter: () => dispatch({ type: 'tab', tab: 'converter' }),
   });
+  exportDialog.percent = () => converter.exportPercent;
   statusBar.root.append(converter.chip);
   const settings = new SettingsView({ change: changeSettings });
 
   const win = document.createElement('div');
   win.className = 'win';
   win.append(titleBar.root, library.root, converter.root, settings.root, statusBar.root);
-  root.append(win, dialog.root);
+  root.append(win, dialog.root, exportDialog.root);
 
   let pagePaused = false;
   const pages = { library: library.root, converter: converter.root, settings: settings.root };
@@ -235,6 +256,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     // While the dialog is open nothing behind it can take focus (not even by a click).
     if (s.dialog === null) win.inert = false;
     dialog.render(s, prev);
+    exportDialog.render(s, prev);
     if (s.dialog !== null) win.inert = true;
     if (!prev || prev.tab !== s.tab) document.title = `${t('appName')} — ${t(`tab.${s.tab}`)}`;
   };
@@ -259,10 +281,18 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       case 'close-requested':
         // Tell the shell the page is alive; without this it falls back to the saved close choice.
         void closeAck(e.id).catch(() => undefined);
-        dispatch({
-          type: 'dialog',
-          dialog: { kind: 'close', themes: e.themes },
-        });
+        // An export that finished while the request travelled needs no question.
+        if (e.export === true && !converter.busy) {
+          void (e.quit === true ? closeDecision('quit', false) : windowClose()).catch(fail);
+        } else {
+          dispatch({
+            type: 'dialog',
+            dialog:
+              e.export === true
+                ? { kind: 'export', quit: e.quit === true }
+                : { kind: 'close', themes: e.themes },
+          });
+        }
         break;
       case 'wallpaper-failed':
         dispatch({ type: 'attach-failed', themeId: e.themeId });
@@ -304,7 +334,8 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     if (s.dialog) {
       if (e.code === 'Escape') {
         e.preventDefault();
-        dialog.cancel();
+        if (s.dialog.kind === 'export') exportDialog.cancel();
+        else dialog.cancel();
       }
       return;
     }

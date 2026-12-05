@@ -70,6 +70,25 @@ export const MODEL: Record<ExportFormat, FormatModel> = {
     sizeExponent: 0.64,
     fixedBytes: 0,
   },
+  // One picture: the PNG model is the frame-folder one (a frame is the same PNG); JPEG constants come
+  // from the "photo" rows of the calibration run (see `bytes` notes above). Time: one frame plus
+  // the start-up, the GPU spin-up of the first frame is inside `fps1080`.
+  png: {
+    bitsPerPixel: 1.297,
+    bitsPerPixelLow: 0.66,
+    bitsPerPixelHigh: 2.71,
+    fps1080: 12,
+    sizeExponent: 0.64,
+    fixedBytes: 0,
+  },
+  jpg: {
+    bitsPerPixel: 0.35,
+    bitsPerPixelLow: 0.15,
+    bitsPerPixelHigh: 0.8,
+    fps1080: 12,
+    sizeExponent: 0.64,
+    fixedBytes: 600,
+  },
   gif: {
     bitsPerPixel: 1.505,
     bitsPerPixelLow: 0.62,

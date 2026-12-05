@@ -16,7 +16,13 @@ import { estimateExport } from './estimate';
 import { runExportLoop, type LoopIo } from './export-loop';
 import { ProgressMeter } from './progress';
 import { chromeWebview, SharedRing } from './shm-ring';
-import { exportErrorCode, formatHasAlpha, normalizeSize, parseBackendError } from './spec';
+import {
+  exportErrorCode,
+  formatHasAlpha,
+  isStillFormat,
+  normalizeSize,
+  parseBackendError,
+} from './spec';
 
 /** Texts of the native dialogs; the screen passes its own words, the defaults are English. */
 export interface DialogLabels {
@@ -162,7 +168,10 @@ export class TauriBackend implements ConverterBackend {
     if (renderer.outputLayout === 'nv12' && spec.format !== 'mp4') {
       return this.fail('invalid-spec', 'NV12 frames can only go into an MP4');
     }
-    if (formatHasAlpha(spec.format) && renderer.outputLayout !== 'rgba') {
+    if (
+      (formatHasAlpha(spec.format, spec.alpha) || isStillFormat(spec.format)) &&
+      renderer.outputLayout !== 'rgba'
+    ) {
       return this.fail('invalid-spec', 'this format needs RGBA frames');
     }
     this.ring ??= new SharedRing(chromeWebview());
@@ -183,6 +192,7 @@ export class TauriBackend implements ConverterBackend {
           endSec: spec.endSec,
           keepAudio: spec.keepAudio,
           decodeMaxSide: spec.decodeMaxSide,
+          alpha: spec.alpha,
         },
         onProgress: progress,
       });
@@ -266,6 +276,14 @@ export class TauriBackend implements ConverterBackend {
       if (this.cancelRequested) return { kind: 'cancelled' };
       const err = parseBackendError(e);
       return this.fail(err.code, err.message);
+    }
+  }
+
+  async freeSpace(format: ExportSpec['format'], outputToken?: string): Promise<number | null> {
+    try {
+      return await invokeApp<number | null>('convert_free_space', { outputToken, format });
+    } catch {
+      return null;
     }
   }
 

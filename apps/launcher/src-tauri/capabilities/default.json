@@ -31,6 +31,7 @@
     "allow-convert-pull",
     "allow-convert-push",
     "allow-convert-finish",
-    "allow-convert-cancel"
+    "allow-convert-cancel",
+    "allow-convert-free-space"
   ]
 }
