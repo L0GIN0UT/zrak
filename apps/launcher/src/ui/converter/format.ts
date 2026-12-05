@@ -1,7 +1,10 @@
 /** Pure formatting of the numbers and names the converter shows (units come from `copy.ts`). */
-import { plural, t } from '../../copy';
+import { decimalSeparator, plural, t } from '../../copy';
 
-const nf = (n: number, digits: number): string => n.toFixed(digits).replace('.', ',');
+/** A fixed-point number with the language's decimal separator: `0,6` or `0.6`. */
+export const formatDecimal = (n: number, digits: number): string =>
+  n.toFixed(digits).replace('.', decimalSeparator());
+const nf = formatDecimal;
 
 /** A value and its unit never part at a line break: the space between them does not break. */
 const NB = ' ';
@@ -16,7 +19,7 @@ export function formatDuration(sec: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
 }
 
-/** Decimal megabytes with a comma: `0,6 МБ`, `24 МБ`, `6,0 ГБ`. Unknown sizes are an empty string. */
+/** Decimal megabytes (comma in Russian, point in English): `0,6 МБ`, `24 МБ`, `6,0 ГБ`. Unknown sizes are an empty string. */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '';
   const mb = bytes / 1e6;

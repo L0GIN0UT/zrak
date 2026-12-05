@@ -25,6 +25,7 @@ import { createExportRenderer } from './frame-renderer';
 import {
   formatBytes,
   formatBytesRange,
+  formatDecimal,
   formatDims,
   formatDuration,
   formatEta,
@@ -1134,7 +1135,7 @@ export class ConverterView {
         ? t('ex.progress.frames', {
             frame: pr.frame,
             frames: pr.frames,
-            speed: pr.fps >= 10 ? Math.round(pr.fps) : pr.fps.toFixed(1).replace('.', ','),
+            speed: pr.fps >= 10 ? Math.round(pr.fps) : formatDecimal(pr.fps, 1),
           })
         : '',
       path: out,

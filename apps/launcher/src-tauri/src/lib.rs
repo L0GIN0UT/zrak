@@ -18,6 +18,7 @@ mod export_spike;
 mod ffmpeg;
 mod keys;
 mod lifecycle;
+mod locale;
 mod loopback;
 mod media;
 mod own;
@@ -311,6 +312,7 @@ pub fn run() {
             }
             let settings = store.get();
             app.state::<Switches>().apply(&settings);
+            locale::apply(settings.language.as_deref());
             app.manage(store);
             // The window is created hidden (see tauri.conf.json): a wallpaper start never shows
             // the launcher, and a normal start shows it after the first frame so that no blank

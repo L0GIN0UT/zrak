@@ -1,8 +1,10 @@
 /**
- * Every string of the launcher UI, in one place. Russian now; a second language is another
- * dictionary with the same keys. `{name}` marks a value to insert. Plurals use `plural()`.
+ * Every string of the launcher UI, in one place: the Russian dictionary here, the English one in
+ * `copy-en.ts` (a `Record<CopyKey, string>`, so a missing or extra key fails the type check).
+ * `{name}` marks a value to insert. Plurals use `plural()`.
  */
 
+import { en, enForms, enThemes } from './copy-en';
 import { isOwnId } from './model/own';
 
 const ru = {
@@ -34,7 +36,7 @@ const ru = {
   'lib.stage': 'Предпросмотр',
   'lib.tag.window': 'в окне',
   'lib.tag.wallpaper': 'на обоях',
-  'lib.tag.wallpaperOn': 'на обоях · монитор {n}',
+  'lib.tag.wallpaperOn': 'На обоях · монитор {n}',
   'lib.listens': 'реагирует на: {names}',
   'lib.reactsOn': 'Реагирует на: {names}',
   // own photos and videos
@@ -474,6 +476,11 @@ const ru = {
   'unit.fps': 'к/с',
   // settings
   'set.title': 'Настройки',
+  'set.language': 'Язык / Language',
+  'set.language.ru': 'Русский',
+  'set.language.en': 'English',
+  'set.language.hint': 'Окно перезагрузится, чтобы применить язык.',
+  'set.language.busy': 'Язык можно сменить, когда экспорт закончится.',
   'set.askClose': 'Спрашивать при закрытии окна, если идут обои',
   'set.askClose.hint': 'Иначе окно сворачивается в трей.',
   'set.pause': 'Пауза под полноэкранным окном',
@@ -525,7 +532,6 @@ const ru = {
   'rx.typing': 'Печать',
   'rx.time': 'Время суток',
   'rx.load': 'Нагрузка ПК',
-  // peek
   // generic
   'a11y.themeList': 'Библиотека',
   'a11y.stage': 'Предпросмотр',
@@ -536,12 +542,38 @@ const ru = {
 export type CopyKey = keyof typeof ru;
 export type Dictionary = Readonly<Record<CopyKey, string>>;
 
-const DICTIONARIES: Readonly<Record<string, Dictionary>> = { ru };
+export type Lang = 'ru' | 'en';
+export const LANGS: readonly Lang[] = ['ru', 'en'];
+
+const DICTIONARIES: Readonly<Record<Lang, Dictionary>> = { ru, en };
+let lang: Lang = 'ru';
 let active: Dictionary = ru;
 
+/** The interface language: the stored choice, else the system's (Russian for `ru*`, else English). */
+export function resolveLanguage(stored: string | null | undefined, system: string): Lang {
+  if (stored === 'ru' || stored === 'en') return stored;
+  return system.toLowerCase().startsWith('ru') ? 'ru' : 'en';
+}
+
 /** Switches the interface language; unknown languages keep the current one. */
-export function setLanguage(lang: string): void {
-  active = DICTIONARIES[lang] ?? active;
+export function setLanguage(next: string): void {
+  if (next !== 'ru' && next !== 'en') return;
+  lang = next;
+  active = DICTIONARIES[next];
+}
+
+/** One language's whole dictionary (the tests compare them). */
+export function dictionaryOf(which: Lang): Dictionary {
+  return DICTIONARIES[which];
+}
+
+export function currentLanguage(): Lang {
+  return lang;
+}
+
+/** The decimal separator of the language: `0,6` in Russian, `0.6` in English. */
+export function decimalSeparator(): string {
+  return lang === 'ru' ? ',' : '.';
 }
 
 export type CopyParams = Readonly<Record<string, string | number>>;
@@ -556,32 +588,33 @@ export function t(key: CopyKey, params?: CopyParams): string {
   });
 }
 
-/** Russian plural forms of the nouns the UI counts. */
-const FORMS = {
-  theme: ['тема', 'темы', 'тем'],
-  file: ['файл', 'файла', 'файлов'],
-  monitor: ['монитор', 'монитора', 'мониторов'],
-  symbol: ['символ', 'символа', 'символов'],
-  frame: ['кадр', 'кадра', 'кадров'],
-  link: ['связь', 'связи', 'связей'],
-} as const;
+export type Noun = 'theme' | 'file' | 'monitor' | 'symbol' | 'frame' | 'link';
 
-export type Noun = keyof typeof FORMS;
+type Forms = Readonly<Record<Noun, Readonly<Partial<Record<Intl.LDMLPluralRule, string>>>>>;
 
-const rules = new Intl.PluralRules('ru');
+const FORMS: Readonly<Record<Lang, Forms>> = {
+  ru: {
+    theme: { one: 'тема', few: 'темы', many: 'тем', other: 'тем' },
+    file: { one: 'файл', few: 'файла', many: 'файлов', other: 'файла' },
+    monitor: { one: 'монитор', few: 'монитора', many: 'мониторов', other: 'монитора' },
+    symbol: { one: 'символ', few: 'символа', many: 'символов', other: 'символа' },
+    frame: { one: 'кадр', few: 'кадра', many: 'кадров', other: 'кадра' },
+    link: { one: 'связь', few: 'связи', many: 'связей', other: 'связи' },
+  },
+  en: enForms,
+};
 
-/** "1 тема", "2 темы", "5 тем" (Intl.PluralRules, not hand-written remainders). */
+/** "1 тема", "2 темы", "5 тем" / "1 theme", "2 themes" (Intl.PluralRules, not hand-written remainders). */
 export function plural(n: number, noun: Noun): string {
-  const forms = FORMS[noun];
-  const form = rules.select(n);
-  const word = form === 'one' ? forms[0] : form === 'few' ? forms[1] : forms[2];
+  const forms = FORMS[lang][noun];
+  const word = forms[new Intl.PluralRules(lang).select(n)] ?? forms.other ?? '';
   return `${n} ${word}`;
 }
 
 // --- theme names and descriptions ----------------------------------------------------------------
 
 /** Display names by theme id; a theme without an entry shows the name it registers. */
-const THEME_NAMES: Readonly<Record<string, string>> = {
+const RU_THEME_NAMES: Readonly<Record<string, string>> = {
   'eye-photo': 'Глаз — фото',
   eye: 'Глаз — классика',
   signal: 'Сигнал',
@@ -592,7 +625,7 @@ const THEME_NAMES: Readonly<Record<string, string>> = {
 };
 
 /** What each theme is, one sentence. Only what the theme really does; no entry, no sentence. */
-const THEME_DESCRIPTIONS: Readonly<Record<string, string>> = {
+const RU_THEME_DESCRIPTIONS: Readonly<Record<string, string>> = {
   'eye-photo': 'Красный глаз из фотографии: следит за курсором, рвётся помехами при щелчке.',
   eye: 'Глаз из символов: зрачок идёт за курсором, при щелчке моргает и рвётся помехами.',
   signal: 'Спектр звука из символов: столбцы растут в такт тому, что играет на компьютере.',
@@ -602,8 +635,15 @@ const THEME_DESCRIPTIONS: Readonly<Record<string, string>> = {
   skull: 'Череп поворачивается за курсором, челюсть клацает при щелчке.',
 };
 
+/** Theme names, descriptions and per-reaction lines of one language, keyed by theme id. */
+export interface ThemeCopy {
+  readonly names: Readonly<Record<string, string>>;
+  readonly descriptions: Readonly<Record<string, string>>;
+  readonly reactions: Readonly<Record<string, Readonly<Partial<Record<ThemeReactionId, string>>>>>;
+}
+
 export function themeName(id: string, registered: string): string {
-  return THEME_NAMES[id] ?? registered;
+  return THEME_COPY[lang].names[id] ?? registered;
 }
 
 export type ThemeReactionId = 'pointer' | 'click' | 'audio' | 'typing' | 'time' | 'load';
@@ -627,78 +667,88 @@ export function reactionList(ids: readonly ThemeReactionId[]): string {
 }
 
 /** What a theme does for one reaction. Keyed by theme id: a theme shows only its own text. */
-const REACTION_TEXT: Readonly<Record<string, Readonly<Partial<Record<ThemeReactionId, string>>>>> =
-  {
-    eye: {
-      pointer: 'Зрачок следит за курсором',
-      click: 'Глаз моргает, помехи на весь кадр',
-      time: 'Ночью холоднее и темнее, на закате теплее',
-      load: 'Краснее радужка, дрожит зрачок',
-    },
-    'eye-photo': {
-      pointer: 'Зрачок следит за курсором',
-      click: 'Глаз моргает, помехи на весь кадр',
-      audio: 'Зрачок расширяется, акценты на удары',
-      typing: 'Взгляд уходит вниз, веко щурится',
-      time: 'Ночью холоднее и темнее, на закате теплее',
-      load: 'Помехи чаще, дрожит зрачок',
-    },
-    signal: {
-      pointer: 'Линза яркости под курсором',
-      click: 'Ударная волна через кадр',
-      audio: 'Эквалайзер по частотам и жар над полосами',
-      typing: 'Поле ускоряется',
-      time: 'Ночью холоднее и темнее, на закате теплее',
-      load: 'Шум на столбиках, больше искр',
-    },
-    swarm: {
-      pointer: 'Стая летит за курсором',
-      click: 'Взрыв наружу, затем стая собирается',
-      audio: 'Стая дышит в такт басам',
-      typing: 'Печать тревожит стаю',
-      time: 'Ночью холоднее и темнее, на закате теплее',
-      load: 'Рой беспокойнее и быстрее',
-    },
-    statue: {
-      pointer: 'Голова и глаза поворачиваются за курсором',
-      click: 'По мрамору бегут трещины',
-      audio: 'Свет глаз и контура пульсирует',
-      typing: 'Свет мерцает в такт печати',
-      time: 'Ночью холоднее и темнее, на закате теплее',
-      load: 'Чуть ярче глаза и контур',
-    },
-    skull: {
-      pointer: 'Череп поворачивается за курсором',
-      click: 'Челюсть распахивается и клацает',
-      audio: 'Огни пульсируют в такт басам',
-      typing: 'Зубы стучат в такт печати',
-      time: 'Ночью холоднее и темнее, на закате теплее',
-      load: 'Глаза жарче, дрожит челюсть',
-    },
-    rain: {
-      pointer: 'Зонт: под курсором сухо',
-      click: 'Молния',
-      audio: 'Гром: вспышки на громкие удары',
-      typing: 'Чем быстрее печатаете, тем сильнее ливень',
-      time: 'Ночью холоднее и темнее, на закате теплее',
-      load: 'Сильнее дождь и ветер',
-    },
-  };
+const RU_REACTION_TEXT: Readonly<
+  Record<string, Readonly<Partial<Record<ThemeReactionId, string>>>>
+> = {
+  eye: {
+    pointer: 'Зрачок следит за курсором',
+    click: 'Глаз моргает, помехи на весь кадр',
+    time: 'Ночью холоднее и темнее, на закате теплее',
+    load: 'Краснее радужка, дрожит зрачок',
+  },
+  'eye-photo': {
+    pointer: 'Зрачок следит за курсором',
+    click: 'Глаз моргает, помехи на весь кадр',
+    audio: 'Зрачок расширяется, акценты на удары',
+    typing: 'Взгляд уходит вниз, веко щурится',
+    time: 'Ночью холоднее и темнее, на закате теплее',
+    load: 'Помехи чаще, дрожит зрачок',
+  },
+  signal: {
+    pointer: 'Линза яркости под курсором',
+    click: 'Ударная волна через кадр',
+    audio: 'Эквалайзер по частотам и жар над полосами',
+    typing: 'Поле ускоряется',
+    time: 'Ночью холоднее и темнее, на закате теплее',
+    load: 'Шум на столбиках, больше искр',
+  },
+  swarm: {
+    pointer: 'Стая летит за курсором',
+    click: 'Взрыв наружу, затем стая собирается',
+    audio: 'Стая дышит в такт басам',
+    typing: 'Печать тревожит стаю',
+    time: 'Ночью холоднее и темнее, на закате теплее',
+    load: 'Рой беспокойнее и быстрее',
+  },
+  statue: {
+    pointer: 'Голова и глаза поворачиваются за курсором',
+    click: 'По мрамору бегут трещины',
+    audio: 'Свет глаз и контура пульсирует',
+    typing: 'Свет мерцает в такт печати',
+    time: 'Ночью холоднее и темнее, на закате теплее',
+    load: 'Чуть ярче глаза и контур',
+  },
+  skull: {
+    pointer: 'Череп поворачивается за курсором',
+    click: 'Челюсть распахивается и клацает',
+    audio: 'Огни пульсируют в такт басам',
+    typing: 'Зубы стучат в такт печати',
+    time: 'Ночью холоднее и темнее, на закате теплее',
+    load: 'Глаза жарче, дрожит челюсть',
+  },
+  rain: {
+    pointer: 'Зонт: под курсором сухо',
+    click: 'Молния',
+    audio: 'Гром: вспышки на громкие удары',
+    typing: 'Чем быстрее печатаете, тем сильнее ливень',
+    time: 'Ночью холоднее и темнее, на закате теплее',
+    load: 'Сильнее дождь и ветер',
+  },
+};
+
+const THEME_COPY: Readonly<Record<Lang, ThemeCopy>> = {
+  ru: {
+    names: RU_THEME_NAMES,
+    descriptions: RU_THEME_DESCRIPTIONS,
+    reactions: RU_REACTION_TEXT,
+  },
+  en: enThemes,
+};
 
 /** The line under a reaction's name for this theme; null when the theme has no copy for it. */
 export function reactionText(themeId: string, reaction: ThemeReactionId): string | null {
   // An own theme's list of links says what it does; there is no fixed line per reaction.
   if (isOwnId(themeId)) return null;
-  return REACTION_TEXT[themeId]?.[reaction] ?? null;
+  return THEME_COPY[lang].reactions[themeId]?.[reaction] ?? null;
 }
 
 /** Theme ids that have launcher copy (the test checks every registered theme is among them). */
-export const COPIED_THEMES: readonly string[] = Object.keys(THEME_DESCRIPTIONS);
+export const COPIED_THEMES: readonly string[] = Object.keys(RU_THEME_DESCRIPTIONS);
 
 /** What the theme is; a theme without copy gets no sentence rather than someone else's. */
 export function themeDescription(id: string, code = false): string | null {
   if (isOwnId(id)) return t(code ? 'own.desc.code' : 'own.desc');
-  return THEME_DESCRIPTIONS[id] ?? null;
+  return THEME_COPY[lang].descriptions[id] ?? null;
 }
 
 /** The reaction a theme is built around; when it is off the info block says so. */

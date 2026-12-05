@@ -72,6 +72,8 @@ pub struct Settings {
     pub version: u32,
     /// Id of the theme that was selected or launched last (not input data).
     pub last_theme: Option<String>,
+    /// Interface language (`ru` or `en`); `None` until the page has stored the system's.
+    pub language: Option<String>,
     pub reactions: Reactions,
     /// Settings screen: the typing rate may be measured at all (master switch).
     pub typing_allowed: bool,
@@ -110,6 +112,7 @@ impl Default for Settings {
         Self {
             version: VERSION,
             last_theme: None,
+            language: None,
             reactions: Reactions::default(),
             typing_allowed: true,
             audio_allowed: true,
@@ -211,6 +214,7 @@ pub struct ReactionsPatch {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsPatch {
     pub last_theme: Option<String>,
+    pub language: Option<String>,
     pub reactions: Option<ReactionsPatch>,
     pub typing_allowed: Option<bool>,
     pub audio_allowed: Option<bool>,
@@ -230,6 +234,9 @@ impl Settings {
     pub fn apply(&mut self, p: &SettingsPatch) {
         if let Some(v) = &p.last_theme {
             self.last_theme = Some(v.clone());
+        }
+        if let Some(v) = &p.language {
+            self.language = Some(v.clone());
         }
         if let Some(r) = &p.reactions {
             let t = &mut self.reactions;
@@ -289,6 +296,9 @@ impl Settings {
         }
         if self.battery_stop_below > 100 {
             return Err("batteryStopBelow must be 0..=100".into());
+        }
+        if !matches!(self.language.as_deref(), None | Some("ru" | "en")) {
+            return Err("language must be ru or en".into());
         }
         if self.last_wallpapers.len() > MAX_LAST_WALLPAPERS
             || self
@@ -933,5 +943,25 @@ mod tests {
         let damaged =
             r#"{"version":1,"zones":{"1":{"preset":"cols","splits":[7],"themes":[null,null]}}}"#;
         assert_eq!(parse(damaged), Settings::default());
+    }
+
+    #[test]
+    fn the_language_is_ru_or_en_and_patches_apply() {
+        let mut s = Settings::default();
+        assert_eq!(s.language, None);
+        s.apply(&SettingsPatch {
+            language: Some("en".into()),
+            ..SettingsPatch::default()
+        });
+        assert_eq!(s.language.as_deref(), Some("en"));
+        assert!(s.validate().is_ok());
+        s.language = Some("de".into());
+        assert!(s.validate().is_err());
+        assert_eq!(
+            parse(r#"{"version":1,"language":"ru"}"#)
+                .language
+                .as_deref(),
+            Some("ru")
+        );
     }
 }

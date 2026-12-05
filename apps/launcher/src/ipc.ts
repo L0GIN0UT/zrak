@@ -215,6 +215,8 @@ export function hasInputFields(v: unknown): boolean {
 export interface Settings {
   version: 1;
   lastTheme: string | null;
+  /** Interface language; null until the first start has stored the system's. */
+  language: 'ru' | 'en' | null;
   reactions: {
     cursor: boolean;
     clicks: boolean;
@@ -252,6 +254,7 @@ export interface Settings {
 /** The fields of `Settings` that changed (what `settings_save` takes; see `SettingsPatch` in Rust). */
 export interface SettingsPatch {
   lastTheme?: string;
+  language?: 'ru' | 'en';
   reactions?: Partial<Settings['reactions']>;
   typingAllowed?: boolean;
   audioAllowed?: boolean;

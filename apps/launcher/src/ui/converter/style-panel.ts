@@ -1,5 +1,6 @@
 /** The "Стиль" panel: the look of the ASCII picture. Every change reaches the preview at once. */
 import { plural, t } from '../../copy';
+import { formatDecimal } from './format';
 import { el } from '../dom';
 import {
   Disclosure,
@@ -145,7 +146,7 @@ export class StylePanel {
       50,
       250,
       (gamma) => a.change({ gamma }),
-      (v) => (v / 100).toFixed(2).replace('.', ','),
+      (v) => formatDecimal(v / 100, 2),
       5,
     );
     this.tear = slider(t('st.tear'), 0, 100, (tear) => a.change({ tear }));

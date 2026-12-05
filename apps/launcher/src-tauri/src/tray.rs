@@ -9,6 +9,7 @@ use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
 
 use crate::lifecycle;
+use crate::locale::{self, Text};
 use crate::runs::{self, Runs};
 use crate::util::lock;
 
@@ -28,7 +29,11 @@ fn caption(names: &[String]) -> Option<String> {
     } else {
         // In a menu text `&` marks a mnemonic: a literal ampersand is written `&&`.
         let shown: Vec<String> = names.iter().map(|n| n.replace('&', "&&")).collect();
-        Some(format!("Обои идут: {}", shown.join(", ")))
+        Some(format!(
+            "{}: {}",
+            locale::text(Text::TrayCaption),
+            shown.join(", ")
+        ))
     }
 }
 
@@ -46,7 +51,7 @@ fn build_menu(app: &AppHandle, names: &[String]) -> tauri::Result<Menu<Wry>> {
     menu.append(&MenuItem::with_id(
         app,
         OPEN,
-        "Открыть Zrak",
+        locale::text(Text::TrayOpen),
         true,
         None::<&str>,
     )?)?;
@@ -54,13 +59,19 @@ fn build_menu(app: &AppHandle, names: &[String]) -> tauri::Result<Menu<Wry>> {
         menu.append(&MenuItem::with_id(
             app,
             STOP,
-            "Остановить обои",
+            locale::text(Text::TrayStop),
             true,
             None::<&str>,
         )?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&MenuItem::with_id(app, QUIT, "Выйти", true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(
+        app,
+        QUIT,
+        locale::text(Text::TrayQuit),
+        true,
+        None::<&str>,
+    )?)?;
     Ok(menu)
 }
 
@@ -115,6 +126,15 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
 
 /// Rebuilds the menu when the set of running wallpapers changed.
 pub fn sync(app: &AppHandle) {
+    rebuild(app, false);
+}
+
+/// Rebuilds the menu in the current language (the setting changed).
+pub fn relocalize(app: &AppHandle) {
+    rebuild(app, true);
+}
+
+fn rebuild(app: &AppHandle, force: bool) {
     let runs = app.state::<Runs>();
     let mut names: Vec<String> = runs
         .wallpapers()
@@ -125,7 +145,7 @@ pub fn sync(app: &AppHandle) {
     names.dedup();
     {
         let mut listed = lock(&LISTED);
-        if *listed == names {
+        if !force && *listed == names {
             return;
         }
         listed.clone_from(&names);
@@ -162,25 +182,28 @@ pub fn listed_wallpapers() -> usize {
 #[cfg(test)]
 mod tests {
     use super::caption;
+    use crate::locale::{self, Lang};
 
     #[test]
     fn the_caption_names_the_running_themes_or_is_absent() {
+        locale::set(Lang::En);
         assert_eq!(caption(&[]), None);
         assert_eq!(
-            caption(&["Глаз".to_owned()]),
-            Some("Обои идут: Глаз".to_owned())
+            caption(&["Eye".to_owned()]),
+            Some("Wallpaper running: Eye".to_owned())
         );
         assert_eq!(
             caption(&["A".to_owned(), "B".to_owned()]),
-            Some("Обои идут: A, B".to_owned())
+            Some("Wallpaper running: A, B".to_owned())
         );
     }
 
     #[test]
     fn an_ampersand_in_a_title_is_escaped_for_the_menu() {
+        locale::set(Lang::En);
         assert_eq!(
             caption(&["Tom & Jerry".to_owned()]),
-            Some("Обои идут: Tom && Jerry".to_owned())
+            Some("Wallpaper running: Tom && Jerry".to_owned())
         );
     }
 }

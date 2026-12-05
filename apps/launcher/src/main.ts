@@ -11,10 +11,18 @@ import './styles/app.css';
 import './styles/motion.css';
 import './styles/converter.css';
 import './styles/zones.css';
-import { startLauncher } from './app';
-import { launchInfo, reportProbe } from './ipc';
-import { startPlayer } from './player-app';
-import { startThemeWindow } from './theme-window';
+import { launchInfo, reportProbe, settingsGet } from './ipc';
+
+// The pages are imported only after the language is set: some modules read their texts while they
+// load, and the dictionary must already be the right one.
+async function chooseLanguage(): Promise<void> {
+  const { resolveLanguage, setLanguage, currentLanguage } = await import('./copy');
+  const stored = await settingsGet()
+    .then((s) => s.language)
+    .catch(() => null);
+  setLanguage(resolveLanguage(stored, navigator.language));
+  document.documentElement.lang = currentLanguage();
+}
 
 function showFatal(text: string): void {
   const bar = document.querySelector<HTMLElement>('#notice');
@@ -31,13 +39,17 @@ async function main(): Promise<void> {
   }
   const info = await launchInfo(); // fails fast when IPC is not available (plain browser)
   try {
+    await chooseLanguage();
     if (info.role === 'player') {
       document.body.classList.add('theme-page');
+      const { startPlayer } = await import('./player-app');
       await startPlayer(info);
     } else if (info.role === 'theme') {
       document.body.classList.add('theme-page');
+      const { startThemeWindow } = await import('./theme-window');
       await startThemeWindow(info);
     } else {
+      const { startLauncher } = await import('./app');
       await startLauncher(info);
     }
   } catch (err) {

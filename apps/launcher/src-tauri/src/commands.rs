@@ -131,7 +131,12 @@ pub fn settings_save(
 ) -> CmdResult<()> {
     let saved = store.update(|s| s.apply(&patch));
     // Even when the file could not be written the new values are in effect for this session.
-    switches.apply(&store.get());
+    let now = store.get();
+    switches.apply(&now);
+    if patch.language.is_some() {
+        crate::locale::apply(now.language.as_deref());
+        crate::tray::relocalize(&app);
+    }
     lifecycle::emit_all(
         &app,
         &serde_json::json!({ "type": "settings", "settings": store.get() }),

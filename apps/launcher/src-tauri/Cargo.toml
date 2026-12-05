@@ -25,6 +25,7 @@ getrandom = "0.3"
 # Same major as the version tao/wry/tauri already pull in, so there is one copy in the tree.
 windows = { version = "0.62", features = [
   "Win32_Foundation",
+  "Win32_Globalization",
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",

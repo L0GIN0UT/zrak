@@ -4,6 +4,7 @@ import type { Settings } from '../ipc';
 export const DEFAULT_SETTINGS: Settings = Object.freeze({
   version: 1,
   lastTheme: null,
+  language: null,
   reactions: Object.freeze({
     cursor: true,
     clicks: true,

@@ -4,7 +4,7 @@
  * updated in place (a slider drag survives the state round trip); rows enter and leave with the
  * collapse pattern. Reactions apply to the preview at once, there is no Apply.
  */
-import { t, type CopyKey } from '../copy';
+import { decimalSeparator, t, type CopyKey } from '../copy';
 import {
   MAX_LINKS,
   PRESET_IDS,
@@ -247,7 +247,9 @@ export class LinksEditor {
       SMOOTH_STEP_IDS.map((s) => ({
         value: s,
         label: t(`lk.smooth.${s}` as CopyKey),
-        title: t('lk.smooth.value', { s: SMOOTH_STEPS[s] }),
+        title: t('lk.smooth.value', {
+          s: String(SMOOTH_STEPS[s]).replace('.', decimalSeparator()),
+        }),
       })),
       t('lk.smooth'),
       (s) => this.edit(id, { smooth: SMOOTH_STEPS[s] }),

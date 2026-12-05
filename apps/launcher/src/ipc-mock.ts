@@ -34,6 +34,11 @@ export function installMock(): void {
   let settings: Settings = {
     version: 1,
     lastTheme: null,
+    // `?lang=ru|en` (or the last choice made in this tab) stands in for the stored language.
+    language: ((): 'ru' | 'en' | null => {
+      const v = q.get('lang') ?? sessionStorage.getItem('mock-lang');
+      return v === 'ru' || v === 'en' ? v : null;
+    })(),
     reactions: {
       cursor: true,
       clicks: true,
@@ -70,11 +75,11 @@ export function installMock(): void {
       ? [
           {
             id: 'own-000000000001',
-            name: 'Прогулка у моря',
+            name: 'Seaside walk',
             missing: false,
             style: { ...ownStyle },
           },
-          { id: 'own-000000000002', name: 'Старый файл', missing: true, style: { ...ownStyle } },
+          { id: 'own-000000000002', name: 'Old file', missing: true, style: { ...ownStyle } },
         ]
       : [];
   let removed: { at: number; entry: (typeof own)[number] } | null = null;
@@ -117,6 +122,7 @@ export function installMock(): void {
         return autostart;
       case 'settings_save':
         settings = applyPatch(settings, (args as { patch: SettingsPatch }).patch);
+        if (settings.language) sessionStorage.setItem('mock-lang', settings.language);
         window.__asciEmit?.({ type: 'settings', settings });
         return undefined;
       case 'theme_start_window': {
@@ -180,7 +186,7 @@ export function installMock(): void {
       case 'own_add': {
         const entry = {
           id: `own-${String(own.length + 3).padStart(12, '0')}`,
-          name: 'Новое видео',
+          name: 'New video',
           missing: false,
           style: { ...ownStyle },
         };
@@ -190,7 +196,7 @@ export function installMock(): void {
             kind: 'staged',
             summary: {
               token: 'mock-token',
-              name: 'Рассвет',
+              name: 'Sunrise',
               kind: 'image',
               themeId: null,
               links: null,
@@ -213,11 +219,11 @@ export function installMock(): void {
       }
       case 'setup_export':
         await new Promise((r) => setTimeout(r, 600));
-        return { name: 'Сетап.zrak', bytes: 18_400_000 };
+        return { name: 'Setup.zrak', bytes: 18_400_000 };
       case 'setup_import_confirm': {
         const entry = {
           id: 'own-0000000000aa',
-          name: 'Рассвет',
+          name: 'Sunrise',
           missing: false,
           style: { ...ownStyle },
         };
@@ -294,7 +300,7 @@ export function installMock(): void {
   }
   if (q.get('dialog') === '1') {
     setTimeout(() => {
-      window.__asciEmit?.({ type: 'close-requested', themes: ['Глаз — фото'], id: 1 });
+      window.__asciEmit?.({ type: 'close-requested', themes: ['Eye — photo'], id: 1 });
     }, 800);
   }
 }

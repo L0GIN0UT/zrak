@@ -1,4 +1,4 @@
-import { t, type CopyKey } from '../copy';
+import { currentLanguage, t, type CopyKey, type Lang } from '../copy';
 import { Segmented } from './converter/controls';
 import { privacyNote } from './privacy-note';
 import type { Settings } from '../ipc';
@@ -11,6 +11,8 @@ export interface SettingsActions {
   change(patch: (s: Settings) => Settings): void;
   /** Turns start with Windows on or off (the shell answers with the real state). */
   setAutostart(on: boolean): void;
+  /** Stores the interface language; the page reloads to apply it. */
+  setLanguage(lang: Lang): void;
 }
 
 interface Row {
@@ -126,6 +128,7 @@ export class SettingsView {
       set: (s) => s,
       action: (on) => this.actions.setAutostart(on),
     };
+    col.append(this.languageSection());
     col.append(this.section('s-start', t('set.start'), [autostart]));
     col.append(this.section('s-win', t('set.window'), ROWS.window));
     col.append(this.section('s-wall', t('set.wallpapers'), ROWS.wallpapers));
@@ -136,6 +139,30 @@ export class SettingsView {
     col.append(priv);
     col.append(this.section('s-react', t('set.reactions'), ROWS.reactions));
     this.root.append(col);
+  }
+
+  private readonly language = new Segmented<Lang>(
+    [
+      { value: 'ru', label: t('set.language.ru') },
+      { value: 'en', label: t('set.language.en') },
+    ],
+    t('set.language'),
+    (v) => this.actions.setLanguage(v),
+  );
+
+  private languageSection(): HTMLElement {
+    return el(
+      'section',
+      { 'aria-labelledby': 's-lang' },
+      el('h2', { id: 's-lang' }, t('set.language')),
+      el(
+        'div',
+        { class: 'row' },
+        icon('monitor'),
+        el('div', { class: 'lbl' }, el('span', {}, t('set.language.hint'))),
+        this.language.root,
+      ),
+    );
   }
 
   private autostartOn = false;
@@ -243,6 +270,7 @@ export class SettingsView {
   render(s: AppState): void {
     if (this.current === s.settings) return;
     this.current = s.settings;
+    this.language.set(currentLanguage());
     this.fps.set(s.settings.frameRate);
     this.batteryStop.set(s.settings.batteryStopBelow);
     for (const { row, sw } of this.switches.values()) {

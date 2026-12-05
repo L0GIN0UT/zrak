@@ -27,9 +27,6 @@ pub const FOOTER_LEN: u64 = 20;
 const MAX_CONTAINER: u64 = setup::MAX_MEDIA + 64 * 1024 + 12;
 /// The id the player's own entry has in its in-memory library.
 pub const ENTRY_ID: &str = "own-player";
-/// Shown (native dialog) when the tail is damaged. One sentence, no jargon.
-const DAMAGED_TEXT: &str =
-    "Zrak: файл повреждён или обрезан и не может быть открыт. Скачайте его ещё раз.";
 
 // ---- the footer ----
 
@@ -177,7 +174,7 @@ pub fn fatal(error: &str, quiet: bool) -> ! {
     if !quiet {
         let _ = rfd::MessageDialog::new()
             .set_title("Zrak")
-            .set_description(DAMAGED_TEXT)
+            .set_description(crate::locale::text(crate::locale::Text::PlayerDamaged))
             .set_level(rfd::MessageLevel::Error)
             .show();
     }

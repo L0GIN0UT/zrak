@@ -1231,12 +1231,13 @@ export class LibraryView {
       const run = themeRunState(effRuns(s), id);
       refs.tag.hidden = run.kind === 'stopped';
       if (run.kind !== 'stopped') {
-        const text =
-          run.kind === 'window'
-            ? t('lib.tag.window')
-            : s.monitors.length > 1
-              ? t('lib.tag.wallpaperOn', { n: run.monitors.join(',') })
-              : t('lib.tag.wallpaper');
+        // The monitor is in the tooltip (and in the status bar): the tag stays short so that the
+        // name next to it is not cut, in either language.
+        const text = run.kind === 'window' ? t('lib.tag.window') : t('lib.tag.wallpaper');
+        refs.tag.title =
+          run.kind === 'wallpaper' && s.monitors.length > 1
+            ? t('lib.tag.wallpaperOn', { n: run.monitors.join(',') })
+            : '';
         if (refs.tag.dataset['text'] !== text) {
           refs.tag.dataset['text'] = text;
           clear(refs.tag);

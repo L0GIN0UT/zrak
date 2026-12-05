@@ -38,6 +38,7 @@ export function diffSettings(base: Settings, next: Settings): SettingsPatch | nu
   }
   if (next.lastTheme !== null && base.lastTheme !== next.lastTheme)
     patch['lastTheme'] = next.lastTheme;
+  if (next.language !== null && base.language !== next.language) patch['language'] = next.language;
   const zones = diffZones(base.zones, next.zones);
   if (zones) patch['zones'] = zones;
   return Object.keys(patch).length === 0 ? null : patch;
@@ -79,6 +80,7 @@ export function applyPatch(s: Settings, patch: SettingsPatch | null): Settings {
   return {
     ...s,
     ...(patch.lastTheme !== undefined ? { lastTheme: patch.lastTheme } : {}),
+    ...(patch.language !== undefined ? { language: patch.language } : {}),
     reactions,
     typingAllowed: patch.typingAllowed ?? s.typingAllowed,
     audioAllowed: patch.audioAllowed ?? s.audioAllowed,

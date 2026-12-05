@@ -1,5 +1,5 @@
 import { THEMES } from '@asci/themes';
-import { t, themeName, type CopyKey } from './copy';
+import { currentLanguage, t, themeName, type CopyKey, type Lang } from './copy';
 import {
   bootstrap,
   autostartGet,
@@ -104,6 +104,7 @@ async function converterBackend(): Promise<ConverterBackend> {
 }
 
 const REPORT_EVERY_MS = 250;
+const RESUME_TAB_KEY = 'zrak.resumeTab';
 const SAVE_DELAY_MS = 200;
 const NARROW_QUERY = '(max-width: 1100px)';
 
@@ -509,6 +510,22 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   };
   const settings = new SettingsView({
     change: changeSettings,
+    setLanguage: (next: Lang) => {
+      if (next === currentLanguage()) return;
+      if (converter.busy) {
+        dispatch({ type: 'notice', text: t('set.language.busy') });
+        return;
+      }
+      // Every view builds its texts once, so the window reloads after the choice is stored; the
+      // Settings tab is opened again afterwards. Running themes are the shell's and are not touched.
+      changeSettings((s) => ({ ...s, language: next }));
+      void saveNow()
+        .then(() => {
+          sessionStorage.setItem(RESUME_TAB_KEY, 'settings');
+          location.reload();
+        })
+        .catch(fail);
+    },
     setAutostart: (on) => {
       settings.setAutostart(on);
       void autostartSet(on)
@@ -739,11 +756,20 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     maximized: boot.maximized,
   });
   if (import.meta.env.DEV) {
-    // `?tab=converter&cv=ready|exporting|done|failed|badfile` opens a converter state without clicks.
+    // `?tab=settings` opens Settings; `?tab=converter&cv=ready|exporting|done|failed|badfile` opens a converter state without clicks.
     const q = new URLSearchParams(location.search);
     if (q.get('tab') === 'converter') dispatch({ type: 'tab', tab: 'converter' });
+    if (q.get('tab') === 'settings') dispatch({ type: 'tab', tab: 'settings' });
     const cv = q.get('cv');
     if (cv && cv !== 'empty') void converter.devRun(cv);
+  }
+  // First start: the system's language becomes the stored one (the shell's tray follows it).
+  if (boot.settings.language === null) {
+    changeSettings((cur) => ({ ...cur, language: currentLanguage() }));
+  }
+  if (sessionStorage.getItem(RESUME_TAB_KEY) === 'settings') {
+    sessionStorage.removeItem(RESUME_TAB_KEY);
+    dispatch({ type: 'tab', tab: 'settings' });
   }
   const notices = [requested.notice, info.notice].filter((n): n is string => !!n);
   if (notices.length > 0) dispatch({ type: 'notice', text: notices.join(' · ') });

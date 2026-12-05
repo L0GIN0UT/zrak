@@ -528,16 +528,28 @@ body[data-drawer='closed'] .split > .side.leaving {
   height: 20px;
 }
 .nm-row strong {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 auto;
+  /* The name keeps a few characters even next to a long state tag (either language). */
+  min-width: 6ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .nm-row .tag.run {
   margin-left: 0;
-  flex: none;
+  /* The tag gives way first (large shrink factor): the name is what tells themes apart. */
+  flex: 0 100 auto;
+  min-width: 30px;
+  overflow: hidden;
   height: 18px;
+}
+.nm-row .tag.run .tt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nm-row .tag.run .dot {
+  flex: none;
 }
 .item .sub {
   height: 20px;
