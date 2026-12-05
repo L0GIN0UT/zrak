@@ -539,6 +539,66 @@ describe('rain theme', () => {
       expect(refl).toBeGreaterThan(1);
     });
 
+    it('the calm frame shows a grove: dark trunk columns against lit fog at five or more places', () => {
+      const { surface } = drawn(run('calm', 6));
+      const m = new Float64Array(cols);
+      for (let c = 0; c < cols; c++) {
+        for (let rr = 12; rr < 50; rr++) m[c] = (m[c] as number) + lum(surface, rr * cols + c) / 38;
+      }
+      let runs = 0;
+      let inRun = false;
+      for (let c = 6; c < cols - 6; c++) {
+        let near = 0;
+        for (let k = -5; k <= 5; k++) if (k !== 0) near += (m[c + k] as number) / 10;
+        const dark = near > 0.04 && (m[c] as number) < near * 0.62;
+        if (dark && !inRun) runs++;
+        inRun = dark;
+      }
+      expect(runs).toBeGreaterThanOrEqual(5);
+    });
+
+    it('the lamp core is as bright as anything in the calm frame above the ground', () => {
+      const r = run('calm', 6);
+      const { surface } = drawn(r);
+      const t = r.state.tables!;
+      let best = 0;
+      for (let i = 0; i < t.groundFrom * cols; i++) best = Math.max(best, lum(surface, i));
+      const lc = Math.round((t.lampX / C.WORLD_W) * cols);
+      const lr = Math.round(t.lampY * rows);
+      let core = 0;
+      for (let dr = -2; dr <= 2; dr++) {
+        for (let dc = -3; dc <= 3; dc++)
+          core = Math.max(core, lum(surface, (lr + dr) * cols + lc + dc));
+      }
+      expect(core).toBeGreaterThan(0.9);
+      expect(core).toBeGreaterThanOrEqual(best * 0.9);
+    });
+
+    it('a still scene does not shimmer: only rain and the ground may change between frames', () => {
+      const r = createThemeRunner(rainTheme, 1);
+      advanceTo(r, 6.2, typing(0));
+      const a = drawn(r);
+      const ba = r.state.tables!.bA.slice();
+      const fa = r.state.tables!.bF.slice();
+      const ga = a.surface.glyphs.slice();
+      advanceTo(r, 6.2 + 1 / 30, typing(0));
+      const b = drawn(r);
+      const bb = r.state.tables!.bA;
+      const fb = r.state.tables!.bF;
+      expect(lampDip(r.state)).toBe(0);
+      let changed = 0;
+      let total = 0;
+      const lim = r.state.tables!.groundFrom * cols;
+      for (let i = 0; i < lim; i++) {
+        if ((ba[i] as number) > 0 || (bb[i] as number) > 0) continue;
+        if ((fa[i] as number) > 0 || (fb[i] as number) > 0) continue;
+        total++;
+        if (ga[i] !== b.surface.glyphs[i]) changed++;
+      }
+      expect(total).toBeGreaterThan(lim * 0.5);
+      expect(changed).toBeLessThanOrEqual(total * 0.002);
+    });
+
     it('the ground exists only below the ground line', () => {
       const r = run('storm', 3);
       drawn(r);

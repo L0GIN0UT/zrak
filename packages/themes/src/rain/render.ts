@@ -128,7 +128,7 @@ function drawScene(s: RainState, t: RainTables, st: Strike): void {
   const kx = cols / C.GRID.cols;
   // the halo breathes: slowly at rest, faster in a storm, with the lows
   const breath =
-    0.05 * Math.sin(time * 0.37) + storm * 0.08 * Math.sin(time * 0.9 + 1) + 0.35 * s.rumble;
+    storm * (0.06 * Math.sin(time * 0.37) + 0.08 * Math.sin(time * 0.9 + 1)) + 0.35 * s.rumble;
   const lampDim = 1 - 0.55 * flash;
   const rimK = 0.3 * (1 - 0.6 * flash);
   const bill = 0.5 * storm;
@@ -166,7 +166,7 @@ function drawScene(s: RainState, t: RainTables, st: Strike): void {
       if (fogOn) b *= 1 + bill * (v - 0.5) * 2 * (0.3 + gl);
       b *= lampDim * (1 - 0.3 * (1 - (wet[i] as number)));
       b += (sRim[i] as number) * rimK;
-      if (b > 0.8) b = 0.8 + (b - 0.8) * 0.3;
+      if (b > 0.88) b = 0.88 + (b - 0.88) * 0.4;
       const core = (sCore[i] as number) * (1 - Math.min(1, (sTrunk[i] as number) * 2));
       if (core > 0.05) b = Math.max(b, 1.05 * core * (1 - dip * 0.7) * (1 - 0.3 * flash));
       bB[i] = b;
@@ -216,7 +216,7 @@ function drawScene(s: RainState, t: RainTables, st: Strike): void {
       let m = (sPool[rb + j] as number) * dash * (0.5 + 0.5 * v2) * 1.0;
       m *= (1 - dip * 0.5) * lampDim * (1 + 0.3 * ty) * (1 - 0.9 * (sTrunk[i] as number));
       if (m > (bB[i] as number)) {
-        bB[i] = m > 1 ? 1 : m;
+        bB[i] = m > 0.8 ? 0.8 : m;
         bW[i] = 0.85;
       }
     }
@@ -280,7 +280,8 @@ function drawDrizzle(s: RainState, t: RainTables, light: number): void {
       const d =
         gA * (dzA[rowA + (u & MW)] as number) + gB * (dzB[rowB + ((u + 97) & MW)] as number);
       if (d > 0) {
-        bA[i] = (bA[i] as number) + d * gain * (C.DRIZZLE_LIT + 4 * gl) * (wet[i] as number);
+        bA[i] =
+          (bA[i] as number) + d * gain * (C.DRIZZLE_LIT + 7 * gl * (0.4 + gl)) * (wet[i] as number);
       }
     }
   }
@@ -315,7 +316,9 @@ function drawStreaks(s: RainState, t: RainTables, light: number): void {
     if (glH < 0.012 && glT < 0.012) continue;
     const n = Math.max(2, Math.ceil(len * rows));
     const step = len / n;
+    const dim = glH < 0.1 && glT < 0.1;
     for (let k = 0; k <= n; k++) {
+      if (dim && (k & 1) === 1) continue;
       const wyp = hy - s.cosA * k * step;
       if (wyp > gy || wyp < 0) continue;
       const wxp = hx - s.sinA * k * step;
@@ -327,8 +330,8 @@ function drawStreaks(s: RainState, t: RainTables, light: number): void {
       const u = 1 - k / (n + 1);
       // near streaks always catch some light; the mid ones mostly where the air is lit
       const gl = sGlow[ri * cols + ci] as number;
-      const lit = near ? 6.5 * gl : 5 * gl;
-      const v = peak * 0.6 * u ** 1.1 * (wet[ri * cols + ci] as number) * lit;
+      const lit = (near ? 9 : 7) * gl * (0.4 + gl);
+      const v = peak * (dim ? 0.9 : 0.6) * u * (wet[ri * cols + ci] as number) * lit;
       if (v > 0.002) {
         splat(bA, cols, rows, fc, fr, v, false);
         if (near) {
@@ -382,7 +385,7 @@ function drawRipples(s: RainState, t: RainTables): void {
 }
 
 function drawSplashes(s: RainState, t: RainTables): void {
-  const { cols, rows, bA, sGlow } = t;
+  const { cols, rows, bA, sGlow, sPool } = t;
   for (let k = 0; k < C.MAX_SPLASH; k++) {
     const age = s.sage[k] as number;
     if (age < 0) continue;
@@ -392,7 +395,17 @@ function drawSplashes(s: RainState, t: RainTables): void {
     const ri = Math.floor(y * rows);
     // a splash is seen where the light is
     const gl = ci >= 0 && ci < cols && ri >= 0 && ri < rows ? (sGlow[ri * cols + ci] as number) : 0;
-    const v = 0.95 * (1 - age / C.SPLASH_LIFE) * Math.min(1, 0.08 + 2.2 * gl);
+    const v =
+      0.95 *
+      (1 - age / C.SPLASH_LIFE) *
+      Math.min(
+        1,
+        0.08 +
+          2.2 * gl +
+          (ci >= 0 && ci < cols && ri >= 0 && ri < rows
+            ? 2 * (sPool[ri * cols + ci] as number)
+            : 0),
+      );
     splat(bA, cols, rows, (x / C.WORLD_W) * cols - 0.5, y * rows - 0.5, v, false);
     splat(
       bA,
@@ -633,7 +646,7 @@ function compose(t: RainTables, slant: number, glyphs: Uint16Array, colors: Uint
     const c = c0 > 1 ? 1 : c0;
     const d = d0 > 1 ? 1 : d0;
     const f = f0 > 1 ? 1 : f0;
-    const L = 1 - (1 - a) * (1 - b * 0.92) * (1 - c * 0.9) * (1 - d) * (1 - f);
+    const L = 1 - (1 - a) * (1 - b * 0.96) * (1 - c * 0.9) * (1 - d) * (1 - f);
     const o = i * 3;
     if (L < C.EMPTY_L) {
       glyphs[i] = 0;

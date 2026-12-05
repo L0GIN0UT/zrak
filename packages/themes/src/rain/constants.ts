@@ -52,7 +52,7 @@ export const NEAR_N = 56;
 export const MID_N = 560;
 /** Share of each layer visible at rest and at full typing. */
 export const NEAR_REST = 0.12;
-export const MID_REST = 0.5;
+export const MID_REST = 0.65;
 /** Fall speed (world units / s) at rest and at full typing; per streak x 0.85..1.15. */
 export const NEAR_SPEED: readonly [number, number] = [1.7, 3.6];
 export const MID_SPEED: readonly [number, number] = [0.95, 2.1];

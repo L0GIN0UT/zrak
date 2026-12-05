@@ -44,6 +44,8 @@ export interface RainTables {
   /** The photograph sampled per cell (static): scene ink, occluders, the light the rain picks up. */
   readonly sBase: Float32Array;
   readonly sTrunk: Float32Array;
+  /** Soft occlusion (0..1): thick near trunks are solid, thin far ones and branches are partial. */
+  readonly sOcc: Float32Array;
   readonly sGlow: Float32Array;
   /** Distance falloff from the lamp (smooth, 0..1) and its tight core. */
   readonly sLamp: Float32Array;
@@ -165,27 +167,61 @@ function fillScene(t: RainTables, lat: Float32Array): void {
       const u1 = (c + 1) / cols;
       const i = r * cols + c;
       const x = colX[c] as number;
-      const photo = areaSample(base, u0, v0, u1, v1, taps);
-      t.sTrunk[i] = smoothstep(0.2, 0.6, areaSample(a.trunk, u0, v0, u1, v1, tapsT));
-      const gl = areaSample(a.glow, u0, v0, u1, v1, tapsG);
+      // scratch (the render buffers are cleared every frame): the photograph and the raw glow
+      t.bB[i] = areaSample(base, u0, v0, u1, v1, taps);
+      const raw = areaSample(a.trunk, u0, v0, u1, v1, tapsT);
+      t.sTrunk[i] = smoothstep(0.2, 0.6, raw);
+      t.sOcc[i] = raw;
+      t.bC[i] = areaSample(a.glow, u0, v0, u1, v1, tapsG);
       const d = Math.hypot(x - lx, y - ly);
-      t.sGlow[i] = Math.pow(gl, 1.25) * (0.15 + 0.85 * Math.exp(-d / 0.28));
       const lamp = Math.exp(-d / 0.2);
       t.sLamp[i] = lamp;
-      // the photograph's fog panel is shaped into a halo: bright at the lamp, falling off smoothly
-      const open = 1 - Math.min(1, t.sTrunk[i] * 2);
-      t.sBase[i] = Math.min(
-        1,
-        Math.pow(photo * (0.4 + 0.8 * Math.exp(-d / 0.3)), 0.85) + 0.4 * Math.exp(-d / 0.07) * open,
-      );
       t.sCore[i] = Math.exp(-((d / 0.03) ** 2));
       t.sWarmW[i] = smoothstep(0.06, 0.55, lamp) * 0.85;
       const back = 1 - smoothstep(H - 0.02, H + 0.05, y);
       t.sBack[i] = back;
       t.groundM[i] = 1 - back;
-      const spread = 0.05 + 0.22 * Math.max(0, y - H);
+      const spread = 0.09 + 0.4 * Math.max(0, y - H);
       const dx = (x - lx) / spread;
-      t.sPool[i] = (1 - back) * Math.exp(-dx * dx) * (1 - 0.55 * smoothstep(H, 1, y));
+      t.sPool[i] = (1 - back) * Math.exp(-dx * dx) * (1 - 0.35 * smoothstep(H, 1, y));
+    }
+  }
+  // the body of the picture: a round halo with static fog noise, shadow wedges behind the trunks,
+  // a cool ambient fog that fades to black at the edges, and the trunks cut out of both
+  const lcF = (lx / C.WORLD_W) * cols - 0.5;
+  const lrF = ly * rows - 0.5;
+  const STEPS = 12;
+  for (let r = 0; r < rows; r++) {
+    const y = rowY[r] as number;
+    const v = (r + 0.5) / rows;
+    const edgeV = smoothstep(0, 0.25, v) * (1 - smoothstep(0.7, 0.88, v));
+    for (let c = 0; c < cols; c++) {
+      const i = r * cols + c;
+      const x = colX[c] as number;
+      const d = Math.hypot(x - lx, y - ly);
+      const u = (c + 0.5) / cols;
+      const edge = smoothstep(0, 0.2, Math.min(u, 1 - u)) * edgeV;
+      const shaped = Math.pow(t.bC[i] as number, 1.25) * (0.15 + 0.85 * Math.exp(-d / 0.28));
+      t.sGlow[i] = Math.max(shaped, 0.12 * edge);
+      let vis = 1;
+      if (d > 0.03) {
+        for (let k = 1; k < STEPS; k++) {
+          const f = k / STEPS;
+          const cc = Math.round(c + (lcF - c) * f);
+          const rr = Math.round(r + (lrF - r) * f);
+          vis *= 1 - 0.5 * smoothstep(0.15, 0.7, t.sOcc[rr * cols + cc] as number);
+        }
+        if (vis < 0.12) vis = 0.12;
+      }
+      const noise = 0.9 + 0.2 * (lattice(lat, x * 6 + 3, y * 11 + 7) - 0.5) * 2;
+      const halo = 1.05 * Math.exp(-Math.pow(d / 0.26, 1.15)) * vis * noise;
+      const amb = 0.44 * edge * (0.5 + 0.9 * Math.pow(t.bB[i] as number, 0.7));
+      const occ = smoothstep(0.1, 0.7, t.sOcc[i] as number);
+      const open = 1 - Math.min(1, (t.sTrunk[i] as number) * 2);
+      t.sBase[i] = Math.min(
+        1,
+        Math.max(halo, amb) * (1 - 0.94 * occ) + 0.4 * Math.exp(-d / 0.07) * open,
+      );
     }
   }
   t.groundFrom = Math.max(0, Math.floor(H * rows) - 1);
@@ -233,6 +269,7 @@ export function buildTables(
     wet: new Float32Array(n).fill(1),
     sBase: f(),
     sTrunk: f(),
+    sOcc: f(),
     sGlow: f(),
     sLamp: f(),
     sCore: f(),
