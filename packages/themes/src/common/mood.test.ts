@@ -65,14 +65,15 @@ const CASES: readonly Case[] = [
     activity: (s: SwarmState) => flockStats(s, { cx: 0, cy: 0, radius: 0 }).radius,
   },
   {
+    // skull and statue: re-taken when the real background (field, embers, motes) replaced the haze
     id: 'skull',
     theme: skullTheme,
     scripts: SKULL_SCRIPTS,
     base: 'rest',
     golden: [
-      ['rest', 3, 545597318],
-      ['sweep', 3, 2967853621],
-      ['click', 2, 479016662],
+      ['rest', 3, 2610772349],
+      ['sweep', 3, 310737195],
+      ['click', 2, 2097578726],
     ],
     activity: inkCount,
   },
@@ -82,9 +83,9 @@ const CASES: readonly Case[] = [
     scripts: STATUE_SCRIPTS,
     base: 'rest',
     golden: [
-      ['rest', 3, 2570585643],
-      ['sweep', 3, 4047236804],
-      ['click', 2, 4266893528],
+      ['rest', 3, 2444035647],
+      ['sweep', 3, 2736700964],
+      ['click', 2, 419534310],
     ],
     activity: inkCount,
   },

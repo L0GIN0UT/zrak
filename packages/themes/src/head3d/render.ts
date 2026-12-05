@@ -1,10 +1,20 @@
 import type { MutableEffects } from '@asci/engine';
 import type { ThemeSurface } from '../types';
-import { clamp, clamp01, hash4, lerp, rand4, smoothstep as smooth01, TAU } from '../math';
+import { clamp, clamp01, hash4, lerp, rand4 } from '../math';
 import * as K from '../eye/constants';
 import { EYE_CHARSET, LUT_N, RAMP_CHARS } from '../eye/tables';
 import { CRACK_REACH, MAX_IMPACTS } from './crack';
-import { gradeCells, nightOf } from '../common/mood';
+import { gradeCells } from '../common/mood';
+import {
+  BG_PARTICLES,
+  BG_STRIDE,
+  BG_CAP,
+  TEX_H,
+  TEX_W,
+  buildField,
+  drawParticles,
+  fillField,
+} from './background';
 import { lightInModel, transformPoints, viewNormal } from './pose';
 import { BURST_LEN, CRACK_HEAL, CRACK_HOLD, CRACK_SPEED, type HeadState } from './state';
 
@@ -28,32 +38,20 @@ const AMBIENT_SPLIT = 0.8;
 const AMBIENT_SCAN = 0.12;
 /** Statue click: duration of the light split. */
 const STATUE_FX_LEN = 0.18;
-/** The background never exceeds this brightness (a quarter of the head's peak). */
-export const BG_CAP = 0.24;
-const BG_HAZE = 0.06;
-const BG_DOTS = 0.2;
-/** Background particles: motes (statue) or rising embers (skull), and constants stored for each. */
-const BG_PARTICLES = 40;
-const BG_STRIDE = 5;
+export { BG_CAP };
 /**
- * Mood. PC load 1 raises, per kind (skull / statue): the eye glow, the rim light and the haze behind
- * the head. Night enriches the haze and the background dots. All are zero-neutral.
+ * Mood. PC load 1 raises, per kind (skull / statue): the eye glow and the rim light (the background
+ * has its own mood terms in `background.ts`). All are zero-neutral.
  */
 const LOAD_GLOW_SKULL = 0.3;
 const LOAD_GLOW_STATUE = 0.15;
 const LOAD_RIM_SKULL = 0.12;
 const LOAD_RIM_STATUE = 0.3;
-const LOAD_HAZE_SKULL = 0.35;
-const LOAD_HAZE_STATUE = 0.1;
-const NIGHT_HAZE = 0.4;
-const NIGHT_DOTS = 0.5;
 /** Resolution of the tone curve table (steps per unit of brightness). */
 const GAMMA_SCALE = 512;
 /** Cells dimmer than this get a static scatter of this width around the empty threshold. */
 const SOFT_EDGE = 0.1;
 const SOFT_SPREAD = 0.07;
-/** The haze fades to nothing over this many cells at the frame edge. */
-const EDGE_FADE = 6;
 
 export interface HeadCache {
   readonly cols: number;
@@ -70,8 +68,19 @@ export interface HeadCache {
   readonly emb: Float32Array;
   readonly tmp: Float32Array;
   readonly hal: Float32Array;
-  /** Static haze behind the head (0..1 of `BG_HAZE`). */
+  /** Static background field behind the head (0..1), see `background.ts`. */
   readonly haze: Float32Array;
+  /** Tileable noise texture that gives the field its drifting body. */
+  readonly tex: Float32Array;
+  /** Colour brightness per cell: 1 for the head, lower for the background (written by `fillField`). */
+  readonly dim: Float32Array;
+  /** Fade of the background toward the frame edge, 0..1 (static). */
+  readonly edge: Float32Array;
+  /** Blurred head coverage and its horizontal pass (scratch of `fillField`). */
+  readonly occ: Float32Array;
+  readonly occTmp: Float32Array;
+  /** Scalar arguments of the background's streak routine (see `background.ts`). */
+  readonly sp: Float64Array;
   /** Tone curve (v^gamma) sampled at `GAMMA_SCALE` steps per unit. */
   readonly gammaLut: Float32Array;
   readonly noise: Uint8Array;
@@ -114,6 +123,12 @@ export function buildCache(
     tmp: new Float32Array(n),
     hal: new Float32Array(n),
     haze: new Float32Array(n),
+    tex: new Float32Array(TEX_W * TEX_H),
+    dim: new Float32Array(n),
+    edge: new Float32Array(n),
+    occ: new Float32Array(n),
+    occTmp: new Float32Array(n),
+    sp: new Float64Array(10),
     gammaLut: new Float32Array(Math.ceil(GAMMA_SCALE * 1.6) + 1),
     noise: new Uint8Array(n),
     rowShift: new Int16Array(rows),
@@ -140,27 +155,8 @@ export function buildCache(
   const az = -lx * ia;
   c.lx.set([lx, ly, lz, ax, ay, az, ly * az - lz * ay, lz * ax - lx * az, lx * ay - ly * ax]);
   for (let i = 0; i < c.gammaLut.length; i++) c.gammaLut[i] = (i / GAMMA_SCALE) ** s.cfg.gamma;
-  // The static haze: a soft aura behind the statue, a smouldering glow rising behind the skull.
-  const vs = rows / DESIGN_ROWS;
-  for (let r = 0; r < rows; r++) {
-    for (let col = 0; col < cols; col++) {
-      const i = r * cols + col;
-      const dx = ((col + 0.5 - cols / 2) * asp) / vs;
-      const dy = (r + 0.5 - rows / 2) / vs;
-      let h: number;
-      if (s.cfg.kind === 'statue') {
-        const d = Math.hypot(dx * 0.8, dy);
-        h = Math.exp(-(((d - 31) / 6.5) ** 2));
-      } else {
-        const low = smooth01(-14, 36, dy);
-        h = Math.exp(-((dx / 44) ** 2)) * low * low;
-      }
-      // nothing glows at the frame edge: true black stays dominant there
-      const edge = Math.min(col + 0.5, cols - col - 0.5, r + 0.5, rows - r - 0.5);
-      c.haze[i] = h * smooth01(0, EDGE_FADE, edge);
-      c.noise[i] = hash4(col, r, 7, 99) & 255;
-    }
-  }
+  buildField(s, c, asp);
+  for (let i = 0; i < n; i++) c.noise[i] = hash4(i % cols, Math.floor(i / cols), 7, 99) & 255;
   return c;
 }
 
@@ -360,6 +356,8 @@ function drawDust(
       if (dv > (c.vf[cell] as number) * 0.9 || c.win[cell] === 0) {
         c.vf[cell] = Math.max(c.vf[cell] as number, dv);
         c.qf[cell] = chip ? 0.1 : 0.35;
+        c.dim[cell] = 1;
+        c.dim[cell] = 1;
       }
     }
   }
@@ -460,7 +458,6 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
   // --- shade the visible surface -------------------------------------------------------------------
   const gain = 1 + 0.05 * s.flicker + 0.04 * (s.breath - 0.5) + 0.08 * s.typing * s.flicker;
   const ld = s.mood.load;
-  const night = nightOf(s.mood);
   const skull = cfg.kind === 'skull';
   const rimK =
     cfg.rim *
@@ -485,14 +482,7 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
     (1 + 0.7 * s.env + 0.9 * s.flash) * (1 + (skull ? LOAD_GLOW_SKULL : LOAD_GLOW_STATUE) * ld);
   const fadeFrom = rows * 0.83;
   const fadeTo = rows * 0.985;
-  const t = s.bgTime;
-  const breath = 0.5 + 0.5 * Math.sin((t / 8.5) * TAU + rand4(0, 0, s.seed, 70) * TAU);
-  const pulse = 1 + 0.5 * s.env + 0.5 * s.flash;
-  const hg =
-    BG_HAZE *
-    (0.72 + 0.28 * breath) *
-    pulse *
-    (1 + (skull ? LOAD_HAZE_SKULL : LOAD_HAZE_STATUE) * ld + NIGHT_HAZE * night);
+  fillField(s, c);
   const gamTop = gammaLut.length - 1;
   for (let r = 0; r < rows; r++) {
     let fade = 1;
@@ -503,12 +493,7 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
     for (let col = 0; col < cols; col++) {
       const cell = r * cols + col;
       const wi = win[cell] as number;
-      if (wi === 0) {
-        const h = (c.haze[cell] as number) * hg;
-        vf[cell] = h < BG_CAP ? h : BG_CAP;
-        qf[cell] = 0.82;
-        continue;
-      }
+      if (wi === 0) continue; // the background field is already in `vf` / `qf`
       const i = wi - 1;
       viewNormal(s, i, NRM);
       const nx = NRM[0] as number;
@@ -666,14 +651,14 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
   if (cfg.embers.length > 0) drawEmbers(s, c, hs, vs, cx, cy, glowPulse);
 
   // the background belongs to the frame, not to the (scaled, shifted) head
-  const bvs = rows / DESIGN_ROWS;
-  drawBackground(s, c, bvs / asp, bvs, cx, rows / 2);
+  drawParticles(s, c);
   if (cfg.kind === 'statue' && s.crack.live) drawDust(s, c, hs, vs, cx, cy);
 
   // --- emit the glyphs ---------------------------------------------------------------------------------
   const { glyphs, colors } = surface;
   const lut = c.lut;
   const pal = c.pal;
+  const dimA = c.dim;
   const ditherK = DITHER_STEPS * c.lutStep;
   for (let row = 0; row < rows; row++) {
     const sh = c.rowShift[row] as number;
@@ -698,7 +683,7 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
       glyphs[i] = g === 0 ? 1 : g;
       const q = qf[j] as number;
       const pi = (q <= 0 ? 0 : q >= 1 ? PAL_N - 1 : Math.round(q * (PAL_N - 1))) * 3;
-      const k = K.COLOR_K + K.COLOR_K_SPAN * (v > 1 ? 1 : v);
+      const k = (K.COLOR_K + K.COLOR_K_SPAN * (v > 1 ? 1 : v)) * (dimA[j] as number);
       const o = i * 3;
       const r8 = (pal[pi] as number) * k + 0.5;
       const g8 = (pal[pi + 1] as number) * k + 0.5;
@@ -794,82 +779,14 @@ function drawEmbers(
     if (em > 0.01) {
       const ew = clamp01(em * 1.6);
       qf[cell] = (qf[cell] as number) * (1 - ew) + 0.9 * ew;
+      c.dim[cell] = 1;
       if (em * 0.8 > (vf[cell] as number)) vf[cell] = em * 0.8;
     }
     if (pc > 0.12) {
       const pw = clamp01(pc * 1.8);
       qf[cell] = (qf[cell] as number) * (1 - pw) + 0.2 * pw;
+      c.dim[cell] = 1;
       if (pc > (vf[cell] as number)) vf[cell] = Math.min(1.1, pc * (1 + 0.35 * s.eyeSize));
-    }
-  }
-}
-
-/** Plots a background dot (brightness `b`, capped) into a cell the head left empty. */
-function dot(c: HeadCache, col: number, row: number, z: number, b: number): void {
-  if (col < 0 || row < 0 || col >= c.cols || row >= c.rows) return;
-  const i = row * c.cols + col;
-  if (c.win[i] !== 0 && (c.zb[i] as number) > z) return;
-  if (c.win[i] !== 0) return;
-  const v = b < BG_CAP ? b : BG_CAP;
-  if (v > (c.vf[i] as number)) c.vf[i] = v;
-}
-
-/** The quiet background of each theme: orbiting motes and turntable rings (statue) or rising embers (skull). */
-function drawBackground(
-  s: HeadState,
-  c: HeadCache,
-  hs: number,
-  vs: number,
-  cx: number,
-  cy: number,
-): void {
-  const t = s.bgTime;
-  const pulse = 1 + 0.5 * s.env + 0.5 * s.flash;
-  const dotB = BG_DOTS * pulse * (1 + NIGHT_DOTS * nightOf(s.mood));
-  const tilt = s.cfg.tilt;
-  const ct = Math.cos(tilt);
-  const st = Math.sin(tilt);
-  if (s.cfg.kind === 'statue') {
-    // Two faint rings on the turntable (they turn with the statue) and slow motes orbiting it.
-    for (let ring = 0; ring < 2; ring++) {
-      const count = ring === 0 ? 40 : 24;
-      const radius = ring === 0 ? 47 : 33;
-      for (let k = 0; k < count; k++) {
-        const a = (k / count) * TAU + t * (ring === 0 ? 0.1 : -0.14);
-        const x = radius * Math.cos(a);
-        const z0 = radius * Math.sin(a);
-        const y0 = -33;
-        const yv = y0 * ct - z0 * st;
-        const zv = y0 * st + z0 * ct;
-        const front = 0.55 + 0.45 * (zv / radius);
-        dot(c, Math.floor(cx + x * hs), Math.floor(cy - yv * vs), zv, dotB * front * 0.9);
-      }
-    }
-    for (let k = 0; k < 34; k++) {
-      const o = k * BG_STRIDE;
-      const radius = c.bg[o] as number;
-      const y0 = c.bg[o + 1] as number;
-      const a = (c.bg[o + 3] as number) + t * (c.bg[o + 2] as number);
-      const x = radius * Math.cos(a);
-      const z0 = radius * Math.sin(a);
-      const bob = 1.6 * Math.sin(t * (c.bg[o + 4] as number) + k);
-      const yy = y0 + bob;
-      const yv = yy * ct - z0 * st;
-      const zv = yy * st + z0 * ct;
-      const front = 0.45 + 0.55 * (0.5 + 0.5 * (zv / radius));
-      dot(c, Math.floor(cx + x * hs), Math.floor(cy - yv * vs), zv, dotB * front);
-    }
-  } else {
-    // Embers rising from below, drifting sideways, fading as they climb.
-    for (let k = 0; k < 40; k++) {
-      const o = k * BG_STRIDE;
-      const life = (t * (c.bg[o] as number) + (c.bg[o + 1] as number)) % 1;
-      const x0 = c.bg[o + 2] as number;
-      const sway = 4 * Math.sin(t * (c.bg[o + 3] as number) + k * 1.7);
-      const yy = -40 + life * 84;
-      const z0 = c.bg[o + 4] as number;
-      const fade = Math.sin(life * Math.PI) ** 1.5 * (1 - 0.55 * life);
-      dot(c, Math.floor(cx + (x0 + sway) * hs), Math.floor(cy - yy * vs), z0, dotB * fade);
     }
   }
 }
