@@ -1,0 +1,69 @@
+/** The theme list: search, filtering, selection moves. Pure. */
+
+export interface ThemeItem {
+  id: string;
+  /** The name shown in the UI. */
+  name: string;
+  reacts: readonly ('pointer' | 'click' | 'audio' | 'typing')[];
+  grid: { cols: number; rows: number };
+}
+
+/** The search field is visible at once from this many items on (or after Ctrl F). */
+export const SEARCH_FROM = 9;
+
+const norm = (s: string): string => s.toLocaleLowerCase('ru').trim();
+
+/** Items whose name contains the query (case-insensitive, whitespace trimmed). */
+export function filterItems(items: readonly ThemeItem[], query: string): ThemeItem[] {
+  const q = norm(query);
+  if (q === '') return [...items];
+  return items.filter((i) => norm(i.name).includes(q) || norm(i.id).includes(q));
+}
+
+export function searchVisible(itemCount: number, searchOpen: boolean): boolean {
+  return itemCount >= SEARCH_FROM || searchOpen;
+}
+
+export type Move = 'up' | 'down' | 'home' | 'end';
+
+/**
+ * The id selected after a list key. With nothing (or something hidden) selected, "down" and "home"
+ * pick the first visible item and "up" and "end" the last. Stays inside the list (no wrap).
+ */
+export function moveSelection(
+  visible: readonly ThemeItem[],
+  selectedId: string | null,
+  move: Move,
+): string | null {
+  if (visible.length === 0) return null;
+  const at = visible.findIndex((i) => i.id === selectedId);
+  const last = visible.length - 1;
+  let next: number;
+  switch (move) {
+    case 'home':
+      next = 0;
+      break;
+    case 'end':
+      next = last;
+      break;
+    case 'down':
+      next = at < 0 ? 0 : Math.min(last, at + 1);
+      break;
+    case 'up':
+      next = at < 0 ? last : Math.max(0, at - 1);
+      break;
+  }
+  return (visible[next] as ThemeItem).id;
+}
+
+/**
+ * The selection to keep after the visible list changed: the same item if still visible, else the
+ * first visible one, else none.
+ */
+export function reconcileSelection(
+  visible: readonly ThemeItem[],
+  selectedId: string | null,
+): string | null {
+  if (selectedId !== null && visible.some((i) => i.id === selectedId)) return selectedId;
+  return visible[0]?.id ?? null;
+}

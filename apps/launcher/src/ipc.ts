@@ -1,7 +1,25 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke as tauriInvoke } from '@tauri-apps/api/core';
+import { AUDIO_BANDS } from '@asci/themes';
+
+type Invoker = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+let override: Invoker | null = null;
+
+/** Development only: the browser preview has no Tauri bridge and installs a mock here. */
+export function installIpcOverride(fn: Invoker): void {
+  override = fn;
+}
+
+function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  return (override ? override(cmd, args) : tauriInvoke(cmd, args)) as Promise<T>;
+}
 
 /** How the Rust side was started; decides nothing in the page except what it reports. */
 export interface LaunchInfo {
+  /** The launcher window, or a theme window (separate window or wallpaper). */
+  role: 'launcher' | 'theme';
+  /** Theme windows: which theme to run. */
+  themeId: string | null;
+  /** This theme window is a wallpaper. */
   wallpaper: boolean;
   selftest: boolean;
   /** Draw a solid marker instead of the test scene (placement checks by eye). */
@@ -48,6 +66,8 @@ export interface ProbeReport {
   audio: boolean;
   wallpaper: boolean;
   ffmpegUnknownJobRejected: boolean;
+  /** How many themes the library page lists (the self-test wants at least one). */
+  libraryThemes: number;
   errors: string[];
 }
 
@@ -55,7 +75,7 @@ export const reportProbe = (probe: ProbeReport): Promise<void> =>
   invoke<undefined>('report_probe', { probe });
 
 /** Runs each command once through the real IPC bridge. Aggregate booleans only. */
-export async function probeCommands(): Promise<ProbeReport> {
+export async function probeCommands(libraryThemes = 0): Promise<ProbeReport> {
   const errors: string[] = [];
   const attempt = async (name: string, call: () => Promise<unknown>): Promise<boolean> => {
     try {
@@ -77,7 +97,7 @@ export async function probeCommands(): Promise<ProbeReport> {
   } catch {
     ffmpegUnknownJobRejected = true; // an unknown job id must be an error, not a crash
   }
-  return { pointer, audio, wallpaper, ffmpegUnknownJobRejected, errors };
+  return { pointer, audio, wallpaper, ffmpegUnknownJobRejected, libraryThemes, errors };
 }
 
 /**
@@ -99,6 +119,11 @@ export interface InputSample {
   client: { x: number; y: number; width: number; height: number } | null;
   /** Peak level of the default output device, 0..1 (0 without a device). */
   audioPeak: number;
+  /**
+   * Spectrum of the output mix: `AUDIO_BANDS` levels 0..255 (low to high pitch). Absent when
+   * unavailable (no device, `--no-audio`, capture not started yet).
+   */
+  audioBands?: number[];
   /** Key presses counted since start (a number only, never which keys); 0 with `--no-keys`. */
   keyPresses: number;
 }
@@ -124,6 +149,16 @@ function isClientRect(v: unknown): boolean {
   );
 }
 
+/** True for an absent spectrum or exactly `AUDIO_BANDS` integers in 0..=255. */
+export function isBandArray(v: unknown): boolean {
+  if (v === undefined) return true;
+  return (
+    Array.isArray(v) &&
+    v.length === AUDIO_BANDS &&
+    v.every((n) => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= 255)
+  );
+}
+
 /** True when `v` has the shape the Rust side promises for an [`InputSample`]. */
 export function hasInputFields(v: unknown): boolean {
   if (typeof v !== 'object' || v === null) return false;
@@ -136,9 +171,143 @@ export function hasInputFields(v: unknown): boolean {
     isFiniteNumber(s.audioPeak) &&
     s.audioPeak >= 0 &&
     s.audioPeak <= 1 &&
+    isBandArray(s.audioBands) &&
     Number.isInteger(s.keyPresses) &&
     (s.keyPresses as number) >= 0 &&
     typeof s.primary === 'boolean' &&
     typeof s.secondary === 'boolean'
   );
+}
+
+// --- settings, run state, windows --------------------------------------------------------------
+
+/** Mirrors `Settings` in `settings.rs` (preferences only, never anything about user input). */
+export interface Settings {
+  version: 1;
+  lastTheme: string | null;
+  reactions: {
+    cursor: boolean;
+    clicks: boolean;
+    audio: boolean;
+    typing: boolean;
+    /** 0..100, 50 = unchanged. */
+    audioSensitivity: number;
+  };
+  /** Settings screen master switches. */
+  typingAllowed: boolean;
+  audioAllowed: boolean;
+  pauseFullscreen: boolean;
+  askOnClose: boolean;
+  closeAction: 'tray' | 'quit';
+  /** The first-run card (what sound and typing analysis do) was dismissed. */
+  firstRunDone: boolean;
+}
+
+/** The fields of `Settings` that changed (what `settings_save` takes; see `SettingsPatch` in Rust). */
+export interface SettingsPatch {
+  lastTheme?: string;
+  reactions?: Partial<Settings['reactions']>;
+  typingAllowed?: boolean;
+  audioAllowed?: boolean;
+  pauseFullscreen?: boolean;
+  askOnClose?: boolean;
+  closeAction?: 'tray' | 'quit';
+  firstRunDone?: boolean;
+}
+
+export interface MonitorInfo {
+  /** 1-based. */
+  index: number;
+  primary: boolean;
+  rect: [number, number, number, number];
+}
+
+export interface RunView {
+  themeId: string;
+  kind: 'window' | 'wallpaper';
+  /** 1-based monitor of a wallpaper. */
+  monitor: number | null;
+}
+
+export interface Snapshot {
+  runs: RunView[];
+}
+
+export interface Bootstrap {
+  settings: Settings;
+  monitors: MonitorInfo[];
+  snapshot: Snapshot;
+  maximized: boolean;
+}
+
+/** What Rust pushes to a page (through `window.__asciEmit`). */
+export type ShellEvent =
+  | { type: 'runtime'; snapshot: Snapshot }
+  | { type: 'settings'; settings: Settings }
+  | { type: 'window'; maximized: boolean }
+  | { type: 'close-requested'; themes: string[]; id: number }
+  | { type: 'monitors'; monitors: MonitorInfo[] }
+  | { type: 'wallpaper-failed'; themeId: string; monitor: number | null }
+  | { type: 'monitor-lost'; themeId: string; monitor: number | null }
+  | { type: 'notice'; text: string };
+
+export const bootstrap = (): Promise<Bootstrap> => invoke<Bootstrap>('bootstrap');
+export const settingsGet = (): Promise<Settings> => invoke<Settings>('settings_get');
+export const settingsSave = (patch: SettingsPatch): Promise<void> =>
+  invoke<undefined>('settings_save', { patch });
+export const closeAck = (id: number): Promise<void> => invoke<undefined>('close_ack', { id });
+/** Tells the shell each theme's display name (for the tray and dialogs). */
+export const themeTitlesSet = (titles: Record<string, string>): Promise<void> =>
+  invoke<undefined>('theme_titles_set', { titles });
+export const themeStartWindow = (themeId: string, title: string): Promise<Snapshot> =>
+  invoke<Snapshot>('theme_start_window', { themeId, title });
+/** `monitor` null = every monitor. */
+export const themeStartWallpaper = (
+  themeId: string,
+  monitor: number | null,
+  title: string,
+): Promise<Snapshot> => invoke<Snapshot>('theme_start_wallpaper', { themeId, monitor, title });
+export const themeStop = (themeId: string): Promise<Snapshot> =>
+  invoke<Snapshot>('theme_stop', { themeId });
+export const wallpapersStopAll = (): Promise<Snapshot> => invoke<Snapshot>('wallpapers_stop_all');
+export const closeDecision = (
+  action: 'tray' | 'quit' | 'cancel',
+  remember: boolean,
+): Promise<void> => invoke<undefined>('close_decision', { action, remember });
+export const windowMinimize = (): Promise<void> => invoke<undefined>('window_minimize');
+export const windowToggleMaximize = (): Promise<void> =>
+  invoke<undefined>('window_toggle_maximize');
+export const windowDrag = (): Promise<void> => invoke<undefined>('window_drag');
+export const windowClose = (): Promise<void> => invoke<undefined>('window_close');
+
+declare global {
+  interface Window {
+    /** Called by the Rust side only: an event for this page. */
+    __asciEmit?: (event: unknown) => void;
+  }
+}
+
+/** Receives Rust's events; the shape is checked, anything else is dropped. */
+export function onShellEvent(handler: (event: ShellEvent) => void): void {
+  window.__asciEmit = (raw: unknown): void => {
+    if (typeof raw !== 'object' || raw === null) return;
+    const type = (raw as { type?: unknown }).type;
+    if (typeof type !== 'string') return;
+    handler(raw as ShellEvent);
+  };
+}
+
+declare global {
+  interface Window {
+    /** Called by the Rust side only: stop or resume the frame loop. */
+    __asciPause?: (paused: boolean) => void;
+  }
+}
+
+/**
+ * The shell knows when the window is minimised, hidden or covered (WebView2 keeps the page
+ * "visible"); it calls this to stop and resume the drawing.
+ */
+export function installPause(handler: (paused: boolean) => void): void {
+  window.__asciPause = handler;
 }

@@ -1,39 +1,104 @@
 //! Tray icon: the way out of wallpaper mode. A wallpaper has no title bar and cannot be focused, so
-//! "Exit wallpaper mode" and "Quit" live in the notification area.
+//! "stop the wallpaper" and "quit" live in the notification area. The menu follows the designed
+//! one: a caption naming what runs (only while wallpapers run), open, stop wallpapers (same), quit.
 
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Manager, Wry};
 
 use crate::lifecycle;
+use crate::runs::{self, Runs};
+use crate::util::lock;
 
 const TRAY_ID: &str = "main";
+const OPEN: &str = "open";
+const STOP: &str = "stop_wallpaper";
+const QUIT: &str = "quit";
 
-/// The menu item whose enabled state follows wallpaper mode.
-struct TrayItems {
-    exit_wallpaper: MenuItem<Wry>,
+/// Names shown in the last built menu (empty = no wallpapers).
+static LISTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static LISTED_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// The menu entries for the wallpapers that run: `(caption, show stop entry)`. Pure.
+fn caption(names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        None
+    } else {
+        // In a menu text `&` marks a mnemonic: a literal ampersand is written `&&`.
+        let shown: Vec<String> = names.iter().map(|n| n.replace('&', "&&")).collect();
+        Some(format!("Обои идут: {}", shown.join(", ")))
+    }
+}
+
+fn build_menu(app: &AppHandle, names: &[String]) -> tauri::Result<Menu<Wry>> {
+    let menu = Menu::new(app)?;
+    if let Some(text) = caption(names) {
+        menu.append(&MenuItem::with_id(
+            app,
+            "caption",
+            text,
+            false,
+            None::<&str>,
+        )?)?;
+    }
+    menu.append(&MenuItem::with_id(
+        app,
+        OPEN,
+        "Открыть asci_render",
+        true,
+        None::<&str>,
+    )?)?;
+    if !names.is_empty() {
+        menu.append(&MenuItem::with_id(
+            app,
+            STOP,
+            "Остановить обои",
+            true,
+            None::<&str>,
+        )?)?;
+    }
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    menu.append(&MenuItem::with_id(app, QUIT, "Выйти", true, None::<&str>)?)?;
+    Ok(menu)
 }
 
 pub fn build(app: &App) -> tauri::Result<()> {
-    let exit_wallpaper = MenuItem::with_id(
-        app,
-        "exit_wallpaper",
-        "Exit wallpaper mode",
-        false,
-        None::<&str>,
-    )?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&exit_wallpaper, &quit])?;
+    let menu = build_menu(app.handle(), &[])?;
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("asci_render")
         .menu(&menu)
-        .show_menu_on_left_click(true)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::DoubleClick { .. } = event {
+                let handle = tray.app_handle().clone();
+                let h = handle.clone();
+                if let Err(e) = handle.run_on_main_thread(move || lifecycle::show_main(&h)) {
+                    eprintln!("asci-launcher: tray action dropped: {e}");
+                }
+            }
+        })
         .on_menu_event(|app, event| {
-            // The docs do not say on which thread menu events arrive (the sources deliver them
-            // from the event loop), and the handlers touch windows: hop to the main thread.
+            // The docs do not say on which thread menu events arrive, and the handlers touch
+            // windows: hop to the main thread.
             let action: fn(&AppHandle) = match event.id().as_ref() {
-                "exit_wallpaper" => lifecycle::exit_wallpaper_mode,
-                "quit" => lifecycle::quit,
+                OPEN => lifecycle::show_main,
+                // Stopping waits for a start in progress (the operation lock) and the start needs
+                // the main thread: stop from a thread of its own, never from the main one.
+                STOP => |app| {
+                    let app = app.clone();
+                    let spawned =
+                        std::thread::Builder::new()
+                            .name("tray-stop".into())
+                            .spawn(move || {
+                                runs::stop_all_wallpapers(&app);
+                            });
+                    if let Err(e) = spawned {
+                        eprintln!("asci-launcher: tray stop dropped: {e}");
+                    }
+                },
+                QUIT => lifecycle::quit,
                 _ => return,
             };
             let handle = app.clone();
@@ -45,14 +110,35 @@ pub fn build(app: &App) -> tauri::Result<()> {
         builder = builder.icon(icon.clone());
     }
     builder.build(app)?;
-    app.manage(TrayItems { exit_wallpaper });
     Ok(())
 }
 
-/// Enables "Exit wallpaper mode" only while the window is a wallpaper.
-pub fn sync(app: &AppHandle, attached: bool) {
-    if let Some(items) = app.try_state::<TrayItems>() {
-        let _ = items.exit_wallpaper.set_enabled(attached);
+/// Rebuilds the menu when the set of running wallpapers changed.
+pub fn sync(app: &AppHandle) {
+    let runs = app.state::<Runs>();
+    let mut names: Vec<String> = runs
+        .wallpapers()
+        .iter()
+        .map(|r| runs.display_title(r))
+        .collect();
+    names.sort();
+    names.dedup();
+    {
+        let mut listed = lock(&LISTED);
+        if *listed == names {
+            return;
+        }
+        listed.clone_from(&names);
+    }
+    LISTED_COUNT.store(names.len(), Ordering::Relaxed);
+    let handle = app.clone();
+    let result = app.run_on_main_thread(move || {
+        if let (Some(tray), Ok(menu)) = (handle.tray_by_id(TRAY_ID), build_menu(&handle, &names)) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    });
+    if let Err(e) = result {
+        eprintln!("asci-launcher: tray menu not updated: {e}");
     }
 }
 
@@ -67,9 +153,34 @@ pub fn exists(app: &AppHandle) -> bool {
     app.tray_by_id(TRAY_ID).is_some()
 }
 
-/// Whether "Exit wallpaper mode" is currently enabled (selftest).
+/// How many distinct wallpaper themes the tray menu lists right now (selftest).
 #[cfg(feature = "spike")]
-pub fn exit_item_enabled(app: &AppHandle) -> Option<bool> {
-    app.try_state::<TrayItems>()
-        .and_then(|i| i.exit_wallpaper.is_enabled().ok())
+pub fn listed_wallpapers() -> usize {
+    LISTED_COUNT.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::caption;
+
+    #[test]
+    fn the_caption_names_the_running_themes_or_is_absent() {
+        assert_eq!(caption(&[]), None);
+        assert_eq!(
+            caption(&["Глаз".to_owned()]),
+            Some("Обои идут: Глаз".to_owned())
+        );
+        assert_eq!(
+            caption(&["A".to_owned(), "B".to_owned()]),
+            Some("Обои идут: A, B".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_ampersand_in_a_title_is_escaped_for_the_menu() {
+        assert_eq!(
+            caption(&["Tom & Jerry".to_owned()]),
+            Some("Обои идут: Tom && Jerry".to_owned())
+        );
+    }
 }

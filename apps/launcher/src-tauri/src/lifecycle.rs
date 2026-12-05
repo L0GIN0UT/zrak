@@ -1,18 +1,22 @@
-//! What keeps wallpaper mode honest over the life of the app: the hidden start, the render pause
-//! while nobody can see the window, the way out (tray, exit), and recovery after Explorer restarts.
+//! What keeps the app honest over its life: showing windows once they have drawn, the render pause
+//! while nobody can see a window, closing the launcher while wallpapers run, the way out (tray,
+//! exit) and recovery of the wallpapers after Explorer restarts.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, RunEvent, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, Window, WindowEvent};
 
-use crate::commands::{hwnd_from, main_hwnd, on_main};
+use crate::commands::{hwnd_from, on_main};
+use crate::runs::{self, Run, RunKind, Runs};
+use crate::settings::{CloseAction, Settings, SettingsStore, Switches};
 use crate::stats::StatsStore;
 use crate::tray;
 use crate::util::{lock, CmdResult};
-use crate::wallpaper::{self, WallpaperState, WINDOW_GONE};
+use crate::wallpaper::{self, monitor_fate, Fate, Place, WINDOW_GONE};
 
-/// How long a hidden, attached window may take to draw its first frame before it is shown anyway.
+/// How long a hidden window may take to draw its first frame before it is shown anyway.
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(3);
 /// How long recovery waits for Explorer to come back.
 const EXPLORER_WAIT: Duration = Duration::from_secs(60);
@@ -21,6 +25,21 @@ const MONITOR_PERIOD: Duration = Duration::from_millis(500);
 /// The user asked to quit: a closed window is not a reason to keep running then.
 static QUITTING: AtomicBool = AtomicBool::new(false);
 static RECOVERING: AtomicBool = AtomicBool::new(false);
+/// The launcher window is hidden on purpose (in the tray): its page must not render.
+static LAUNCHER_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// The launcher was closed while only windowed themes ran: leave when the last of them closes.
+static EXIT_WHEN_IDLE: AtomicBool = AtomicBool::new(false);
+/// Last reported maximised state of the launcher window.
+static MAXIMIZED: AtomicBool = AtomicBool::new(false);
+
+/// Close requests sent to the page so far, and the newest one it has acknowledged.
+static CLOSE_SEQ: AtomicU64 = AtomicU64::new(0);
+static CLOSE_ACKED: AtomicU64 = AtomicU64::new(0);
+/// How long the page has to acknowledge a close request before the shell decides by itself.
+const CLOSE_ACK_WAIT: Duration = Duration::from_secs(1);
+
+/// The displays as last reported to the page.
+static LAST_DISPLAYS: Mutex<Vec<(u32, String, [i32; 4])>> = Mutex::new(Vec::new());
 
 /// Clears [`RECOVERING`] when recovery ends, however it ends.
 struct RecoveryGuard;
@@ -46,7 +65,7 @@ impl Notice {
     }
 }
 
-/// Whether the page has been told to stop rendering.
+/// Whether the launcher page has been told to stop rendering.
 #[derive(Default)]
 pub struct RenderPause(AtomicBool);
 
@@ -61,87 +80,101 @@ fn sleep(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
 
-/// Waits (at most [`FIRST_FRAME_WAIT`]) until the page has drawn its first frame.
-fn wait_first_frame(app: &AppHandle) {
+/// Waits (at most [`FIRST_FRAME_WAIT`]) until the page of window `label` has drawn its first frame.
+pub fn wait_first_frame(app: &AppHandle, label: &str) {
     let store = app.state::<StatsStore>();
     let end = Instant::now() + FIRST_FRAME_WAIT;
-    while Instant::now() < end && !store.latest().is_some_and(|s| s.report.frames > 0) {
+    while Instant::now() < end && !store.latest_for(label).is_some_and(|s| s.report.frames > 0) {
         sleep(25);
     }
 }
 
-/// Shows the (hidden at creation) main window once the page has drawn, so no blank frame flashes.
-pub fn show_when_ready(app: AppHandle) {
+/// Shows the (hidden at creation) window `label` once its page has drawn, so no blank frame flashes.
+pub fn show_when_ready(app: AppHandle, label: String) {
     let spawned = std::thread::Builder::new()
         .name("show-window".into())
         .spawn({
             let app = app.clone();
+            let label = label.clone();
             move || {
-                wait_first_frame(&app);
-                if let Some(window) = app.get_webview_window("main") {
+                wait_first_frame(&app, &label);
+                if let Some(window) = app.get_webview_window(&label) {
                     let _ = window.show();
                 }
             }
         });
     if spawned.is_err() {
         // No thread: show it now rather than never.
-        if let Some(window) = app.get_webview_window("main") {
+        if let Some(window) = app.get_webview_window(&label) {
             let _ = window.show();
         }
     }
 }
 
-/// Attaches the (still hidden) main window to the desktop, waits for the page's first frame, then
-/// shows it: the user never sees a small window, and the wallpaper is only replaced by a picture.
-pub fn attach_when_ready(app: &AppHandle) -> CmdResult<()> {
-    let raw = main_hwnd(app)?;
-    let a = app.clone();
-    on_main(app, move || {
-        wallpaper::attach(&a.state::<WallpaperState>(), hwnd_from(raw), false)
-    })
-    .and_then(|r| r.map(|_| ()))?;
-    wait_first_frame(app);
-    on_main(app, move || wallpaper::show(hwnd_from(raw))).and_then(|r| r)
-}
-
-/// Tells the page about `text` (and remembers it for a page that loads later). The script is a
-/// constant plus a JSON string literal, which cannot break out of the call.
-fn tell_notice(app: &AppHandle, text: &str) {
-    app.state::<Notice>().set(text.to_owned());
-    if let (Some(window), Ok(literal)) =
-        (app.get_webview_window("main"), serde_json::to_string(text))
-    {
-        let _ = window.eval(format!("window.__asciNotice?.({literal})"));
-    }
-}
-
-/// The app must never be invisible: tells the user what went wrong and makes sure the window is on
-/// screen. With no window left there is nothing to show, so the process ends (exit code 1).
-fn surface_failure(app: &AppHandle, text: &str) {
-    eprintln!("asci-launcher: {text}");
-    let Some(window) = app.get_webview_window("main") else {
-        app.exit(1);
-        return;
-    };
-    tell_notice(app, text);
-    let _ = window.unminimize();
-    let _ = window.show();
-}
-
-/// A `--wallpaper` start failed: gives wallpaper mode up, leaves an ordinary visible window and says
-/// why (the page shows the notice).
-pub fn fall_back_to_window(app: &AppHandle, reason: &str) {
-    if let Ok(raw) = main_hwnd(app) {
-        let a = app.clone();
-        let abandoned = on_main(app, move || {
-            wallpaper::abandon(&a.state::<WallpaperState>(), hwnd_from(raw))
-        })
-        .and_then(|r| r);
-        if let Err(e) = abandoned {
-            eprintln!("asci-launcher: could not undo the wallpaper attach: {e}");
+/// Runs a JavaScript call on one window. `call` is a constant name, `value` is serialised twice
+/// (to JSON, then to a JSON string literal) and parsed in the page, so it cannot break out.
+fn push_json(window: &tauri::WebviewWindow, value: &serde_json::Value) {
+    if let Ok(text) = serde_json::to_string(value) {
+        if let Ok(literal) = serde_json::to_string(&text) {
+            let _ = window.eval(format!("window.__asciEmit?.(JSON.parse({literal}))"));
         }
     }
-    surface_failure(app, &format!("Wallpaper mode could not start: {reason}"));
+}
+
+/// Sends an event to the launcher page.
+pub fn emit_main(app: &AppHandle, value: &serde_json::Value) {
+    if let Some(window) = app.get_webview_window("main") {
+        push_json(&window, value);
+    }
+}
+
+/// Sends an event to every page (settings changes reach theme windows too).
+pub fn emit_all(app: &AppHandle, value: &serde_json::Value) {
+    for window in app.webview_windows().values() {
+        push_json(window, value);
+    }
+}
+
+/// Tells the launcher page about `text` (and remembers it for a page that loads later).
+fn tell_notice(app: &AppHandle, text: &str) {
+    app.state::<Notice>().set(text.to_owned());
+    emit_main(app, &serde_json::json!({ "type": "notice", "text": text }));
+}
+
+/// Brings the launcher window up (tray: open, double click).
+pub fn show_main(app: &AppHandle) {
+    LAUNCHER_HIDDEN.store(false, Ordering::SeqCst);
+    EXIT_WHEN_IDLE.store(false, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// Hides the launcher window (the app lives on in the tray); its page stops rendering.
+fn hide_main(app: &AppHandle) {
+    LAUNCHER_HIDDEN.store(true, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+}
+
+/// The launcher stays hidden from the start (`--wallpaper`).
+pub fn start_hidden() {
+    LAUNCHER_HIDDEN.store(true, Ordering::SeqCst);
+}
+
+/// A `--wallpaper` start failed: the launcher window is shown instead, with the reason.
+pub fn fall_back_to_window(app: &AppHandle, reason: &str) {
+    let text = format!("Wallpaper mode could not start: {reason}");
+    eprintln!("asci-launcher: {text}");
+    tell_notice(app, &text);
+    if app.get_webview_window("main").is_none() {
+        app.exit(1);
+        return;
+    }
+    show_main(app);
 }
 
 fn wait_for_explorer() -> CmdResult<()> {
@@ -156,72 +189,86 @@ fn wait_for_explorer() -> CmdResult<()> {
     Err("Explorer did not come back".into())
 }
 
-/// Builds a fresh main window from the configuration (hidden) once the old one is gone.
-fn recreate_window(app: &AppHandle) -> CmdResult<()> {
-    let end = Instant::now() + Duration::from_secs(5);
-    while app.get_webview_window("main").is_some() && Instant::now() < end {
-        sleep(50);
-    }
-    let conf = app
-        .config()
-        .app
-        .windows
-        .first()
-        .cloned()
-        .ok_or("no window in the configuration")?;
-    WebviewWindowBuilder::from_config(app, &conf)
-        .and_then(WebviewWindowBuilder::build)
-        .map_err(|e| format!("could not recreate the window: {e}"))?;
-    wallpaper::clear(&app.state::<WallpaperState>());
-    app.state::<StatsStore>().clear();
-    attach_when_ready(app)
+/// Builds the wallpaper window again (it was destroyed with Explorer's desktop). The caller holds
+/// the operation lock.
+fn recreate(app: &AppHandle, run: &Run) -> CmdResult<()> {
+    let Some(monitor) = run.monitor() else {
+        return Err("a wallpaper without a monitor".into());
+    };
+    runs::stop_run(app, run);
+    runs::start_wallpaper_locked(app, &run.theme_id, monitor, &run.title).map(|_| ())
 }
 
-fn recover_inner(app: &AppHandle, force: bool) -> CmdResult<()> {
-    if !wallpaper::is_wanted(&app.state::<WallpaperState>()) {
-        return Ok(()); // wallpaper mode is not wanted: nothing to restore
+/// Brings one wallpaper back. Takes the operation lock, so a start or stop by the user cannot
+/// interleave; a run the user stopped meanwhile is left alone.
+fn recover_one(app: &AppHandle, run: &std::sync::Arc<Run>, force: bool) -> CmdResult<()> {
+    let runs = app.state::<Runs>();
+    let _ops = runs.ops()?;
+    if app.state::<Runs>().by_label(&run.label).is_none() {
+        return Ok(());
     }
-    wait_for_explorer()?;
-    let Ok(raw) = main_hwnd(app) else {
-        return recreate_window(app);
+    let Some(window) = app.get_webview_window(&run.label) else {
+        return recreate(app, run);
     };
-    let a = app.clone();
+    let raw = window
+        .hwnd()
+        .map_err(|e| format!("no native window: {e}"))?
+        .0 as isize;
+    let r = std::sync::Arc::clone(run);
     let result = on_main(app, move || {
-        wallpaper::reattach(&a.state::<WallpaperState>(), hwnd_from(raw), force)
+        wallpaper::reattach(&r.wp, hwnd_from(raw), force)
     })
     .and_then(|r| r);
     match result {
         Ok(_) => Ok(()),
-        Err(e) if e == WINDOW_GONE => recreate_window(app),
+        Err(e) if e == WINDOW_GONE => recreate(app, run),
         Err(e) => Err(e),
     }
 }
 
-/// Re-attaches after an Explorer restart (the desktop windows were destroyed and rebuilt), and
-/// recreates the window if it was destroyed with them. Runs on its own thread; one at a time.
+/// Re-attaches every wallpaper after an Explorer restart (the desktop windows were destroyed and
+/// rebuilt), recreating windows that were destroyed with them. A wallpaper that cannot be brought
+/// back is dropped and the page is told (it shows the failed-attach banner). One at a time.
 pub fn recover(app: &AppHandle, force: bool) {
     if QUITTING.load(Ordering::Relaxed) || RECOVERING.swap(true, Ordering::SeqCst) {
         return;
     }
     let _guard = RecoveryGuard;
-    if let Err(e) = recover_inner(app, force) {
-        // Without a window the process would idle invisibly (the exit request was refused for
-        // this very recovery): leave. With one, make sure it is on screen and says what happened.
-        surface_failure(app, &format!("Wallpaper mode was lost: {e}"));
+    let wanted: Vec<_> = app
+        .state::<Runs>()
+        .wallpapers()
+        .into_iter()
+        .filter(|r| wallpaper::is_wanted(&r.wp))
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let waited = wait_for_explorer();
+    for run in wanted {
+        let result = waited.clone().and_then(|()| recover_one(app, &run, force));
+        if let Err(reason) = result {
+            eprintln!("asci-launcher: wallpaper lost: {reason}");
+            runs::stop_run(app, &run);
+            emit_main(
+                app,
+                &serde_json::json!({
+                    "type": "wallpaper-failed", "themeId": run.theme_id, "monitor": run.monitor(),
+                }),
+            );
+            runs::notify(app);
+        }
     }
 }
 
-/// Tells the page to stop or resume its frame loop (WebView2 keeps `visibilityState` at "visible"
+/// Tells a page to stop or resume its frame loop (WebView2 keeps `visibilityState` at "visible"
 /// for a minimised window, so only this side knows). Constant script, no data from outside.
-fn tell_page(app: &AppHandle, paused: bool) {
-    if let Some(window) = app.get_webview_window("main") {
-        let script = if paused {
-            "window.__asciPause?.(true)"
-        } else {
-            "window.__asciPause?.(false)"
-        };
-        let _ = window.eval(script);
-    }
+fn tell_page(window: &tauri::WebviewWindow, paused: bool) {
+    let script = if paused {
+        "window.__asciPause?.(true)"
+    } else {
+        "window.__asciPause?.(false)"
+    };
+    let _ = window.eval(script);
 }
 
 /// Whether to send the pause state to the page: when it changed, or when the page's own report
@@ -230,41 +277,205 @@ fn should_tell_page(changed: bool, paused: bool, page_paused: Option<bool>) -> b
     changed || page_paused.is_some_and(|p| p != paused)
 }
 
-/// Watches whether anybody can see the window and keeps the tray menu in step with the state.
-/// Paused means: minimised, or (in wallpaper mode) the desktop is hidden (see
-/// [`wallpaper::query_covered`]).
+/// Whether nobody can see window `label` right now.
+fn window_paused(app: &AppHandle, label: &str, window: &tauri::WebviewWindow) -> bool {
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    if !wallpaper::is_window(hwnd) {
+        return false;
+    }
+    if wallpaper::is_minimized(hwnd) {
+        return true;
+    }
+    if label == "main" {
+        return LAUNCHER_HIDDEN.load(Ordering::Relaxed);
+    }
+    let covers = app.state::<Switches>().pause_covered();
+    let is_wallpaper = app
+        .state::<Runs>()
+        .by_label(label)
+        .is_some_and(|r| r.kind == RunKind::Wallpaper && wallpaper::is_attached(&r.wp));
+    is_wallpaper && covers && wallpaper::query_covered(hwnd)
+}
+
+/// What to do with one wallpaper after the displays changed.
+#[derive(Debug, PartialEq, Eq)]
+enum MonitorAction {
+    Nothing,
+    /// Only the number changed.
+    Renumber(u32, [i32; 4]),
+    /// The display moved or was resized: put the window on its new rectangle.
+    Replace(u32, [i32; 4]),
+    /// The display is gone: stop the wallpaper and say so.
+    Stop,
+}
+
+/// Turns a [`Fate`] into an action. A "lost" verdict is acted on only when it was also seen on the
+/// previous check (`seen_lost`): during a dock or a mode switch the list of displays can be empty
+/// or incomplete for a moment. Pure.
+fn monitor_action(fate: &Fate, old_rect: [i32; 4], seen_lost: bool) -> MonitorAction {
+    match fate {
+        Fate::Keep => MonitorAction::Nothing,
+        Fate::Moved { index, rect } if *rect == old_rect => MonitorAction::Renumber(*index, *rect),
+        Fate::Moved { index, rect } => MonitorAction::Replace(*index, *rect),
+        Fate::Lost if seen_lost => MonitorAction::Stop,
+        Fate::Lost => MonitorAction::Nothing,
+    }
+}
+
+/// Compares every wallpaper's remembered display with the displays now: a gone display stops its
+/// wallpaper (the page is told), a moved or resized one gets its window placed again, a renumbered
+/// one only its number. `lost_before` carries the "gone" verdicts of the previous check; `settled`
+/// acts on a "gone" verdict at once (the caller has already waited for the displays to settle).
+pub fn reconcile_monitors(app: &AppHandle, lost_before: &mut HashSet<String>, settled: bool) {
+    let runs = app.state::<Runs>();
+    let current = wallpaper::monitors();
+    if !current.is_empty() {
+        tell_displays(app, &current);
+    }
+    let wallpapers = runs.wallpapers();
+    if wallpapers.is_empty() {
+        lost_before.clear();
+        return;
+    }
+    if current.is_empty() {
+        return; // no display list at all: not a verdict
+    }
+    // A busy tick is skipped (a start or stop is in progress); the next check sees the result.
+    let Some(_ops) = runs.try_ops() else { return };
+    let mut changed = false;
+    let mut seen: HashSet<String> = HashSet::new();
+    for run in wallpapers {
+        let (Some(index), Some(place)) = (run.monitor(), run.place()) else {
+            continue;
+        };
+        let fate = monitor_fate(index, &place, &current);
+        let was_lost = settled || lost_before.contains(&run.label);
+        let action = monitor_action(&fate, place.rect, was_lost);
+        if fate == Fate::Lost {
+            seen.insert(run.label.clone());
+        }
+        match action {
+            MonitorAction::Nothing => {}
+            MonitorAction::Renumber(i, rect) => {
+                run.set_place(
+                    i,
+                    Place {
+                        device: place.device.clone(),
+                        rect,
+                    },
+                );
+                changed = true;
+            }
+            MonitorAction::Replace(i, rect) => {
+                if replace_wallpaper(app, &run, i) {
+                    run.set_place(
+                        i,
+                        Place {
+                            device: place.device.clone(),
+                            rect,
+                        },
+                    );
+                } else {
+                    stop_lost(app, &run, index);
+                }
+                changed = true;
+            }
+            MonitorAction::Stop => {
+                stop_lost(app, &run, index);
+                changed = true;
+            }
+        }
+    }
+    *lost_before = seen;
+    if changed {
+        runs::notify(app);
+    }
+}
+
+/// Tells the page when the list of displays changed (its monitor choice must follow).
+fn tell_displays(app: &AppHandle, current: &[wallpaper::MonitorInfo]) {
+    let now: Vec<(u32, String, [i32; 4])> = current
+        .iter()
+        .map(|m| (m.index, m.device.clone(), m.rect))
+        .collect();
+    {
+        let mut last = lock(&LAST_DISPLAYS);
+        if *last == now {
+            return;
+        }
+        let first = last.is_empty();
+        *last = now;
+        if first {
+            return; // the page got this list from `bootstrap`
+        }
+    }
+    emit_main(
+        app,
+        &serde_json::json!({ "type": "monitors", "monitors": current }),
+    );
+}
+
+/// Puts the wallpaper window on monitor `index` (1-based) again.
+fn replace_wallpaper(app: &AppHandle, run: &std::sync::Arc<Run>, index: u32) -> bool {
+    let Some(window) = app.get_webview_window(&run.label) else {
+        return false;
+    };
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    let raw = hwnd.0 as isize;
+    let r = std::sync::Arc::clone(run);
+    on_main(app, move || {
+        wallpaper::retarget(&r.wp, hwnd_from(raw), index)
+    })
+    .and_then(|r| r)
+    .is_ok()
+}
+
+fn stop_lost(app: &AppHandle, run: &Run, monitor: u32) {
+    runs::stop_run(app, run);
+    emit_main(
+        app,
+        &serde_json::json!({
+            "type": "monitor-lost", "themeId": run.theme_id, "monitor": monitor,
+        }),
+    );
+}
+
+/// Watches whether anybody can see each window (and tells its page), and whether a monitor went.
 pub fn spawn_monitor(app: AppHandle) {
     let spawned = std::thread::Builder::new()
         .name("pause-monitor".into())
         .spawn(move || {
-            let mut last: Option<(isize, bool)> = None;
-            let mut last_wanted: Option<bool> = None;
+            let mut last: std::collections::HashMap<String, (isize, bool)> =
+                std::collections::HashMap::new();
+            let mut lost_before: HashSet<String> = HashSet::new();
             loop {
                 std::thread::sleep(MONITOR_PERIOD);
-                let state = app.state::<WallpaperState>();
-                let (attached, wanted) =
-                    (wallpaper::is_attached(&state), wallpaper::is_wanted(&state));
-                if last_wanted != Some(wanted) {
-                    tray::sync(&app, wanted);
-                    last_wanted = Some(wanted);
+                reconcile_monitors(&app, &mut lost_before, false);
+                let windows = app.webview_windows();
+                last.retain(|label, _| windows.contains_key(label));
+                for (label, window) in &windows {
+                    let Ok(hwnd) = window.hwnd() else { continue };
+                    let raw = hwnd.0 as isize;
+                    let paused = window_paused(&app, label, window);
+                    if label == "main" {
+                        app.state::<RenderPause>()
+                            .0
+                            .store(paused, Ordering::Relaxed);
+                    }
+                    let page_paused = app
+                        .state::<StatsStore>()
+                        .latest_for(label)
+                        .map(|s| s.report.paused);
+                    let changed = last.get(label) != Some(&(raw, paused));
+                    if should_tell_page(changed, paused, page_paused) {
+                        tell_page(window, paused);
+                    }
+                    last.insert(label.clone(), (raw, paused));
                 }
-                let Ok(raw) = main_hwnd(&app) else {
-                    last = None;
-                    continue;
-                };
-                let hwnd = hwnd_from(raw);
-                let paused = wallpaper::is_window(hwnd)
-                    && (wallpaper::is_minimized(hwnd)
-                        || (attached && wallpaper::query_covered(hwnd)));
-                app.state::<RenderPause>()
-                    .0
-                    .store(paused, Ordering::Relaxed);
-                let page_paused = app.state::<StatsStore>().latest().map(|s| s.report.paused);
-                let changed = last != Some((raw, paused));
-                if should_tell_page(changed, paused, page_paused) {
-                    tell_page(&app, paused);
-                }
-                last = Some((raw, paused));
             }
         });
     if let Err(e) = spawned {
@@ -272,58 +483,240 @@ pub fn spawn_monitor(app: AppHandle) {
     }
 }
 
-/// Leaves wallpaper mode, keeping the app as a normal window (tray: "Exit wallpaper mode").
-pub fn exit_wallpaper_mode(app: &AppHandle) {
-    let state = app.state::<WallpaperState>();
-    if !wallpaper::is_attached(&state) {
-        // Waiting for a re-attach: the window is an ordinary one already, only the wish goes.
-        wallpaper::clear(&state);
-        return;
-    }
-    match main_hwnd(app) {
-        Ok(raw) => {
-            if let Err(e) = wallpaper::detach(&state, hwnd_from(raw), true) {
-                eprintln!("asci-launcher: could not leave wallpaper mode: {e}");
-            }
-        }
-        Err(_) => wallpaper::clear(&state),
-    }
-}
-
-/// Quits the app (tray: "Quit"); the detach happens in the exit handler.
+/// Quits the app (tray: "Quit"); the wallpapers are put away in the exit handler.
 pub fn quit(app: &AppHandle) {
     QUITTING.store(true, Ordering::Relaxed);
     app.exit(0);
 }
 
-/// Detaches before the app goes away so that no normal window flashes and the desktop is left tidy.
-fn detach_for_exit(app: &AppHandle) {
-    let state = app.state::<WallpaperState>();
-    if !wallpaper::is_attached(&state) {
-        return;
-    }
-    match main_hwnd(app) {
-        Ok(raw) => {
-            let _ = wallpaper::detach(&state, hwnd_from(raw), false);
-        }
-        Err(_) => wallpaper::clear(&state),
+/// After a theme window closed: leaves if the launcher was closed and nothing runs any more.
+pub fn quit_if_nothing_left(app: &AppHandle) {
+    if EXIT_WHEN_IDLE.load(Ordering::SeqCst) && app.state::<Runs>().is_empty() {
+        quit(app);
     }
 }
 
-/// Whether a request to exit must be refused so that wallpaper mode can be recovered: it came from
-/// the window going away (no exit code), wallpaper mode is on and the user did not ask to quit.
-fn must_keep_running(code: Option<i32>, attached: bool, quitting: bool) -> bool {
-    code.is_none() && attached && !quitting
+/// Hides every wallpaper window and puts it back before the app goes away, so that no normal
+/// window flashes and the desktop is left tidy.
+fn detach_for_exit(app: &AppHandle) {
+    for run in app.state::<Runs>().wallpapers() {
+        if !wallpaper::is_attached(&run.wp) {
+            continue;
+        }
+        if let Some(window) = app.get_webview_window(&run.label) {
+            if let Ok(hwnd) = window.hwnd() {
+                let _ = wallpaper::detach(&run.wp, hwnd, false);
+            }
+        }
+    }
+}
+
+/// Whether a request to exit must be refused so that wallpapers can be recovered: it came from the
+/// windows going away (no exit code), a wallpaper is on and the user did not ask to quit.
+fn must_keep_running(code: Option<i32>, wanted: bool, quitting: bool) -> bool {
+    code.is_none() && wanted && !quitting
+}
+
+/// What closing the launcher window does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseStep {
+    /// Nothing runs: close, and the app ends.
+    Allow,
+    /// Ask the page (wallpapers run and the question is on).
+    Ask,
+    /// Hide the window, the app lives on in the tray.
+    Hide,
+    Quit,
+}
+
+/// Decides what the close button does. Pure.
+pub fn close_step(
+    wallpapers: bool,
+    windows: bool,
+    settings: &Settings,
+    quitting: bool,
+) -> CloseStep {
+    if quitting || (!wallpapers && !windows) {
+        return CloseStep::Allow;
+    }
+    if !wallpapers {
+        return CloseStep::Hide; // only windowed themes: the launcher goes, their windows stay
+    }
+    if settings.ask_on_close {
+        return CloseStep::Ask;
+    }
+    match settings.close_action {
+        CloseAction::Tray => CloseStep::Hide,
+        CloseAction::Quit => CloseStep::Quit,
+    }
+}
+
+fn on_launcher_close_request(app: &AppHandle) -> CloseStep {
+    let runs = app.state::<Runs>();
+    let all = runs.all();
+    let wallpapers = all.iter().any(|r| r.kind == RunKind::Wallpaper);
+    let windows = all.iter().any(|r| r.kind == RunKind::Window);
+    let settings = app.state::<SettingsStore>().get();
+    let step = close_step(
+        wallpapers,
+        windows,
+        &settings,
+        QUITTING.load(Ordering::Relaxed),
+    );
+    match step {
+        CloseStep::Allow => {}
+        CloseStep::Ask => {
+            let mut names: Vec<String> = all
+                .iter()
+                .filter(|r| r.kind == RunKind::Wallpaper)
+                .map(|r| runs.display_title(r))
+                .collect();
+            names.sort();
+            names.dedup();
+            ask_page(app, &names, &settings);
+        }
+        CloseStep::Hide => {
+            if !wallpapers {
+                EXIT_WHEN_IDLE.store(true, Ordering::SeqCst);
+            }
+            hide_main(app);
+        }
+        CloseStep::Quit => quit(app),
+    }
+    step
+}
+
+/// What the close button does when the page cannot be asked: the saved answer (hide to the tray by
+/// default, so the wallpapers keep running). Pure.
+fn fallback_step(settings: &Settings) -> CloseStep {
+    match settings.close_action {
+        CloseAction::Tray => CloseStep::Hide,
+        CloseAction::Quit => CloseStep::Quit,
+    }
+}
+
+/// Waits until `acked` says yes, at most `wait`, checking every `tick`. Pure apart from the clock.
+fn wait_for_ack(acked: impl Fn() -> bool, wait: Duration, tick: Duration) -> bool {
+    let end = Instant::now() + wait;
+    loop {
+        if acked() {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(tick);
+    }
+}
+
+/// The page confirms it got close request `id`.
+pub fn close_ack(id: u64) {
+    CLOSE_ACKED.fetch_max(id, Ordering::SeqCst);
+}
+
+/// Asks the page what to do on close; when it does not acknowledge in time (not loaded yet, hung,
+/// crashed) the saved answer is applied, so the window always reacts.
+fn ask_page(app: &AppHandle, names: &[String], settings: &Settings) {
+    let id = CLOSE_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    emit_main(
+        app,
+        &serde_json::json!({ "type": "close-requested", "themes": names, "id": id }),
+    );
+    let step = fallback_step(settings);
+    let handle = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("close-ack".into())
+        .spawn(move || {
+            let acked = wait_for_ack(
+                || CLOSE_ACKED.load(Ordering::SeqCst) >= id,
+                CLOSE_ACK_WAIT,
+                Duration::from_millis(25),
+            );
+            if !acked {
+                eprintln!("asci-launcher: the page did not answer the close request");
+                apply_close_fallback(&handle, step);
+            }
+        });
+    if spawned.is_err() {
+        apply_close_fallback(app, step);
+    }
+}
+
+fn apply_close_fallback(app: &AppHandle, step: CloseStep) {
+    match step {
+        CloseStep::Quit => quit(app),
+        _ => hide_main(app),
+    }
+}
+
+/// The answer of the close dialog: `tray`, `quit` or `cancel`; `remember` stops the question.
+pub fn close_decision(app: &AppHandle, action: &str, remember: bool) -> CmdResult<()> {
+    let choice = match action {
+        "tray" => CloseAction::Tray,
+        "quit" => CloseAction::Quit,
+        "cancel" => return Ok(()),
+        other => return Err(format!("unknown close action '{other}'")),
+    };
+    if remember {
+        let next = app.state::<SettingsStore>().update(|s| {
+            s.ask_on_close = false;
+            s.close_action = choice;
+        })?;
+        app.state::<Switches>().apply(&next);
+        emit_all(
+            app,
+            &serde_json::json!({ "type": "settings", "settings": next }),
+        );
+    }
+    match choice {
+        CloseAction::Tray => hide_main(app),
+        CloseAction::Quit => quit(app),
+    }
+    Ok(())
+}
+
+/// Whether the launcher window is maximised (for the title bar's button).
+pub fn launcher_maximized(app: &AppHandle) -> bool {
+    app.get_webview_window("main")
+        .is_some_and(|w| w.is_maximized().unwrap_or(false))
+}
+
+/// Window events of every window.
+pub fn on_window_event(window: &Window, event: &WindowEvent) {
+    let app = window.app_handle();
+    let main = window.label() == "main";
+    match event {
+        WindowEvent::CloseRequested { api, .. } if main => {
+            if on_launcher_close_request(app) != CloseStep::Allow {
+                api.prevent_close();
+            }
+        }
+        WindowEvent::Destroyed if !main => runs::window_gone(app, window.label()),
+        WindowEvent::Resized(_) if main => {
+            let now = launcher_maximized(app);
+            if MAXIMIZED.swap(now, Ordering::Relaxed) != now {
+                emit_main(
+                    app,
+                    &serde_json::json!({ "type": "window", "maximized": now }),
+                );
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The application's run-loop callback.
 pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
     match event {
         RunEvent::ExitRequested { code, api, .. } => {
-            let attached = wallpaper::is_attached(&app.state::<WallpaperState>());
-            if must_keep_running(*code, attached, QUITTING.load(Ordering::Relaxed)) {
-                // The window was destroyed under us (Explorer died): keep the process, bring the
-                // wallpaper back when Explorer returns.
+            let wanted = app
+                .state::<Runs>()
+                .wallpapers()
+                .iter()
+                .any(|r| wallpaper::is_wanted(&r.wp));
+            if must_keep_running(*code, wanted, QUITTING.load(Ordering::Relaxed)) {
+                // The windows were destroyed under us (Explorer died): keep the process, bring the
+                // wallpapers back when Explorer returns.
                 api.prevent_exit();
                 let app = app.clone();
                 std::thread::spawn(move || recover(&app, false));
@@ -341,8 +734,7 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
 
 #[cfg(test)]
 mod tests {
-    use super::{must_keep_running, should_tell_page, RecoveryGuard, RECOVERING};
-    use std::sync::atomic::Ordering;
+    use super::*;
 
     #[test]
     fn the_page_is_told_on_change_or_when_it_disagrees() {
@@ -377,16 +769,109 @@ mod tests {
     }
 
     #[test]
-    fn a_vanished_window_in_wallpaper_mode_is_recovered_not_exited() {
+    fn vanished_wallpaper_windows_are_recovered_not_exited() {
         assert!(must_keep_running(None, true, false));
         assert!(
             !must_keep_running(None, false, false),
-            "normal window: closing quits"
+            "no wallpaper: closing quits"
         );
         assert!(
             !must_keep_running(Some(0), true, false),
             "an explicit exit is honoured"
         );
         assert!(!must_keep_running(None, true, true), "Quit always quits");
+    }
+
+    #[test]
+    fn a_lost_display_stops_only_when_seen_twice_and_a_move_replaces() {
+        let old = [0, 0, 1920, 1080];
+        assert_eq!(
+            monitor_action(&Fate::Lost, old, false),
+            MonitorAction::Nothing,
+            "first sight of a missing display is not a verdict"
+        );
+        assert_eq!(monitor_action(&Fate::Lost, old, true), MonitorAction::Stop);
+        assert_eq!(
+            monitor_action(&Fate::Keep, old, false),
+            MonitorAction::Nothing
+        );
+        assert_eq!(
+            monitor_action(
+                &Fate::Moved {
+                    index: 1,
+                    rect: old
+                },
+                old,
+                false
+            ),
+            MonitorAction::Renumber(1, old)
+        );
+        let bigger = [0, 0, 2560, 1440];
+        assert_eq!(
+            monitor_action(
+                &Fate::Moved {
+                    index: 2,
+                    rect: bigger
+                },
+                old,
+                false
+            ),
+            MonitorAction::Replace(2, bigger)
+        );
+    }
+
+    #[test]
+    fn without_an_answer_the_close_button_uses_the_saved_choice() {
+        let mut s = Settings::default();
+        assert_eq!(
+            fallback_step(&s),
+            CloseStep::Hide,
+            "default: hide to the tray"
+        );
+        s.close_action = CloseAction::Quit;
+        assert_eq!(fallback_step(&s), CloseStep::Quit);
+    }
+
+    #[test]
+    fn waiting_for_the_page_ends_on_an_answer_or_on_time() {
+        let tick = Duration::from_millis(5);
+        assert!(wait_for_ack(|| true, Duration::ZERO, tick));
+        let t0 = Instant::now();
+        assert!(!wait_for_ack(|| false, Duration::from_millis(40), tick));
+        assert!(t0.elapsed() >= Duration::from_millis(40));
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let late = std::thread::scope(|sc| {
+            sc.spawn(|| {
+                std::thread::sleep(Duration::from_millis(15));
+                flag.store(true, Ordering::SeqCst);
+            });
+            wait_for_ack(
+                || flag.load(Ordering::SeqCst),
+                Duration::from_millis(500),
+                tick,
+            )
+        });
+        assert!(late, "an answer that comes before the deadline counts");
+    }
+
+    #[test]
+    fn closing_the_launcher_follows_what_runs_and_the_settings() {
+        let ask = Settings::default();
+        assert_eq!(close_step(false, false, &ask, false), CloseStep::Allow);
+        assert_eq!(
+            close_step(true, true, &ask, true),
+            CloseStep::Allow,
+            "quitting"
+        );
+        assert_eq!(close_step(false, true, &ask, false), CloseStep::Hide);
+        assert_eq!(close_step(true, false, &ask, false), CloseStep::Ask);
+        assert_eq!(close_step(true, true, &ask, false), CloseStep::Ask);
+        let mut quiet = Settings {
+            ask_on_close: false,
+            ..Settings::default()
+        };
+        assert_eq!(close_step(true, false, &quiet, false), CloseStep::Hide);
+        quiet.close_action = CloseAction::Quit;
+        assert_eq!(close_step(true, false, &quiet, false), CloseStep::Quit);
     }
 }

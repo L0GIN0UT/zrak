@@ -1,18 +1,25 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window may call the app's own commands and nothing from the core plugins.",
+  "description": "The launcher window may call the app's own commands and nothing from the core plugins.",
   "windows": ["main"],
   "permissions": [
     "allow-launch-info",
+    "allow-bootstrap",
+    "allow-settings-get",
+    "allow-settings-save",
+    "allow-theme-start-window",
+    "allow-theme-start-wallpaper",
+    "allow-theme-stop",
+    "allow-wallpapers-stop-all",
+    "allow-close-decision",
+    "allow-window-minimize",
+    "allow-window-toggle-maximize",
+    "allow-window-drag",
+    "allow-window-close",
     "allow-report-stats",
-    "allow-report-probe",
-    "allow-wallpaper-attach",
-    "allow-wallpaper-detach",
-    "allow-wallpaper-state",
     "allow-pointer-sample",
-    "allow-audio-peak",
-    "allow-ffmpeg-cancel",
-    "allow-ffmpeg-status"
+    "allow-close-ack",
+    "allow-theme-titles-set"
   ]
 }

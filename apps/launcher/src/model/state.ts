@@ -1,0 +1,300 @@
+import type { MonitorInfo, RunView, Settings } from '../ipc';
+import {
+  filterItems,
+  moveSelection,
+  reconcileSelection,
+  type Move,
+  type ThemeItem,
+} from './library';
+import {
+  applyMonitorLost,
+  applyStartWallpaper,
+  applyStartWindow,
+  applyStop,
+  applyStopWallpapers,
+  themeRunState,
+  wallpaperRuns,
+  windowRuns,
+} from './run-state';
+import { DEFAULT_SETTINGS } from './settings-model';
+
+export type Tab = 'library' | 'converter' | 'settings';
+
+export type DialogState = null | { kind: 'close'; themes: string[] };
+
+export interface AppState {
+  tab: Tab;
+  themes: readonly ThemeItem[];
+  selectedId: string | null;
+  query: string;
+  searchOpen: boolean;
+  /** The shell's list of runs (mirrored; replaced wholesale by `runs`). */
+  runs: readonly RunView[];
+  /** A wallpaper is being attached (shown as "attaching", the control is inactive). */
+  attaching: { themeId: string; monitors: number[] } | null;
+  /** Themes whose last wallpaper attempt failed (the banner shows for the selected one). */
+  failures: Readonly<Record<string, true>>;
+  monitors: readonly MonitorInfo[];
+  /** Target of "On wallpaper": one monitor (1-based) or all. */
+  monitorChoice: 'all' | number;
+  settings: Settings;
+  /** The user's choice in this session; null = follow the window width. */
+  drawerUser: boolean | null;
+  narrow: boolean;
+  clean: boolean;
+  /** Theme shown in the hover mini-preview. */
+  peekId: string | null;
+  dialog: DialogState;
+  maximized: boolean;
+  /** A monitor that went away while a wallpaper ran on it. */
+  lostMonitor: number | null;
+  notice: string | null;
+}
+
+export const initialState: AppState = {
+  tab: 'library',
+  themes: [],
+  selectedId: null,
+  query: '',
+  searchOpen: false,
+  runs: [],
+  attaching: null,
+  failures: {},
+  monitors: [],
+  monitorChoice: 1,
+  settings: DEFAULT_SETTINGS,
+  drawerUser: null,
+  narrow: false,
+  clean: false,
+  peekId: null,
+  dialog: null,
+  maximized: false,
+  lostMonitor: null,
+  notice: null,
+};
+
+export type Action =
+  | {
+      type: 'boot';
+      themes: readonly ThemeItem[];
+      selectedId: string | null;
+      settings: Settings;
+      monitors: readonly MonitorInfo[];
+      runs: readonly RunView[];
+      maximized: boolean;
+    }
+  | { type: 'tab'; tab: Tab }
+  | { type: 'select'; id: string }
+  | { type: 'move'; move: Move }
+  | { type: 'query'; value: string }
+  | { type: 'search-open' }
+  | { type: 'search-close' }
+  | { type: 'drawer-toggle' }
+  | { type: 'clean'; on: boolean }
+  | { type: 'runs'; runs: readonly RunView[] }
+  | { type: 'start-window'; themeId: string }
+  | { type: 'attach-begin'; themeId: string; monitors: number[] }
+  | { type: 'attach-done'; themeId: string; monitors: number[]; runs: readonly RunView[] }
+  | { type: 'attach-failed'; themeId: string }
+  | { type: 'stop'; themeId: string }
+  | { type: 'stop-wallpapers' }
+  | { type: 'monitor-choice'; value: 'all' | number }
+  | { type: 'monitor-lost'; monitor: number }
+  | { type: 'monitors'; monitors: readonly MonitorInfo[] }
+  | { type: 'dismiss-failure'; themeId: string }
+  | { type: 'settings'; settings: Settings }
+  | { type: 'dialog'; dialog: DialogState }
+  | { type: 'peek'; id: string | null }
+  | { type: 'maximized'; value: boolean }
+  | { type: 'narrow'; value: boolean }
+  | { type: 'notice'; text: string | null };
+
+// --- selectors ---------------------------------------------------------------------------------
+
+export const visibleItems = (s: AppState): ThemeItem[] => filterItems(s.themes, s.query);
+
+export const selectedItem = (s: AppState): ThemeItem | null =>
+  s.themes.find((i) => i.id === s.selectedId) ?? null;
+
+export const drawerOpen = (s: AppState): boolean => s.drawerUser ?? !s.narrow;
+
+/** The first-run card shows until it is dismissed (and there is something to run). */
+export const firstRunVisible = (s: AppState): boolean =>
+  !s.settings.firstRunDone && s.themes.length > 0;
+
+export const hasWallpaper = (s: AppState): boolean => wallpaperRuns(s.runs).length > 0;
+
+/** Monitor numbers a "On wallpaper" press targets. */
+export function targetMonitors(s: AppState): number[] {
+  if (s.monitorChoice === 'all') return s.monitors.map((m) => m.index);
+  return [s.monitorChoice];
+}
+
+export type Status =
+  | { kind: 'attaching' }
+  | { kind: 'failed' }
+  | { kind: 'lost'; monitor: number }
+  | { kind: 'wallpaper'; themeIds: string[]; monitor: number | null }
+  | { kind: 'window'; themeIds: string[] }
+  | { kind: 'idle' };
+
+/** The one line of the status bar. `monitor` is set when a single wallpaper runs on a multi-monitor PC. */
+export function statusOf(s: AppState): Status {
+  if (s.attaching) return { kind: 'attaching' };
+  if (s.selectedId !== null && s.failures[s.selectedId]) return { kind: 'failed' };
+  if (s.lostMonitor !== null) return { kind: 'lost', monitor: s.lostMonitor };
+  const walls = wallpaperRuns(s.runs);
+  if (walls.length > 0) {
+    const themeIds = [...new Set(walls.map((r) => r.themeId))];
+    const only = walls.length === 1 && s.monitors.length >= 2 ? (walls[0]?.monitor ?? null) : null;
+    return { kind: 'wallpaper', themeIds, monitor: only };
+  }
+  const wins = windowRuns(s.runs);
+  if (wins.length > 0) return { kind: 'window', themeIds: wins.map((r) => r.themeId) };
+  return { kind: 'idle' };
+}
+
+// --- reducer -----------------------------------------------------------------------------------
+
+/** The monitor choice that shows where `themeId` runs (or keeps `current`). */
+function choiceFor(
+  runs: readonly RunView[],
+  themeId: string | null,
+  monitors: readonly MonitorInfo[],
+  current: 'all' | number,
+): 'all' | number {
+  const valid = (c: 'all' | number): boolean =>
+    c === 'all' ? monitors.length >= 2 : monitors.some((m) => m.index === c);
+  if (themeId !== null) {
+    const st = themeRunState(runs, themeId);
+    if (st.kind === 'wallpaper') {
+      if (st.monitors.length >= 2 && st.monitors.length === monitors.length) return 'all';
+      const first = st.monitors[0];
+      if (first !== undefined) return first;
+    }
+  }
+  if (valid(current)) return current;
+  return monitors.find((m) => m.primary)?.index ?? monitors[0]?.index ?? 1;
+}
+
+function withoutFailure(
+  failures: Readonly<Record<string, true>>,
+  themeId: string,
+): Readonly<Record<string, true>> {
+  if (!failures[themeId]) return failures;
+  const rest: Record<string, true> = {};
+  for (const [id, v] of Object.entries(failures)) if (id !== themeId) rest[id] = v;
+  return rest;
+}
+
+export function reduce(s: AppState, a: Action): AppState {
+  switch (a.type) {
+    case 'boot': {
+      const selectedId =
+        a.selectedId !== null && a.themes.some((t) => t.id === a.selectedId)
+          ? a.selectedId
+          : (a.themes[0]?.id ?? null);
+      return {
+        ...s,
+        themes: a.themes,
+        selectedId,
+        settings: a.settings,
+        monitors: a.monitors,
+        runs: a.runs,
+        maximized: a.maximized,
+        monitorChoice: choiceFor(a.runs, selectedId, a.monitors, s.monitorChoice),
+      };
+    }
+    case 'tab':
+      return s.tab === a.tab ? s : { ...s, tab: a.tab, clean: false, peekId: null };
+    case 'select': {
+      if (a.id === s.selectedId || !s.themes.some((t) => t.id === a.id)) return s;
+      return {
+        ...s,
+        selectedId: a.id,
+        failures: {},
+        peekId: null,
+        monitorChoice: choiceFor(s.runs, a.id, s.monitors, s.monitorChoice),
+      };
+    }
+    case 'move': {
+      const id = moveSelection(visibleItems(s), s.selectedId, a.move);
+      return id === null ? s : reduce(s, { type: 'select', id });
+    }
+    case 'query': {
+      const next = { ...s, query: a.value };
+      const selectedId = reconcileSelection(visibleItems(next), s.selectedId);
+      return { ...next, selectedId, peekId: null };
+    }
+    case 'search-open':
+      return s.searchOpen ? s : { ...s, searchOpen: true };
+    case 'search-close': {
+      const next = { ...s, searchOpen: false, query: '' };
+      return { ...next, selectedId: reconcileSelection(visibleItems(next), s.selectedId) };
+    }
+    case 'drawer-toggle':
+      return { ...s, drawerUser: !drawerOpen(s) };
+    case 'clean':
+      return s.clean === a.on ? s : { ...s, clean: a.on, peekId: null };
+    case 'runs':
+      return {
+        ...s,
+        runs: a.runs,
+        monitorChoice: choiceFor(a.runs, s.selectedId, s.monitors, s.monitorChoice),
+      };
+    case 'start-window':
+      return {
+        ...s,
+        runs: applyStartWindow(s.runs, a.themeId),
+        failures: withoutFailure(s.failures, a.themeId),
+      };
+    case 'attach-begin':
+      return {
+        ...s,
+        attaching: { themeId: a.themeId, monitors: a.monitors },
+        failures: withoutFailure(s.failures, a.themeId),
+        lostMonitor: null,
+      };
+    case 'attach-done':
+      return {
+        ...s,
+        attaching: null,
+        runs: a.runs.length > 0 ? a.runs : applyStartWallpaper(s.runs, a.themeId, a.monitors),
+        failures: withoutFailure(s.failures, a.themeId),
+      };
+    case 'attach-failed':
+      return { ...s, attaching: null, failures: { ...s.failures, [a.themeId]: true } };
+    case 'stop':
+      return {
+        ...s,
+        runs: applyStop(s.runs, a.themeId),
+        failures: withoutFailure(s.failures, a.themeId),
+      };
+    case 'stop-wallpapers':
+      return { ...s, runs: applyStopWallpapers(s.runs) };
+    case 'monitor-choice':
+      return s.monitorChoice === a.value ? s : { ...s, monitorChoice: a.value };
+    case 'monitor-lost':
+      return { ...s, runs: applyMonitorLost(s.runs, a.monitor), lostMonitor: a.monitor };
+    case 'monitors':
+      return {
+        ...s,
+        monitors: a.monitors,
+        monitorChoice: choiceFor(s.runs, s.selectedId, a.monitors, s.monitorChoice),
+      };
+    case 'dismiss-failure':
+      return { ...s, failures: withoutFailure(s.failures, a.themeId) };
+    case 'settings':
+      return { ...s, settings: a.settings };
+    case 'dialog':
+      return { ...s, dialog: a.dialog };
+    case 'peek':
+      return s.peekId === a.id ? s : { ...s, peekId: a.id };
+    case 'maximized':
+      return s.maximized === a.value ? s : { ...s, maximized: a.value };
+    case 'narrow':
+      return s.narrow === a.value ? s : { ...s, narrow: a.value };
+    case 'notice':
+      return s.notice === a.text ? s : { ...s, notice: a.text };
+  }
+}

@@ -1,0 +1,152 @@
+/**
+ * DEVELOPMENT ONLY (marker: ASCI_DEV_IPC_MOCK). A browser tab has no Tauri bridge; this stands in for
+ * the shell so the launcher page can be looked at with the Vite dev server (`?mock`). It is imported
+ * behind `import.meta.env.DEV` and never reaches a production build.
+ *
+ * Query options: `monitors=1|2`, `fail=1` (wallpaper attach fails), `run=wallpaper|window`,
+ * `dialog=1` (opens the close dialog), `typing=off`, `sound=on` (sound and typing switched on), `firstrun=1` (first-run card), `empty=1` is not supported (themes come from
+ * the real registry).
+ */
+import {
+  installIpcOverride,
+  type Settings,
+  type SettingsPatch,
+  type Snapshot,
+  type RunView,
+} from './ipc';
+import { applyPatch } from './model/settings-sync';
+
+export const MOCK_MARKER = 'ASCI_DEV_IPC_MOCK';
+
+export function installMock(): void {
+  const q = new URLSearchParams(location.search);
+  const monitorCount = q.get('monitors') === '1' ? 1 : 2;
+  const monitors = Array.from({ length: monitorCount }, (_, i) => ({
+    index: i + 1,
+    primary: i === 0,
+    rect: [i * 2560, 0, 2560, 1600] as [number, number, number, number],
+  }));
+  let settings: Settings = {
+    version: 1,
+    lastTheme: null,
+    reactions: {
+      cursor: true,
+      clicks: true,
+      audio: q.get('sound') === 'on',
+      typing: q.get('sound') === 'on',
+      audioSensitivity: 50,
+    },
+    typingAllowed: q.get('typing') !== 'off',
+    audioAllowed: true,
+    pauseFullscreen: true,
+    askOnClose: true,
+    closeAction: 'tray',
+    firstRunDone: q.get('firstrun') !== '1',
+  };
+  let runs: RunView[] = [];
+  const run = q.get('run');
+  if (run === 'wallpaper') runs = [{ themeId: 'eye-photo', kind: 'wallpaper', monitor: 1 }];
+  if (run === 'window') runs = [{ themeId: 'eye-photo', kind: 'window', monitor: null }];
+  let maximized = false;
+  const snapshot = (): Snapshot => ({ runs: [...runs] });
+  const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+  const mouse = { x: 0, y: 0, down: false };
+  addEventListener('mousemove', (e) => {
+    mouse.x = e.clientX * devicePixelRatio;
+    mouse.y = e.clientY * devicePixelRatio;
+  });
+  addEventListener('mousedown', () => (mouse.down = true));
+  addEventListener('mouseup', () => (mouse.down = false));
+
+  installIpcOverride(async (cmd, args) => {
+    switch (cmd) {
+      case 'launch_info':
+        return {
+          role: 'launcher',
+          themeId: null,
+          wallpaper: false,
+          selftest: false,
+          debugMarker: false,
+          theme: null,
+          notice: null,
+        };
+      case 'bootstrap':
+        return { settings, monitors, snapshot: snapshot(), maximized };
+      case 'settings_get':
+        return settings;
+      case 'settings_save':
+        settings = applyPatch(settings, (args as { patch: SettingsPatch }).patch);
+        window.__asciEmit?.({ type: 'settings', settings });
+        return undefined;
+      case 'theme_start_window': {
+        const { themeId } = args as { themeId: string };
+        runs = [
+          ...runs.filter((r) => r.themeId !== themeId),
+          { themeId, kind: 'window', monitor: null },
+        ];
+        return snapshot();
+      }
+      case 'theme_start_wallpaper': {
+        const { themeId, monitor } = args as { themeId: string; monitor: number | null };
+        await wait(700);
+        if (q.get('fail') === '1') throw new Error('attach failed (mock)');
+        const targets = monitor === null ? monitors.map((m) => m.index) : [monitor];
+        runs = [
+          ...runs.filter(
+            (r) =>
+              r.themeId !== themeId &&
+              !(r.kind === 'wallpaper' && targets.includes(r.monitor ?? 0)),
+          ),
+          ...targets.map((m): RunView => ({ themeId, kind: 'wallpaper', monitor: m })),
+        ];
+        return snapshot();
+      }
+      case 'theme_stop':
+        runs = runs.filter((r) => r.themeId !== (args as { themeId: string }).themeId);
+        return snapshot();
+      case 'wallpapers_stop_all':
+        runs = runs.filter((r) => r.kind !== 'wallpaper');
+        return snapshot();
+      case 'window_toggle_maximize':
+        maximized = !maximized;
+        window.__asciEmit?.({ type: 'window', maximized });
+        return undefined;
+      case 'pointer_sample':
+        return {
+          x: mouse.x,
+          y: mouse.y,
+          left: mouse.down,
+          right: false,
+          middle: false,
+          primary: mouse.down,
+          secondary: false,
+          inVirtualScreen: true,
+          client: {
+            x: 0,
+            y: 0,
+            width: innerWidth * devicePixelRatio,
+            height: innerHeight * devicePixelRatio,
+          },
+          audioPeak: 0,
+          keyPresses: 0,
+        };
+      case 'report_stats':
+      case 'window_minimize':
+      case 'window_drag':
+      case 'window_close':
+      case 'close_decision':
+      case 'close_ack':
+      case 'theme_titles_set':
+        return undefined;
+      default:
+        throw new Error(`mock: command ${cmd} is not available in the browser preview`);
+    }
+  });
+
+  if (q.get('dialog') === '1') {
+    setTimeout(() => {
+      window.__asciEmit?.({ type: 'close-requested', themes: ['Глаз — фото'], id: 1 });
+    }, 800);
+  }
+}

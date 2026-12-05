@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "theme-windows",
+  "description": "Theme windows (separate windows and wallpapers) read their theme, the settings and the input, and report render numbers. They cannot start or stop anything.",
+  "windows": ["win-*", "wall-*"],
+  "permissions": [
+    "allow-launch-info",
+    "allow-settings-get",
+    "allow-report-stats",
+    "allow-pointer-sample"
+  ]
+}

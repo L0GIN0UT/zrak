@@ -1,5 +1,6 @@
 //! System audio level: the peak of what the PC is playing, from WASAPI `IAudioMeterInformation`
-//! on the default render endpoint. No capture stream is opened and no audio data is read.
+//! on the default render endpoint. No capture stream is opened and no audio data is read. The
+//! spectrum of the same output lives in `loopback.rs`. `--no-audio` turns this meter off too.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -14,10 +15,10 @@ use crate::util::{lock, CmdResult};
 
 /// Balances `CoInitializeEx` on the calling thread. Declared before any COM object so that it is
 /// dropped after them.
-struct ComGuard(bool);
+pub(crate) struct ComGuard(bool);
 
 impl ComGuard {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // SAFETY: initialising COM on the current thread; paired with CoUninitialize in Drop only
         // when this call succeeded (RPC_E_CHANGED_MODE leaves the existing apartment untouched).
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -104,13 +105,15 @@ struct Cache {
 /// Cached peak meter for the high-rate sampler: the device is resolved once per [`REFRESH`], not
 /// on every read. Any failure reads as silence and heals itself when a device is available again.
 pub struct AudioMeter {
+    enabled: bool,
     cache: Mutex<Cache>,
 }
 
 impl AudioMeter {
-    pub fn new() -> Self {
+    pub fn new(enabled: bool) -> Self {
         let now = Instant::now();
         Self {
+            enabled,
             cache: Mutex::new(Cache {
                 meter: None,
                 refresh_at: now,
@@ -119,8 +122,16 @@ impl AudioMeter {
         }
     }
 
-    /// Current level 0..=1; 0 when there is no device or the read failed.
+    /// Whether the meter is on at all (`--no-audio` turns it off).
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Current level 0..=1; 0 when disabled, there is no device or the read failed.
     pub fn level(&self) -> f32 {
+        if !self.enabled {
+            return 0.0;
+        }
         ensure_com();
         let now = Instant::now();
         let mut c = lock(&self.cache);
@@ -172,10 +183,17 @@ mod tests {
     #[test]
     fn the_meter_never_fails_and_stays_in_range() {
         // With or without an audio device the answer is a level, not an error.
-        let meter = AudioMeter::new();
+        let meter = AudioMeter::new(true);
         for _ in 0..5 {
             let v = meter.level();
             assert!((0.0..=1.0).contains(&v));
         }
+    }
+
+    #[test]
+    fn a_disabled_meter_reads_zero_without_touching_the_device() {
+        let meter = AudioMeter::new(false);
+        assert!(!meter.enabled());
+        assert_eq!(meter.level(), 0.0);
     }
 }

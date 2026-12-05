@@ -1,0 +1,418 @@
+import { THEMES } from '@asci/themes';
+import { t, themeName } from './copy';
+import {
+  bootstrap,
+  closeAck,
+  closeDecision,
+  installPause,
+  onShellEvent,
+  probeCommands,
+  reportProbe,
+  reportStats,
+  settingsSave,
+  themeTitlesSet,
+  themeStartWallpaper,
+  themeStartWindow,
+  themeStop,
+  wallpapersStopAll,
+  windowClose,
+  windowDrag,
+  windowMinimize,
+  windowToggleMaximize,
+  type LaunchInfo,
+  type Settings,
+  type ShellEvent,
+  type Snapshot,
+} from './ipc';
+import { escTarget } from './model/esc';
+import { SettingsSync } from './model/settings-sync';
+import type { ThemeItem } from './model/library';
+import {
+  DEFAULT_SETTINGS,
+  toggleReaction,
+  withSensitivity,
+  type ReactionRow,
+} from './model/settings-model';
+import {
+  drawerOpen,
+  hasWallpaper,
+  initialState,
+  reduce,
+  targetMonitors,
+  type Action,
+  type AppState,
+} from './model/state';
+import { Store } from './model/store';
+import { gpuName } from './theme-view';
+import { DEFAULT_THEME_ID, resolveThemeId } from './theme-select';
+import { CloseDialog, StatusBar, TitleBar, applyBodyState, type ChromeActions } from './ui/chrome';
+import { byId, isTyping } from './ui/dom';
+import { installSprite } from './ui/icons';
+import { fadeIn } from './ui/motion';
+import { LibraryView } from './ui/library';
+import { ConverterView, SettingsView } from './ui/pages';
+
+const REPORT_EVERY_MS = 250;
+const SAVE_DELAY_MS = 200;
+const NARROW_QUERY = '(max-width: 1100px)';
+
+function themeItems(): ThemeItem[] {
+  return Object.entries(THEMES).map(([id, entry]) => ({
+    id,
+    name: themeName(id, entry.theme.name),
+    reacts: entry.theme.reacts,
+    grid: { cols: entry.theme.grid.cols, rows: entry.theme.grid.rows },
+  }));
+}
+
+/** The launcher window: library, converter (empty state), settings. */
+export async function startLauncher(info: LaunchInfo): Promise<void> {
+  installSprite();
+  const root = byId('app');
+  const store = new Store<AppState, Action>(initialState, reduce);
+  const dispatch = (a: Action): void => store.dispatch(a);
+  const names = (item: ThemeItem): string => item.name;
+  const nameOf = (id: string): string => {
+    const entry = THEMES[id];
+    return entry ? themeName(id, entry.theme.name) : id;
+  };
+
+  // ---- shell actions ---------------------------------------------------------------------------
+
+  const applySnapshot = (snap: Snapshot): void => dispatch({ type: 'runs', runs: snap.runs });
+  const fail = (err: unknown): void => {
+    console.error(err);
+    dispatch({
+      type: 'notice',
+      text: `${t('notice.prefix')}: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  };
+
+  // Settings are saved as patches (only the fields the page changed), so a value the shell stored
+  // meanwhile (the close dialog's "do not ask again") is never overwritten by an older copy.
+  let sync = new SettingsSync(DEFAULT_SETTINGS);
+  let saveTimer = 0;
+  const flushSave = (): void => {
+    saveTimer = 0;
+    const patch = sync.pending(store.state.settings);
+    if (patch) settingsSave(patch).catch(fail);
+  };
+  const persist = (): void => {
+    window.clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(flushSave, SAVE_DELAY_MS);
+  };
+  const changeSettings = (patch: (s: Settings) => Settings): void => {
+    const next = patch(store.state.settings);
+    if (next === store.state.settings) return;
+    dispatch({ type: 'settings', settings: next });
+    persist();
+  };
+
+  const runWindow = (): void => {
+    const s = store.state;
+    const id = s.selectedId;
+    if (!id || s.attaching) return;
+    const before = s.runs;
+    dispatch({ type: 'start-window', themeId: id });
+    themeStartWindow(id, nameOf(id))
+      .then(applySnapshot)
+      .catch((err: unknown) => {
+        console.error(err);
+        dispatch({ type: 'runs', runs: before });
+        dispatch({ type: 'notice', text: t('fail.windowStart') });
+      });
+  };
+
+  const runWallpaper = (): void => {
+    const s = store.state;
+    const id = s.selectedId;
+    if (!id || s.attaching) return;
+    const monitors = targetMonitors(s);
+    dispatch({ type: 'attach-begin', themeId: id, monitors });
+    const monitor = s.monitorChoice === 'all' ? null : s.monitorChoice;
+    themeStartWallpaper(id, monitor, nameOf(id))
+      .then((snap) => {
+        dispatch({ type: 'attach-done', themeId: id, monitors, runs: snap.runs });
+      })
+      .catch((err: unknown) => {
+        console.error(err);
+        dispatch({ type: 'attach-failed', themeId: id });
+      });
+  };
+
+  const runStop = (): void => {
+    const id = store.state.selectedId;
+    if (!id) return;
+    dispatch({ type: 'stop', themeId: id });
+    themeStop(id).then(applySnapshot).catch(fail);
+  };
+
+  const stopWallpapers = (): void => {
+    if (!hasWallpaper(store.state)) return;
+    dispatch({ type: 'stop-wallpapers' });
+    wallpapersStopAll().then(applySnapshot).catch(fail);
+  };
+
+  const chromeActions: ChromeActions = {
+    tab: (tab) => {
+      // Clicking the library tab while in clean mode is a way out of it.
+      if (tab === 'library' && store.state.clean) dispatch({ type: 'clean', on: false });
+      dispatch({ type: 'tab', tab });
+    },
+    stopWallpapers,
+    minimize: () => void windowMinimize().catch(fail),
+    toggleMaximize: () => void windowToggleMaximize().catch(fail),
+    close: () => void windowClose().catch(fail),
+    drag: () => void windowDrag().catch(() => undefined),
+    closeAnswer: (action, remember) => {
+      dispatch({ type: 'dialog', dialog: null });
+      void closeDecision(action, remember).catch(fail);
+    },
+    dismissNotice: () => dispatch({ type: 'notice', text: null }),
+  };
+
+  // ---- views -----------------------------------------------------------------------------------
+
+  const titleBar = new TitleBar(chromeActions);
+  const statusBar = new StatusBar(nameOf);
+  const dialog = new CloseDialog(chromeActions);
+  const library = new LibraryView(
+    {
+      dispatch,
+      runStop,
+      runWindow,
+      runWallpaper,
+      toggleReaction: (row: ReactionRow) => changeSettings((s) => toggleReaction(s, row)),
+      setSensitivity: (v) => changeSettings((s) => withSensitivity(s, v)),
+      setPause: (on) => changeSettings((s) => ({ ...s, pauseFullscreen: on })),
+      openSettings: () => dispatch({ type: 'tab', tab: 'settings' }),
+      dismissFirstRun: () => changeSettings((s) => ({ ...s, firstRunDone: true })),
+      dismissFailure: (themeId) => dispatch({ type: 'dismiss-failure', themeId }),
+      themeError: fail,
+    },
+    names,
+  );
+  const converter = new ConverterView(() => dispatch({ type: 'tab', tab: 'library' }));
+  const settings = new SettingsView({ change: changeSettings });
+
+  const win = document.createElement('div');
+  win.className = 'win';
+  win.append(titleBar.root, library.root, converter.root, settings.root, statusBar.root);
+  root.append(win, dialog.root);
+
+  const pages = { library: library.root, converter: converter.root, settings: settings.root };
+  const render = (s: AppState, prev: AppState | null): void => {
+    const layoutChange =
+      prev !== null && (s.clean !== prev.clean || drawerOpen(s) !== drawerOpen(prev));
+    if (layoutChange) library.captureLayout(s.clean && !prev?.clean); // before the DOM changes
+    applyBodyState(s);
+    library.root.hidden = s.tab !== 'library';
+    converter.root.hidden = s.tab !== 'converter';
+    settings.root.hidden = s.tab !== 'settings';
+    if (prev && prev.tab !== s.tab) fadeIn(pages[s.tab]);
+    titleBar.render(s, prev);
+    statusBar.render(s);
+    library.render(s, prev);
+    settings.render(s);
+    // While the dialog is open nothing behind it can take focus (not even by a click).
+    if (s.dialog === null) win.inert = false;
+    dialog.render(s, prev);
+    if (s.dialog !== null) win.inert = true;
+    if (!prev || prev.tab !== s.tab) document.title = `${t('appName')} — ${t(`tab.${s.tab}`)}`;
+  };
+  store.subscribe((s, p) => render(s, p));
+
+  // ---- shell events ----------------------------------------------------------------------------
+
+  const onEvent = (e: ShellEvent): void => {
+    switch (e.type) {
+      case 'runtime':
+        applySnapshot(e.snapshot);
+        break;
+      case 'settings':
+        dispatch({
+          type: 'settings',
+          settings: sync.receive(e.settings, store.state.settings),
+        });
+        break;
+      case 'window':
+        dispatch({ type: 'maximized', value: e.maximized });
+        break;
+      case 'close-requested':
+        // Tell the shell the page is alive; without this it falls back to the saved close choice.
+        void closeAck(e.id).catch(() => undefined);
+        dispatch({
+          type: 'dialog',
+          dialog: { kind: 'close', themes: e.themes },
+        });
+        break;
+      case 'wallpaper-failed':
+        dispatch({ type: 'attach-failed', themeId: e.themeId });
+        break;
+      case 'monitors':
+        dispatch({ type: 'monitors', monitors: e.monitors });
+        break;
+      case 'monitor-lost':
+        if (e.monitor !== null) dispatch({ type: 'monitor-lost', monitor: e.monitor });
+        break;
+      case 'notice':
+        dispatch({ type: 'notice', text: e.text });
+        break;
+    }
+  };
+  onShellEvent(onEvent);
+  installPause((paused) => library.setPaused(paused));
+
+  // ---- layout ----------------------------------------------------------------------------------
+
+  const narrow = matchMedia(NARROW_QUERY);
+  narrow.addEventListener('change', () => dispatch({ type: 'narrow', value: narrow.matches }));
+  dispatch({ type: 'narrow', value: narrow.matches });
+
+  // ---- keyboard --------------------------------------------------------------------------------
+
+  const openSearch = (): void => {
+    dispatch({ type: 'search-open' });
+    library.focusSearch();
+  };
+
+  document.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    const s = store.state;
+    if (s.dialog) {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        dialog.cancel();
+      }
+      return;
+    }
+    if (e.ctrlKey && e.shiftKey && !e.altKey && e.code === 'KeyW') {
+      e.preventDefault();
+      stopWallpapers();
+      return;
+    }
+    if (
+      !['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight'].includes(
+        e.code,
+      )
+    ) {
+      library.hidePeek();
+    }
+    if (e.code === 'Escape') {
+      const target = escTarget({
+        dialogOpen: false,
+        menuOpen: false, // a native list closes itself before the key reaches the page
+        peekOpen: s.peekId !== null,
+        searchFocused: document.activeElement === library.search,
+        searchValue: library.search.value,
+        clean: s.clean && s.tab === 'library',
+      });
+      switch (target) {
+        case 'peek':
+          library.hidePeek();
+          break;
+        case 'search-clear':
+          library.search.value = '';
+          dispatch({ type: 'query', value: '' });
+          break;
+        case 'search-blur':
+          library.search.blur();
+          dispatch({ type: 'search-close' });
+          library.focusSelected();
+          break;
+        case 'clean':
+          dispatch({ type: 'clean', on: false });
+          break;
+        default:
+          return;
+      }
+      e.preventDefault();
+      return;
+    }
+    if (s.tab !== 'library') return;
+    const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'KeyF') {
+      e.preventDefault();
+      openSearch();
+    } else if (plain && e.code === 'Slash' && !isTyping(e.target)) {
+      e.preventDefault();
+      openSearch();
+    } else if (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'BracketRight') {
+      e.preventDefault();
+      dispatch({ type: 'drawer-toggle' });
+    } else if (plain && !e.shiftKey && e.code === 'KeyF' && !isTyping(e.target)) {
+      e.preventDefault();
+      dispatch({ type: 'clean', on: !s.clean });
+    } else if (plain && e.code === 'Enter' && !e.repeat) {
+      const target = e.target as HTMLElement;
+      const inList = target === document.body || target.closest('.item') !== null;
+      if (!inList || s.attaching) return;
+      e.preventDefault();
+      if (e.shiftKey) runWallpaper();
+      else runWindow();
+    }
+  });
+
+  // ---- boot ------------------------------------------------------------------------------------
+
+  const boot = await bootstrap();
+  sync = new SettingsSync(boot.settings);
+  const items = themeItems();
+  void themeTitlesSet(Object.fromEntries(items.map((i) => [i.id, i.name]))).catch(() => undefined);
+  const requested = resolveThemeId(info.theme, new Set(items.map((i) => i.id)));
+  dispatch({
+    type: 'boot',
+    themes: items,
+    selectedId: info.theme ? requested.id : (boot.settings.lastTheme ?? DEFAULT_THEME_ID),
+    settings: boot.settings,
+    monitors: boot.monitors,
+    runs: boot.snapshot.runs,
+    maximized: boot.maximized,
+  });
+  const notices = [requested.notice, info.notice].filter((n): n is string => !!n);
+  if (notices.length > 0) dispatch({ type: 'notice', text: notices.join(' · ') });
+
+  // The last selected theme is remembered (an id, nothing about input).
+  store.subscribe((s, p) => {
+    if (s.selectedId !== p.selectedId && s.selectedId !== null) {
+      changeSettings((cur) => ({ ...cur, lastTheme: s.selectedId }));
+    }
+  });
+
+  // ---- stats for the shell (the self-test and the idle benchmark read them) --------------------
+
+  const gpu = gpuName();
+  setInterval(() => {
+    const view = library.previewView;
+    view?.window.prune(performance.now());
+    const w = view?.window.summary() ?? { fps: 0, low1: 0, avgMs: 0, worstMs: 0 };
+    const grid = view?.grid;
+    const size = view?.canvasSize ?? { width: 0, height: 0 };
+    void reportStats({
+      frames: view?.frames ?? 0,
+      fps: w.fps,
+      low1: w.low1,
+      avgMs: w.avgMs,
+      worstMs: w.worstMs,
+      windowMs: 2000,
+      visibility: document.visibilityState,
+      paused: view?.isPaused ?? false,
+      canvasWidth: size.width,
+      canvasHeight: size.height,
+      cols: grid?.cols ?? 0,
+      rows: grid?.rows ?? 0,
+      devicePixelRatio,
+      gpu,
+      firstFrameEpochMs: view?.firstFrameEpochMs ?? null,
+    }).catch((err: unknown) => console.error(err));
+  }, REPORT_EVERY_MS);
+
+  if (info.selftest) {
+    setTimeout(() => {
+      const listed = document.querySelectorAll('.list-scroll .item').length;
+      void probeCommands(listed)
+        .then(reportProbe)
+        .catch((err: unknown) => console.error(err));
+    }, 1000);
+  }
+}

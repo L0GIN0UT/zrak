@@ -1,0 +1,93 @@
+/* Launcher-specific rules on top of tokens.css: native elements used where the design had links,
+   the theme-window page, and the converter's empty state. */
+
+button.tab {
+  border-top: 0;
+  border-bottom: 0;
+  border-left: 0;
+  background: transparent;
+  font: inherit;
+  cursor: default;
+}
+button.tab:first-child {
+  border-left: 1px solid var(--line);
+}
+button.tab:focus-visible {
+  outline-offset: -2px;
+}
+.wincontrols button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* A theme window or wallpaper shows the theme and nothing else. */
+#theme-host {
+  display: none;
+}
+body.theme-page {
+  background: #000;
+}
+body.theme-page #app {
+  display: none;
+}
+body.theme-page #theme-host {
+  display: block;
+  position: fixed;
+  inset: 0;
+}
+#notice {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  padding: 8px 12px;
+  color: var(--text);
+  background: var(--surface);
+  border-top: 1px solid var(--line-strong);
+}
+
+/* converter: empty state only, one column, no side panel */
+.c-split.only-stage {
+  grid-template-columns: minmax(0, 1fr);
+}
+.drop.disabled {
+  cursor: default;
+}
+.drop.disabled:hover {
+  border-color: var(--line-strong);
+}
+.drop .later {
+  max-width: 52ch;
+  color: var(--text-2);
+}
+.btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.veil-art {
+  position: static;
+}
+.sec.last {
+  border-bottom: 0;
+}
+.privacy.note {
+  margin-left: 28px;
+}
+.no-results {
+  padding: var(--sp-5) var(--sp-4);
+}
+.alert.float .msg {
+  min-width: 0;
+}
+.cleanchip kbd {
+  margin-right: 6px;
+}
+
+/* the run tag may not fit beside the reaction strip in a narrow list: it wraps instead of being cut */
+.item .sub {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  height: auto;
+  min-height: 20px;
+}

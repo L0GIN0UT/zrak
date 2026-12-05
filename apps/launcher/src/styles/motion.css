@@ -1,0 +1,650 @@
+/* Motion layer. Durations and curves come from the tokens in tokens.css; nothing here has its own
+   numbers. Only transform and opacity move, except the sliding indicators (width) and the one grid
+   row that collapses a notice. Every state change is a transition, so it can be interrupted and
+   starts from the value on screen. The action always happens first; the animation follows it. */
+
+/* ---- buttons: hover, press, focus, disabled ---------------------------------------------------- */
+.btn,
+.tab,
+.wincontrols button,
+.seg button,
+.disc,
+.link,
+.x,
+.item {
+  transition:
+    background var(--t-hover-out) var(--ease-out),
+    color var(--t-hover-out) var(--ease-out),
+    box-shadow var(--t-hover-out) var(--ease-out),
+    opacity var(--t-hover-out) var(--ease-out),
+    transform var(--t-hover-out) var(--ease-out);
+}
+.btn:hover,
+.tab:hover,
+.wincontrols button:hover,
+.seg button:hover,
+.disc:hover,
+.link:hover,
+.x:hover,
+.item:hover {
+  transition-duration: var(--t-hover-in);
+}
+.btn:active,
+.x:active {
+  transform: scale(0.97);
+  transition-duration: var(--t-press);
+}
+.btn:disabled {
+  opacity: 0.45;
+}
+button,
+[role='switch'],
+select,
+.item,
+.check,
+summary {
+  cursor: pointer;
+}
+button:disabled,
+[aria-disabled='true'] {
+  cursor: not-allowed;
+}
+/* a mouse click does not draw a focus ring; the keyboard does (:focus-visible is already scoped) */
+button:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* ---- switches ---------------------------------------------------------------------------------- */
+[role='switch']::after {
+  transition:
+    transform var(--t-base) var(--ease-spring),
+    background var(--t-base) var(--ease-out);
+}
+[role='switch']:active::after {
+  transform: scaleX(1.15);
+}
+[role='switch'][aria-checked='true']:active::after {
+  transform: translateX(14px) scaleX(1.15);
+}
+
+/* ---- sliding indicators ------------------------------------------------------------------------- */
+.slide-ind {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    transform var(--t-move) var(--ease-drawer),
+    width var(--t-move) var(--ease-drawer),
+    height var(--t-move) var(--ease-drawer),
+    opacity var(--t-hover-out) var(--ease-out);
+}
+.slide-ind.jump {
+  transition: none;
+}
+.seg {
+  position: relative;
+}
+.seg-ind {
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--text);
+}
+.seg.busy .seg-ind {
+  opacity: 0.8;
+}
+.tabs {
+  position: relative;
+}
+.tab-ind {
+  left: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--select);
+}
+.tab[aria-current='page']::after {
+  display: none;
+}
+.list-scroll {
+  position: relative;
+}
+.sel-ind {
+  left: 0;
+  right: 0;
+  top: 0;
+  background: var(--raised);
+  box-shadow: inset 2px 0 0 var(--select);
+  z-index: 0;
+}
+.itemsHost,
+.list-scroll > div {
+  position: relative;
+}
+.item {
+  z-index: 1;
+}
+.item[aria-selected='true'] {
+  background: transparent;
+}
+.item[aria-selected='true']::before {
+  display: none;
+}
+.item:hover:not([aria-selected='true']) {
+  background: var(--raised);
+}
+
+/* ---- strip -> names swap ------------------------------------------------------------------------ */
+.swap {
+  display: grid;
+  min-width: 0;
+}
+.swap > * {
+  grid-area: 1 / 1;
+  transition: opacity var(--t-hover-out) var(--ease-out);
+}
+.item .reacts {
+  display: flex;
+}
+.item .rxnames {
+  display: block;
+  opacity: 0;
+}
+.item:hover .reacts,
+.item:focus-visible .reacts {
+  display: flex;
+  opacity: 0;
+}
+.item:hover .rxnames,
+.item:focus-visible .rxnames {
+  opacity: 1;
+}
+.item:hover .swap > *,
+.item:focus-visible .swap > * {
+  transition-duration: var(--t-hover-in);
+}
+
+/* ---- things that appear ------------------------------------------------------------------------- */
+.tag.run,
+.live {
+  transition:
+    opacity var(--t-enter) var(--ease-out),
+    transform var(--t-enter) var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+}
+.peek {
+  transform: scale(0.96);
+  transform-origin: left var(--arrow-y, 28px);
+  transition:
+    opacity var(--t-exit) var(--ease-out),
+    transform var(--t-exit) var(--ease-out);
+}
+.peek.on {
+  transform: none;
+  transition-duration: var(--t-enter);
+}
+.peek.instant {
+  transition-duration: 0ms;
+}
+
+/* a notice that opens and closes by height (grid row) and opacity */
+.collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--t-enter) var(--ease-drawer),
+    opacity var(--t-exit) var(--ease-out);
+}
+.collapse > * {
+  min-height: 0;
+  overflow: hidden;
+}
+.collapse-in {
+  min-height: 0;
+}
+.collapse[data-open] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition-duration: var(--t-enter);
+}
+.collapse:not([data-open]) {
+  pointer-events: none;
+}
+
+/* the failure banner over the preview slides up */
+.alert.float {
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition:
+    opacity var(--t-exit) var(--ease-out),
+    transform var(--t-exit) var(--ease-out),
+    visibility 0s linear var(--t-exit);
+}
+.alert.float[data-open] {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  transition:
+    opacity var(--t-enter) var(--ease-out),
+    transform var(--t-enter) var(--ease-out),
+    visibility 0s;
+}
+
+/* clean mode: the way out */
+.cleanchip {
+  cursor: pointer;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-xs);
+  opacity: 0.45; /* quiet but there: the way out must be discoverable */
+  transition:
+    opacity var(--t-exit) var(--ease-out),
+    background var(--t-hover-out) var(--ease-out);
+}
+.cleanchip:hover,
+.cleanchip:focus-visible,
+.cleanchip.show {
+  opacity: 1;
+  transform: none;
+  transition-duration: var(--t-enter);
+}
+.cleanchip:hover {
+  background: var(--raised);
+}
+
+/* ---- dialog ------------------------------------------------------------------------------------ */
+.modal {
+  display: grid;
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity var(--t-exit) var(--ease-out),
+    visibility 0s linear var(--t-exit);
+}
+.modal[hidden] {
+  display: grid;
+}
+.modal[data-open] {
+  visibility: visible;
+  opacity: 1;
+  transition:
+    opacity var(--t-enter) var(--ease-out),
+    visibility 0s;
+}
+.modal .dialog {
+  position: relative;
+  transform: scale(0.97);
+  transition: transform var(--t-exit) var(--ease-out);
+}
+.modal[data-open] .dialog {
+  transform: none;
+  transition-duration: var(--t-enter);
+}
+
+/* ---- the close crosses ------------------------------------------------------------------------- */
+.x {
+  display: inline-grid;
+  place-items: center;
+  width: var(--hit);
+  height: var(--hit);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-2);
+  flex: none;
+}
+.x:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.dialog .x {
+  position: absolute;
+  top: var(--sp-2);
+  right: var(--sp-2);
+}
+.alert .x {
+  margin: -6px -8px -6px 0;
+}
+.search .clear {
+  position: absolute;
+  right: 2px;
+  top: 0;
+  width: var(--hit);
+  height: var(--hit);
+}
+.search .clear[hidden] {
+  display: none;
+}
+.search input:not(:placeholder-shown) ~ kbd {
+  display: none;
+}
+.link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--select);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.link:hover {
+  color: var(--text);
+}
+
+/* ---- drawer ------------------------------------------------------------------------------------ */
+.side {
+  position: relative;
+}
+.side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--sp-2) 0 var(--sp-4);
+  height: 40px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 700;
+}
+body[data-drawer='closed'] .split > .side.leaving {
+  display: block;
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--drawer-w);
+  z-index: 8;
+  pointer-events: none;
+}
+.btn[aria-pressed='true'] {
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--select);
+}
+.btn[aria-pressed='true']:active {
+  background: var(--text);
+}
+
+/* ---- first-run card ---------------------------------------------------------------------------- */
+.firstrun {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+}
+.firstrun .fr-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.firstrun h2 {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+}
+.firstrun p {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 16px;
+}
+.firstrun .row {
+  padding: 0;
+}
+.firstrun .privacy {
+  margin: 0 0 var(--sp-1) 0;
+}
+.firstrun .btn {
+  justify-self: end;
+}
+
+.privacy .link {
+  margin-left: 2px;
+}
+.info .btn .lbl-long {
+  display: inline !important;
+}
+.info kbd {
+  display: none;
+}
+
+/* ---- reduced motion: no travel, only quick opacity -------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --t-fast: 1ms;
+    --t-base: 1ms;
+    --t-slow: 1ms;
+    --t-hover-in: 1ms;
+    --t-hover-out: 1ms;
+    --t-press: 1ms;
+    --t-enter: 1ms;
+    --t-exit: 1ms;
+    --t-page: 1ms;
+    --t-move: 1ms;
+    --t-layout: 1ms;
+  }
+  .btn:active,
+  .x:active,
+  .seg button:active,
+  [role='switch']:active::after,
+  .peek,
+  .modal .dialog,
+  .alert.float,
+  .cleanchip,
+  .tag.run,
+  .live {
+    transform: none !important;
+  }
+}
+
+/* ================= round 3 ================= */
+
+/* converter and settings: the page is one column that fills the window */
+.c-split.only-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+.c-split.only-stage > .stage {
+  height: 100%;
+  min-height: 0;
+}
+
+/* run control: buttons with fixed widths; accent only while something runs */
+.seg button {
+  position: relative;
+  z-index: 1;
+  width: 9.25rem;
+  background: transparent;
+  color: var(--text-2);
+}
+.seg-ind {
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--text-3);
+}
+.seg[data-run='running'] .seg-ind {
+  background: var(--accent-fill);
+  box-shadow: none;
+}
+.runctl .seg button[aria-checked='true'] {
+  background: transparent;
+  color: var(--text);
+  font-weight: 700;
+}
+.runctl .seg[data-run='running'] button[aria-checked='true'] {
+  color: #fff;
+}
+.runctl .seg button:not([aria-checked='true']):hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.runctl .seg button:not([aria-checked='true']):active {
+  background: var(--text);
+  color: var(--bg);
+  transform: scale(0.97);
+  transition-duration: var(--t-press);
+}
+.runctl .seg[data-run='idle'] [data-go='wallpaper']:not([aria-checked='true']) {
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.runctl .seg[data-run='idle'] [data-go='wallpaper']:not([aria-checked='true']):hover {
+  background: var(--accent-tint);
+}
+.seg button[aria-disabled='true'] {
+  color: var(--text-dis);
+  cursor: not-allowed;
+}
+
+/* info block: stable height */
+.info .desc {
+  min-height: 32px;
+}
+.note-line {
+  padding: var(--sp-1) 0;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 16px;
+}
+
+/* list rows: tag inline on the name row, strip icons are not buttons */
+.nm-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  height: 20px;
+}
+.nm-row strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nm-row .tag.run {
+  margin-left: 0;
+  flex: none;
+  height: 18px;
+}
+.item .sub {
+  height: 20px;
+  min-height: 20px;
+  flex-wrap: nowrap;
+}
+.rx,
+.rx.on,
+.rx.off {
+  width: 20px;
+  background: none;
+  box-shadow: none;
+}
+.rx.on {
+  color: var(--text);
+}
+.rx.off {
+  color: var(--text-3);
+  opacity: 0.5;
+}
+.rx.off::after {
+  display: none;
+}
+.rxnames.nofit {
+  display: none;
+}
+.item .th img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.item.nothumb {
+  grid-template-columns: minmax(0, 1fr);
+}
+.item.nothumb .th {
+  display: none;
+}
+.thumb-host {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  pointer-events: none;
+}
+.peek::before {
+  display: none;
+}
+
+/* first-run card: compact */
+.firstrun {
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+}
+.fr-switches {
+  display: flex;
+  gap: var(--sp-3);
+}
+.fr-sw {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.fr-sw span {
+  flex: 1;
+}
+.fr-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+.firstrun .privacy {
+  margin: 0;
+  padding: var(--sp-1) var(--sp-2);
+}
+.privacy .link {
+  min-height: 24px;
+  padding: 0 4px;
+}
+
+/* clean mode: panels that fade out are still copies; the ones that return rise above the preview */
+.ghost {
+  position: fixed;
+  z-index: 6;
+  margin: 0;
+  pointer-events: none;
+}
+.rise {
+  z-index: 3;
+}
+.list.rise,
+.info.rise {
+  position: relative;
+}
+.info.rise {
+  background: var(--surface);
+}
+
+/* narrow window: the open drawer takes the list column instead of covering the preview */
+@media (max-width: 1100px) {
+  body[data-drawer='open']:not([data-clean]) .split > .list {
+    display: none;
+  }
+  body[data-drawer='open'] .split > .side {
+    position: static;
+    width: auto;
+    order: -1;
+    box-shadow: none;
+    border-left: 0;
+    border-right: 1px solid var(--line);
+  }
+}

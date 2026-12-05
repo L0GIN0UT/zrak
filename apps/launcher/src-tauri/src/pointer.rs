@@ -103,23 +103,44 @@ fn buttons_swapped() -> bool {
 }
 
 /// `window` is the window whose client area is reported alongside the cursor.
+#[cfg(any(test, feature = "spike"))]
 pub fn sample(window: Option<HWND>) -> CmdResult<PointerSample> {
+    sample_gated(window, true, true)
+}
+
+/// The same, reading only what the user lets themes see: with `cursor` off the position is not
+/// read (the sample says "nowhere"), with `clicks` off the mouse buttons are not read. The window's
+/// own geometry is not input and is always given.
+pub fn sample_gated(window: Option<HWND>, cursor: bool, clicks: bool) -> CmdResult<PointerSample> {
     let mut p = POINT::default();
-    // SAFETY: `p` is a valid out parameter. Fails e.g. on the secure desktop (lock screen).
-    unsafe { GetCursorPos(&raw mut p) }.map_err(|e| format!("GetCursorPos: {e}"))?;
     let [vx, vy, vw, vh] = virtual_screen();
-    let left = is_down(i32::from(VK_LBUTTON.0));
-    let right = is_down(i32::from(VK_RBUTTON.0));
-    let (primary, secondary) = primary_secondary(left, right, buttons_swapped());
+    if cursor {
+        // SAFETY: `p` is a valid out parameter. Fails e.g. on the secure desktop (lock screen).
+        unsafe { GetCursorPos(&raw mut p) }.map_err(|e| format!("GetCursorPos: {e}"))?;
+    }
+    let (left, right, middle) = if clicks {
+        (
+            is_down(i32::from(VK_LBUTTON.0)),
+            is_down(i32::from(VK_RBUTTON.0)),
+            is_down(i32::from(VK_MBUTTON.0)),
+        )
+    } else {
+        (false, false, false)
+    };
+    let (primary, secondary) = if clicks {
+        primary_secondary(left, right, buttons_swapped())
+    } else {
+        (false, false)
+    };
     Ok(PointerSample {
         x: p.x,
         y: p.y,
         left,
         right,
-        middle: is_down(i32::from(VK_MBUTTON.0)),
+        middle,
         primary,
         secondary,
-        in_virtual_screen: p.x >= vx && p.x < vx + vw && p.y >= vy && p.y < vy + vh,
+        in_virtual_screen: cursor && p.x >= vx && p.x < vx + vw && p.y >= vy && p.y < vy + vh,
         client: window.and_then(client_area),
     })
 }
@@ -133,6 +154,14 @@ mod tests {
         // GetCursorPos can fail on a locked desktop, so only the shape is checked here.
         if let Ok(s) = sample(None) {
             assert!(s.client.is_none());
+        }
+    }
+
+    #[test]
+    fn a_switched_off_cursor_and_buttons_are_not_read() {
+        if let Ok(s) = sample_gated(None, false, false) {
+            assert!((s.x, s.y) == (0, 0) && !s.in_virtual_screen);
+            assert!(!s.left && !s.right && !s.middle && !s.primary && !s.secondary);
         }
     }
 

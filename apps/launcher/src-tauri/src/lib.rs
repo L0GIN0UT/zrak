@@ -11,10 +11,14 @@ mod diag;
 mod ffmpeg;
 mod keys;
 mod lifecycle;
+mod loopback;
 mod pointer;
+mod runs;
 #[cfg(feature = "spike")]
 mod selftest;
+mod settings;
 mod shellwatch;
+mod spectrum;
 mod stats;
 #[cfg(feature = "spike")]
 mod test_encode;
@@ -25,10 +29,16 @@ mod winproc;
 
 use std::time::Duration;
 
+use tauri::Manager;
+
 use crate::commands::LaunchFlags;
 use crate::lifecycle::{Notice, RenderPause};
+use crate::runs::Runs;
+use crate::settings::{SettingsStore, Switches};
 use crate::stats::StatsStore;
-use crate::wallpaper::WallpaperState;
+
+/// The theme a `--wallpaper` start runs when `--theme` is absent and no theme was run before.
+const DEFAULT_THEME: &str = "eye-photo";
 
 fn fail(code: i32, message: &str) -> ! {
     eprintln!("asci-launcher: {message}");
@@ -46,30 +56,45 @@ pub fn run() {
     let ffmpeg = ffmpeg::FfmpegManager::new().unwrap_or_else(|e| fail(1, &e));
 
     let flags = LaunchFlags {
-        wallpaper: cli.wallpaper,
         selftest: diag.selftest(),
         debug_marker: diag.debug_marker,
         theme: cli.theme.clone(),
     };
     let wallpaper_start = cli.wallpaper;
+    let selftest = diag.selftest();
+    let cli_theme = cli.theme.clone();
     let duration = cli.duration_secs;
 
     let builder = tauri::Builder::default()
         .manage(StatsStore::new())
-        .manage(WallpaperState::default())
+        .manage(Runs::default())
+        .manage(Switches::default())
         .manage(RenderPause::default())
         .manage(Notice::default())
         .manage(key_counter(&cli))
-        .manage(audio::AudioMeter::new())
+        .manage(audio::AudioMeter::new(!cli.no_audio))
+        .manage(loopback::Loopback::new(!cli.no_audio))
         .manage(ffmpeg)
         .manage(flags);
     #[cfg(feature = "spike")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::launch_info,
+        commands::bootstrap,
+        commands::settings_get,
+        commands::settings_save,
+        commands::theme_start_window,
+        commands::theme_start_wallpaper,
+        commands::theme_stop,
+        commands::wallpapers_stop_all,
+        commands::close_decision,
+        commands::close_ack,
+        commands::theme_titles_set,
+        commands::window_minimize,
+        commands::window_toggle_maximize,
+        commands::window_drag,
+        commands::window_close,
         commands::report_stats,
         commands::report_probe,
-        commands::wallpaper_attach,
-        commands::wallpaper_detach,
         commands::wallpaper_state,
         commands::pointer_sample,
         commands::audio_peak,
@@ -80,25 +105,61 @@ pub fn run() {
     #[cfg(not(feature = "spike"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::launch_info,
+        commands::bootstrap,
+        commands::settings_get,
+        commands::settings_save,
+        commands::theme_start_window,
+        commands::theme_start_wallpaper,
+        commands::theme_stop,
+        commands::wallpapers_stop_all,
+        commands::close_decision,
+        commands::close_ack,
+        commands::theme_titles_set,
+        commands::window_minimize,
+        commands::window_toggle_maximize,
+        commands::window_drag,
+        commands::window_close,
         commands::report_stats,
         commands::report_probe,
-        commands::wallpaper_attach,
-        commands::wallpaper_detach,
         commands::wallpaper_state,
         commands::pointer_sample,
         commands::audio_peak,
         commands::ffmpeg_cancel,
         commands::ffmpeg_status,
     ]);
+    let builder = builder.on_window_event(lifecycle::on_window_event);
 
     let built = builder
         .setup(move |app| {
             let handle = app.handle().clone();
-            // The window is created hidden (see tauri.conf.json): a wallpaper start must never
-            // show a normal window first, and a normal start shows it after the first frame so
-            // that no blank frame flashes.
-            if !wallpaper_start {
-                lifecycle::show_when_ready(handle.clone());
+            // The settings file lives in the app config folder; a self-test never touches it.
+            let path = if selftest {
+                None
+            } else {
+                app.path()
+                    .app_config_dir()
+                    .ok()
+                    .map(|d| d.join("settings.json"))
+            };
+            let store = SettingsStore::load(path);
+            if selftest {
+                // Sound and typing are off by default; the self-test checks that they work.
+                let _ = store.update(|s| {
+                    s.reactions.audio = true;
+                    s.reactions.typing = true;
+                    s.first_run_done = true;
+                });
+            }
+            let settings = store.get();
+            app.state::<Switches>().apply(&settings);
+            app.manage(store);
+            // The window is created hidden (see tauri.conf.json): a wallpaper start never shows
+            // the launcher, and a normal start shows it after the first frame so that no blank
+            // frame flashes.
+            if wallpaper_start {
+                lifecycle::start_hidden();
+            } else {
+                lifecycle::show_when_ready(handle.clone(), "main".into());
             }
             // A wallpaper has no title bar: without the tray there would be no way out.
             if let Err(e) = tray::build(app) {
@@ -114,10 +175,14 @@ pub fn run() {
                 // A failed attach must not leave a hidden window behind: fall back to an ordinary
                 // visible window that says why.
                 let h = handle.clone();
+                let theme = cli_theme
+                    .clone()
+                    .or(settings.last_theme.clone())
+                    .unwrap_or_else(|| DEFAULT_THEME.to_owned());
                 let spawned = std::thread::Builder::new()
                     .name("wallpaper-start".into())
                     .spawn(move || {
-                        if let Err(e) = lifecycle::attach_when_ready(&h) {
+                        if let Err(e) = runs::start_wallpaper(&h, &theme, 1, &theme) {
                             lifecycle::fall_back_to_window(&h, &e);
                         }
                     });

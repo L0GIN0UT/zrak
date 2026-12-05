@@ -1,7 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "spike",
-  "description": "Spike builds only (cargo feature `spike`, see build.rs): the test-encode command.",
+  "description": "Spike builds only (cargo feature `spike`, see build.rs): the test-encode command and the commands only the self-test probe calls.",
   "windows": ["main"],
-  "permissions": ["allow-ffmpeg-start-test"]
+  "permissions": [
+    "allow-ffmpeg-start-test",
+    "allow-audio-peak",
+    "allow-ffmpeg-cancel",
+    "allow-ffmpeg-status",
+    "allow-report-probe",
+    "allow-wallpaper-state"
+  ]
 }

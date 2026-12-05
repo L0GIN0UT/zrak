@@ -21,8 +21,8 @@ use windows::Win32::Foundation::{
     GetLastError, SetLastError, HWND, LPARAM, POINT, RECT, WIN32_ERROR, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MapWindowPoints, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
-    MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
+    EnumDisplayMonitors, GetMonitorInfoW, MapWindowPoints, MonitorFromPoint, MonitorFromWindow,
+    HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_SWITCHDESKTOP,
@@ -117,6 +117,8 @@ struct Inner {
     current: Option<Attached>,
     /// Wallpaper mode is on as far as the user is concerned; the styles to restore when it ends.
     wanted: Option<Saved>,
+    /// The monitor (1-based, as listed by [`monitors`]) the wallpaper covers; `None` = primary.
+    monitor: Option<u32>,
 }
 
 #[derive(Default)]
@@ -161,8 +163,144 @@ fn primary_monitor() -> HMONITOR {
     unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
 }
 
+/// One display, as listed for the page: 1-based index (primary first, then left to right), the
+/// primary flag and the rectangle in virtual-screen pixels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorInfo {
+    pub index: u32,
+    pub primary: bool,
+    pub rect: [i32; 4],
+    /// The display's device name (`\\.\DISPLAY1`): stable while the monitor stays connected, unlike
+    /// the index, which shifts when another monitor comes or goes. Not sent to the page.
+    #[serde(skip)]
+    pub device: String,
+}
+
+/// Where a wallpaper was put: the display it covers and the rectangle it was given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub device: String,
+    pub rect: [i32; 4],
+}
+
+/// What a monitor change means for one wallpaper.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fate {
+    /// Same display, same place, same number.
+    Keep,
+    /// The display is still there but at another index or rectangle: renumber, and re-place the
+    /// window when the rectangle changed.
+    Moved { index: u32, rect: [i32; 4] },
+    /// The display is gone.
+    Lost,
+}
+
+/// Decides what happened to a wallpaper's monitor. Matches by device name (by rectangle when the
+/// name is unknown); never by index alone, which shifts. Pure.
+pub fn monitor_fate(index_now: u32, place: &Place, current: &[MonitorInfo]) -> Fate {
+    let found = if place.device.is_empty() {
+        current.iter().find(|m| m.rect == place.rect)
+    } else {
+        current.iter().find(|m| m.device == place.device)
+    };
+    match found {
+        None => Fate::Lost,
+        Some(m) if m.index == index_now && m.rect == place.rect => Fate::Keep,
+        Some(m) => Fate::Moved {
+            index: m.index,
+            rect: m.rect,
+        },
+    }
+}
+
+/// Orders raw `(primary, rect, device)` triples: primary first, then by left edge, then by top edge.
+fn order_monitors(raw: &mut [(bool, [i32; 4], String)]) {
+    raw.sort_by_key(|(primary, rect, _)| (!*primary, rect[0], rect[1]));
+}
+
+unsafe extern "system" fn collect_monitor(
+    monitor: HMONITOR,
+    _dc: HDC,
+    _clip: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    // SAFETY: `lparam` is the address of the Vec owned by `monitors` for the whole call.
+    let out = unsafe { &mut *(lparam.0 as *mut Vec<(bool, [i32; 4], String)>) };
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = u32::try_from(size_of::<MONITORINFOEXW>()).unwrap_or(0);
+    // SAFETY: `info` is a MONITORINFOEXW whose first member is a MONITORINFO with `cbSize` set to
+    // the size of the whole struct, which is how the API tells the extended form.
+    let ok = unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>()) }.as_bool();
+    if ok {
+        let len = info
+            .szDevice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(info.szDevice.len());
+        let device = String::from_utf16_lossy(&info.szDevice[..len]);
+        out.push((
+            info.monitorInfo.dwFlags & 1 != 0,
+            rect_arr(&info.monitorInfo.rcMonitor),
+            device,
+        ));
+    }
+    BOOL(1)
+}
+
+/// The connected displays, primary first.
+pub fn monitors() -> Vec<MonitorInfo> {
+    let mut raw: Vec<(bool, [i32; 4], String)> = Vec::new();
+    // SAFETY: the callback only dereferences `lparam` as the Vec that outlives the call.
+    let _ = unsafe {
+        EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect_monitor),
+            LPARAM(&raw mut raw as isize),
+        )
+    };
+    order_monitors(&mut raw);
+    raw.into_iter()
+        .zip(1u32..)
+        .map(|((primary, rect, device), index)| MonitorInfo {
+            index,
+            primary,
+            rect,
+            device,
+        })
+        .collect()
+}
+
+/// The rectangle of monitor `index` (1-based); `None` = the primary monitor.
+pub fn monitor_rect(index: Option<u32>) -> CmdResult<RECT> {
+    let Some(index) = index else {
+        return primary_monitor_rect();
+    };
+    monitors()
+        .into_iter()
+        .find(|m| m.index == index)
+        .map(|m| RECT {
+            left: m.rect[0],
+            top: m.rect[1],
+            right: m.rect[2],
+            bottom: m.rect[3],
+        })
+        .ok_or_else(|| format!("monitor {index} not found"))
+}
+
+/// The monitor a window is mostly on (primary when it is on none).
+fn window_monitor_rect(hwnd: HWND) -> CmdResult<RECT> {
+    // SAFETY: plain call; an invalid window yields the primary monitor.
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) };
+    monitor_rect_of(monitor)
+}
+
 fn primary_monitor_rect() -> CmdResult<RECT> {
-    let monitor = primary_monitor();
+    monitor_rect_of(primary_monitor())
+}
+
+fn monitor_rect_of(monitor: HMONITOR) -> CmdResult<RECT> {
     let mut info = MONITORINFO {
         cbSize: u32::try_from(size_of::<MONITORINFO>()).unwrap_or(0),
         ..Default::default()
@@ -171,7 +309,7 @@ fn primary_monitor_rect() -> CmdResult<RECT> {
     if unsafe { GetMonitorInfoW(monitor, &raw mut info) }.as_bool() {
         Ok(info.rcMonitor)
     } else {
-        Err("GetMonitorInfoW failed for the primary monitor".into())
+        Err("GetMonitorInfoW failed".into())
     }
 }
 
@@ -311,7 +449,9 @@ fn foreground_facts(own: HWND) -> Option<Foreground> {
         is_own: fg == own,
         visible,
         maximized,
-        on_wallpaper_monitor: !monitor.is_invalid() && monitor == primary_monitor(),
+        // SAFETY: plain call; the own window may be a desktop child, which has a monitor too.
+        on_wallpaper_monitor: !monitor.is_invalid()
+            && monitor == unsafe { MonitorFromWindow(own, MONITOR_DEFAULTTOPRIMARY) },
     })
 }
 
@@ -348,7 +488,7 @@ pub fn is_minimized(hwnd: HWND) -> bool {
 /// Reads the current wallpaper-related facts about `hwnd`.
 pub fn inspect(hwnd: HWND, attached: bool, layout: Option<Layout>) -> CmdResult<WallpaperInfo> {
     let rect = window_rect(hwnd)?;
-    let monitor = primary_monitor_rect()?;
+    let monitor = window_monitor_rect(hwnd)?;
     // SAFETY: plain call; the desktop window handle is always valid.
     let desktop = unsafe { GetDesktopWindow() };
     let mut chain = Vec::new();
@@ -389,8 +529,8 @@ pub trait Shell {
     fn parent_of(&self, hwnd: HWND) -> Option<HWND>;
     /// Finds the desktop layer to attach to (spawning it if the shell needs asking first).
     fn target(&self) -> CmdResult<(HWND, Layout)>;
-    /// The monitor the wallpaper is shown on, in screen coordinates.
-    fn primary_monitor(&self) -> CmdResult<RECT>;
+    /// The monitor the wallpaper is shown on (1-based; `None` = primary), in screen coordinates.
+    fn monitor(&self, index: Option<u32>) -> CmdResult<RECT>;
     /// The window's present styles and rectangle.
     fn snapshot(&self, hwnd: HWND) -> CmdResult<Saved>;
     /// Sets style and ex-style together: either both change or neither does.
@@ -477,8 +617,8 @@ impl Shell for Win32 {
         Ok(layout_target(progman))
     }
 
-    fn primary_monitor(&self) -> CmdResult<RECT> {
-        primary_monitor_rect()
+    fn monitor(&self, index: Option<u32>) -> CmdResult<RECT> {
+        monitor_rect(index)
     }
 
     fn snapshot(&self, hwnd: HWND) -> CmdResult<Saved> {
@@ -628,6 +768,7 @@ fn attach_core(
     hwnd: HWND,
     show: bool,
     saved: Option<Saved>,
+    monitor_index: Option<u32>,
 ) -> CmdResult<Layout> {
     if inner.current.is_some() {
         return Err("already attached".into());
@@ -636,12 +777,13 @@ fn attach_core(
         return Err(WINDOW_GONE.into());
     }
     let target = shell.target()?;
-    let monitor = shell.primary_monitor()?;
+    let monitor = shell.monitor(monitor_index)?;
     let saved = match saved {
         Some(s) => s,
         None => shell.snapshot(hwnd)?,
     };
     attach_with(shell, inner, hwnd, target, saved, monitor, show)?;
+    inner.monitor = monitor_index;
     Ok(target.1)
 }
 
@@ -677,17 +819,6 @@ fn detach_with(shell: &impl Shell, inner: &mut Inner, hwnd: HWND, show: bool) ->
     styles.and(placed)
 }
 
-/// Gives wallpaper mode up for good and leaves an ordinary visible window behind (the start in
-/// `--wallpaper` mode failed). If the window is not a child of the desktop there is nothing to undo;
-/// the caller shows it. A window that is stuck as a child is detached and shown.
-fn abandon_with(shell: &impl Shell, inner: &mut Inner, hwnd: HWND) -> CmdResult<()> {
-    inner.wanted = None;
-    if inner.current.is_none() {
-        return Ok(());
-    }
-    detach_with(shell, inner, hwnd, true)
-}
-
 /// After an Explorer restart: if the recorded parent no longer exists (or `force`), attaches again
 /// with the original styles. `Ok(false)`: nothing had to be done. On failure the wish for wallpaper
 /// mode is kept (the next shell notification retries) while `current` tells what the window is now.
@@ -714,10 +845,12 @@ fn reattach_with(
         }
     }
     inner.current = None;
-    match attach_core(shell, inner, hwnd, true, Some(saved)) {
+    let index = inner.monitor;
+    match attach_core(shell, inner, hwnd, true, Some(saved), index) {
         Ok(_) => Ok(true),
         Err(e) => {
             inner.wanted = Some(saved);
+            inner.monitor = index;
             // Still a child of the old parent (the new SetParent failed): say so.
             if inner.current.is_none() && shell.parent_of(hwnd).is_some() {
                 inner.current = previous;
@@ -727,11 +860,16 @@ fn reattach_with(
     }
 }
 
-/// Attaches `hwnd` behind the desktop icons, sized to the primary monitor. Must run on the thread
-/// that owns the window (the Tauri main thread). With `show == false` the window stays hidden until
-/// [`show`] is called, so nothing flashes before the first frame.
-pub fn attach(state: &WallpaperState, hwnd: HWND, show: bool) -> CmdResult<WallpaperInfo> {
-    let layout = attach_core(&Win32, &mut lock(&state.0), hwnd, show, None)?;
+/// Attaches `hwnd` behind the desktop icons, sized to monitor `monitor` (1-based; `None` = primary).
+/// Must run on the thread that owns the window (the Tauri main thread). With `show == false` the
+/// window stays hidden until [`show`] is called, so nothing flashes before the first frame.
+pub fn attach(
+    state: &WallpaperState,
+    hwnd: HWND,
+    show: bool,
+    monitor: Option<u32>,
+) -> CmdResult<WallpaperInfo> {
+    let layout = attach_core(&Win32, &mut lock(&state.0), hwnd, show, None, monitor)?;
     if show {
         release_focus(hwnd);
     }
@@ -776,12 +914,6 @@ pub fn detach(state: &WallpaperState, hwnd: HWND, show: bool) -> CmdResult<()> {
     detach_with(&Win32, &mut lock(&state.0), hwnd, show)
 }
 
-/// Ends wallpaper mode after a failed start: the window becomes an ordinary one again (not yet
-/// shown unless it had to be detached).
-pub fn abandon(state: &WallpaperState, hwnd: HWND) -> CmdResult<()> {
-    abandon_with(&Win32, &mut lock(&state.0), hwnd)
-}
-
 /// The window really is a wallpaper child right now.
 pub fn is_attached(state: &WallpaperState) -> bool {
     lock(&state.0).current.is_some()
@@ -800,6 +932,19 @@ pub fn current_layout(state: &WallpaperState) -> Option<Layout> {
 /// Forgets the attachment and the wish without touching any window (the window is gone).
 pub fn clear(state: &WallpaperState) {
     *lock(&state.0) = Inner::default();
+}
+
+/// Moves an attached wallpaper onto monitor `monitor` (1-based) after the displays changed.
+/// Must run on the thread that owns the window.
+pub fn retarget(state: &WallpaperState, hwnd: HWND, monitor: u32) -> CmdResult<bool> {
+    let mut inner = lock(&state.0);
+    inner.monitor = Some(monitor);
+    let done = reattach_with(&Win32, &mut inner, hwnd, true)?;
+    drop(inner);
+    if done {
+        release_focus(hwnd);
+    }
+    Ok(done)
 }
 
 /// See [`reattach_with`].
@@ -874,6 +1019,95 @@ mod tests {
             ex_style: 0,
         };
         assert_ne!(shown.for_wallpaper().style & VISIBLE, 0);
+    }
+
+    #[test]
+    fn monitors_are_ordered_primary_first_then_left_to_right() {
+        let mut raw = vec![
+            (false, [1920, 0, 3840, 1080], String::new()),
+            (false, [-1920, 0, 0, 1080], String::new()),
+            (true, [0, 0, 1920, 1080], String::new()),
+        ];
+        order_monitors(&mut raw);
+        assert_eq!(raw[0].1[0], 0);
+        assert_eq!(raw[1].1[0], -1920);
+        assert_eq!(raw[2].1[0], 1920);
+    }
+
+    fn mon(index: u32, device: &str, rect: [i32; 4]) -> MonitorInfo {
+        MonitorInfo {
+            index,
+            primary: index == 1,
+            rect,
+            device: device.into(),
+        }
+    }
+
+    const LEFT: [i32; 4] = [0, 0, 1920, 1080];
+    const RIGHT: [i32; 4] = [1920, 0, 3840, 1080];
+
+    fn place(device: &str, rect: [i32; 4]) -> Place {
+        Place {
+            device: device.into(),
+            rect,
+        }
+    }
+
+    #[test]
+    fn a_monitor_that_is_still_there_is_kept() {
+        let now = [mon(1, "D1", LEFT), mon(2, "D2", RIGHT)];
+        assert_eq!(monitor_fate(2, &place("D2", RIGHT), &now), Fate::Keep);
+    }
+
+    #[test]
+    fn a_monitor_that_is_gone_is_lost_even_when_another_took_its_index() {
+        // D1 was unplugged: D2 is now monitor 1. The wallpaper that ran on D1 (index 1) is lost,
+        // not silently moved onto D2, which the count alone would never show.
+        let now = [mon(1, "D2", RIGHT)];
+        assert_eq!(monitor_fate(1, &place("D1", LEFT), &now), Fate::Lost);
+        // ... and the one that ran on D2 (index 2) is renumbered.
+        assert_eq!(
+            monitor_fate(2, &place("D2", RIGHT), &now),
+            Fate::Moved {
+                index: 1,
+                rect: RIGHT
+            }
+        );
+    }
+
+    #[test]
+    fn a_monitor_that_moved_or_changed_size_is_replaced() {
+        let new_rect = [0, 0, 2560, 1440];
+        let now = [mon(1, "D1", new_rect)];
+        assert_eq!(
+            monitor_fate(1, &place("D1", LEFT), &now),
+            Fate::Moved {
+                index: 1,
+                rect: new_rect
+            }
+        );
+    }
+
+    #[test]
+    fn without_a_device_name_the_rectangle_decides() {
+        let now = [mon(1, "", LEFT), mon(2, "", RIGHT)];
+        assert_eq!(monitor_fate(2, &place("", RIGHT), &now), Fate::Keep);
+        assert_eq!(
+            monitor_fate(3, &place("", [9, 9, 10, 10]), &now),
+            Fate::Lost
+        );
+    }
+
+    #[test]
+    fn the_monitor_chosen_at_attach_is_kept_for_a_reattach() {
+        let fake = Fake::alive();
+        let mut inner = Inner::default();
+        assert!(attach_core(&fake, &mut inner, win(), true, None, Some(2)).is_ok());
+        assert_eq!(inner.monitor, Some(2));
+        fake.parent_alive.set(false);
+        fake.child.set(false);
+        assert_eq!(reattach_with(&fake, &mut inner, win(), false), Ok(true));
+        assert_eq!(inner.monitor, Some(2));
     }
 
     #[test]
@@ -1056,7 +1290,7 @@ mod tests {
             }
             Ok((some_handle(PARENT), Layout::ProgmanChild))
         }
-        fn primary_monitor(&self) -> CmdResult<RECT> {
+        fn monitor(&self, _: Option<u32>) -> CmdResult<RECT> {
             Ok(RECT::default())
         }
         fn snapshot(&self, _: HWND) -> CmdResult<Saved> {
@@ -1115,7 +1349,7 @@ mod tests {
     }
 
     fn attach_fake(fake: &Fake, inner: &mut Inner) -> CmdResult<()> {
-        attach_core(fake, inner, win(), true, None).map(|_| ())
+        attach_core(fake, inner, win(), true, None, None).map(|_| ())
     }
 
     fn original_styles_call() -> String {
@@ -1206,36 +1440,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wallpaper_start_that_fails_ends_with_an_ordinary_window_and_no_wish() {
-        // Clean failure: the window never left its original state.
-        let mut fake = Fake::alive();
-        fake.fail_target = true;
-        let mut inner = Inner::default();
-        assert!(attach_core(&fake, &mut inner, win(), false, None).is_err());
-        assert!(abandon_with(&fake, &mut inner, win()).is_ok());
-        assert!(inner.current.is_none() && inner.wanted.is_none());
-        assert!(!fake.child.get());
-
-        // Messy failure: placing failed and the rollback failed too, so the (hidden) window is a
-        // wallpaper child; abandoning detaches it and shows it as an ordinary window.
-        let mut fake = Fake::alive();
-        fake.fail_place_wallpaper = true;
-        fake.fail_reparent_to_desktop = true;
-        let mut inner = Inner::default();
-        assert!(attach_core(&fake, &mut inner, win(), false, None).is_err());
-        assert!(inner.current.is_some(), "stuck as a child");
-        assert!(fake.child.get());
-        fake.fail_reparent_to_desktop = false;
-        assert!(abandon_with(&fake, &mut inner, win()).is_ok());
-        assert!(inner.current.is_none() && inner.wanted.is_none());
-        assert!(!fake.child.get(), "a top-level window again");
-        assert_eq!(
-            fake.calls().last().map(String::as_str),
-            Some("window:show=true")
-        );
-    }
-
-    #[test]
     fn reattach_does_nothing_while_the_parent_is_alive_and_wanted_is_empty_otherwise() {
         let fake = Fake::alive();
         let mut inner = Inner::default();
@@ -1296,6 +1500,7 @@ mod tests {
         let mut inner = Inner {
             current: None,
             wanted: Some(sample_saved()),
+            monitor: None,
         };
         assert!(detach_with(&fake, &mut inner, win(), true).is_err());
         assert!(inner.wanted.is_none());

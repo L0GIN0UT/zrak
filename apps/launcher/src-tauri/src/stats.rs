@@ -2,6 +2,7 @@
 //! measurement script. Only aggregate numbers: counts, FPS, sizes. Never input data.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use crate::util::{epoch_ms, lock};
@@ -37,6 +38,8 @@ pub struct ProbeReport {
     pub audio: bool,
     pub wallpaper: bool,
     pub ffmpeg_unknown_job_rejected: bool,
+    /// The library page loaded and listed this many themes (selftest wants at least one).
+    pub library_themes: u32,
     pub errors: Vec<String>,
 }
 
@@ -48,7 +51,8 @@ pub struct Stored {
 pub struct StatsStore {
     #[cfg_attr(not(feature = "spike"), allow(dead_code))]
     pub process_start_epoch_ms: u64,
-    latest: Mutex<Option<Stored>>,
+    /// The newest report of every window, by label.
+    latest: Mutex<HashMap<String, Stored>>,
     probe: Mutex<Option<ProbeReport>>,
 }
 
@@ -56,23 +60,28 @@ impl StatsStore {
     pub fn new() -> Self {
         Self {
             process_start_epoch_ms: epoch_ms(),
-            latest: Mutex::new(None),
+            latest: Mutex::new(HashMap::new()),
             probe: Mutex::new(None),
         }
     }
 
-    /// Forgets everything reported so far (the page was replaced by a new one).
-    pub fn clear(&self) {
-        *lock(&self.latest) = None;
-        *lock(&self.probe) = None;
+    pub fn set(&self, label: &str, report: PageReport) {
+        lock(&self.latest).insert(label.to_owned(), Stored { report });
     }
 
-    pub fn set(&self, report: PageReport) {
-        *lock(&self.latest) = Some(Stored { report });
+    /// Forgets one window's reports (the window is gone).
+    pub fn remove(&self, label: &str) {
+        lock(&self.latest).remove(label);
     }
 
+    /// The launcher window's latest report.
+    #[cfg(feature = "spike")]
     pub fn latest(&self) -> Option<Stored> {
-        lock(&self.latest).clone()
+        self.latest_for("main")
+    }
+
+    pub fn latest_for(&self, label: &str) -> Option<Stored> {
+        lock(&self.latest).get(label).cloned()
     }
 
     pub fn set_probe(&self, probe: ProbeReport) {

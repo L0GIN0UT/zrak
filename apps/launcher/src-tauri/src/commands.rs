@@ -2,32 +2,47 @@
 //! call is decided by `capabilities/*.json`.
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+#[cfg(feature = "spike")]
+use tauri::Manager;
+use tauri::{AppHandle, State, WebviewWindow};
 use windows::Win32::Foundation::HWND;
 
 use crate::audio::{self, AudioMeter};
 use crate::ffmpeg::{FfmpegManager, JobStatus};
 use crate::keys::KeyCounter;
-use crate::lifecycle::Notice;
+use crate::lifecycle::{self, Notice};
+use crate::loopback::Loopback;
 use crate::pointer::{self, PointerSample};
+use crate::runs::{self, RunKind, Runs, Snapshot};
+use crate::settings::{Settings, SettingsPatch, SettingsStore, Switches};
 use crate::stats::{PageReport, ProbeReport, StatsStore};
 #[cfg(feature = "spike")]
 use crate::test_encode::TestEncodeSpec;
-use crate::tray;
 use crate::util::CmdResult;
-use crate::wallpaper::{self, WallpaperInfo, WallpaperState};
+use crate::wallpaper::{self, MonitorInfo, WallpaperInfo};
 
 /// How the process was started (only what the page may know).
 pub struct LaunchFlags {
-    pub wallpaper: bool,
     pub selftest: bool,
     pub debug_marker: bool,
     pub theme: Option<String>,
 }
 
+/// Which page this window shows.
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Role {
+    Launcher,
+    Theme,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchInfo {
+    /// The launcher itself, or a theme window (separate window or wallpaper).
+    role: Role,
+    /// Theme windows: the theme to run and whether the window is a wallpaper.
+    theme_id: Option<String>,
     wallpaper: bool,
     selftest: bool,
     debug_marker: bool,
@@ -38,9 +53,21 @@ pub struct LaunchInfo {
 }
 
 #[tauri::command]
-pub fn launch_info(flags: State<'_, LaunchFlags>, notice: State<'_, Notice>) -> LaunchInfo {
+pub fn launch_info(
+    window: WebviewWindow,
+    flags: State<'_, LaunchFlags>,
+    notice: State<'_, Notice>,
+    runs: State<'_, Runs>,
+) -> LaunchInfo {
+    let run = runs.by_label(window.label());
     LaunchInfo {
-        wallpaper: flags.wallpaper,
+        role: if run.is_some() {
+            Role::Theme
+        } else {
+            Role::Launcher
+        },
+        theme_id: run.as_ref().map(|r| r.theme_id.clone()),
+        wallpaper: run.as_ref().is_some_and(|r| r.kind == RunKind::Wallpaper),
         selftest: flags.selftest,
         debug_marker: flags.debug_marker,
         theme: flags.theme.clone(),
@@ -48,9 +75,165 @@ pub fn launch_info(flags: State<'_, LaunchFlags>, notice: State<'_, Notice>) -> 
     }
 }
 
+/// Everything the launcher page needs at start, in one request.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bootstrap {
+    settings: Settings,
+    monitors: Vec<MonitorInfo>,
+    snapshot: Snapshot,
+    maximized: bool,
+}
+
 #[tauri::command]
-pub fn report_stats(store: State<'_, StatsStore>, report: PageReport) {
-    store.set(report);
+pub fn bootstrap(
+    app: AppHandle,
+    store: State<'_, SettingsStore>,
+    runs: State<'_, Runs>,
+) -> Bootstrap {
+    Bootstrap {
+        settings: store.get(),
+        monitors: wallpaper::monitors(),
+        snapshot: runs.snapshot(),
+        maximized: lifecycle::launcher_maximized(&app),
+    }
+}
+
+#[tauri::command]
+pub fn settings_get(store: State<'_, SettingsStore>) -> Settings {
+    store.get()
+}
+
+/// Changes the named settings fields (validated), applies them to the input readers and tells
+/// every page. Only the fields the page changed are sent, see [`SettingsPatch`].
+#[tauri::command]
+pub fn settings_save(
+    app: AppHandle,
+    store: State<'_, SettingsStore>,
+    switches: State<'_, Switches>,
+    patch: SettingsPatch,
+) -> CmdResult<()> {
+    let saved = store.update(|s| s.apply(&patch));
+    // Even when the file could not be written the new values are in effect for this session.
+    switches.apply(&store.get());
+    lifecycle::emit_all(
+        &app,
+        &serde_json::json!({ "type": "settings", "settings": store.get() }),
+    );
+    saved.map(|_| ())
+}
+
+/// The launcher page tells which display name each theme has, so that the tray and the close
+/// dialog show it (a theme started from the command line only has an id until then).
+#[tauri::command]
+pub fn theme_titles_set(
+    app: AppHandle,
+    runs: State<'_, Runs>,
+    titles: std::collections::HashMap<String, String>,
+) -> CmdResult<()> {
+    runs.set_titles(titles)?;
+    crate::tray::sync(&app);
+    Ok(())
+}
+
+/// The page confirms it received a close request (so the shell does not fall back).
+#[tauri::command]
+pub fn close_ack(id: u64) {
+    lifecycle::close_ack(id);
+}
+
+/// Runs a blocking start/stop job off the async runtime's threads.
+async fn blocking<T: Send + 'static>(
+    job: impl FnOnce() -> CmdResult<T> + Send + 'static,
+) -> CmdResult<T> {
+    tauri::async_runtime::spawn_blocking(job)
+        .await
+        .map_err(|e| format!("the job failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn theme_start_window(
+    app: AppHandle,
+    theme_id: String,
+    title: String,
+) -> CmdResult<Snapshot> {
+    blocking(move || runs::start_window(&app, &theme_id, &title)).await
+}
+
+/// `monitor`: 1-based, or absent for every monitor.
+#[tauri::command]
+pub async fn theme_start_wallpaper(
+    app: AppHandle,
+    theme_id: String,
+    monitor: Option<u32>,
+    title: String,
+) -> CmdResult<Snapshot> {
+    blocking(move || match monitor {
+        Some(m) => runs::start_wallpaper(&app, &theme_id, m, &title),
+        None => runs::start_wallpaper_all(&app, &theme_id, &title),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn theme_stop(app: AppHandle, theme_id: String) -> CmdResult<Snapshot> {
+    blocking(move || {
+        if !crate::cli::valid_theme_id(&theme_id) {
+            return Err("not a valid theme id".into());
+        }
+        Ok(runs::stop_theme(&app, &theme_id))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn wallpapers_stop_all(app: AppHandle) -> CmdResult<Snapshot> {
+    blocking(move || Ok(runs::stop_all_wallpapers(&app))).await
+}
+
+#[tauri::command]
+pub fn close_decision(app: AppHandle, action: String, remember: bool) -> CmdResult<()> {
+    lifecycle::close_decision(&app, &action, remember)
+}
+
+// The window buttons of the custom title bar act on the window that asks (the launcher).
+#[tauri::command]
+pub fn window_minimize(window: WebviewWindow) -> CmdResult<()> {
+    window.minimize().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn window_toggle_maximize(window: WebviewWindow) -> CmdResult<()> {
+    let result = if window.is_maximized().unwrap_or(false) {
+        window.unmaximize()
+    } else {
+        window.maximize()
+    };
+    result.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn window_drag(window: WebviewWindow) -> CmdResult<()> {
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn window_close(window: WebviewWindow) -> CmdResult<()> {
+    window.close().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn report_stats(
+    window: WebviewWindow,
+    store: State<'_, StatsStore>,
+    runs: State<'_, Runs>,
+    report: PageReport,
+) {
+    // Only the launcher and windows that are still registered: a late report from a window that was
+    // just stopped must not bring its record back.
+    if window.label() == "main" || runs.by_label(window.label()).is_some() {
+        store.set(window.label(), report);
+    }
 }
 
 #[tauri::command]
@@ -62,64 +245,56 @@ fn hwnd_of(window: &WebviewWindow) -> CmdResult<HWND> {
     window.hwnd().map_err(|e| format!("no native window: {e}"))
 }
 
-/// Runs on the main thread (a synchronous command), which owns the window. A wallpaper has no title
-/// bar and cannot be focused, so the tray icon is the only way out of it; without one the page may
-/// not start wallpaper mode. (A missing tray is not fatal in a normal start: the window has its own
-/// title bar there, and refusing to start at all would be worse than refusing this one command.)
+/// Facts about the calling window (the page's startup probe reads it to prove the command works).
 #[tauri::command]
-pub fn wallpaper_attach(
-    app: AppHandle,
-    window: WebviewWindow,
-    state: State<'_, WallpaperState>,
-) -> CmdResult<WallpaperInfo> {
-    if !tray::exists(&app) {
-        return Err(
-            "wallpaper mode needs the tray icon (the only way out), and it is missing".into(),
-        );
-    }
-    wallpaper::attach(&state, hwnd_of(&window)?, true)
-}
-
-#[tauri::command]
-pub fn wallpaper_detach(
-    window: WebviewWindow,
-    state: State<'_, WallpaperState>,
-) -> CmdResult<WallpaperInfo> {
-    let hwnd = hwnd_of(&window)?;
-    wallpaper::detach(&state, hwnd, true)?;
-    wallpaper::inspect(hwnd, false, None)
-}
-
-#[tauri::command]
-pub fn wallpaper_state(
-    window: WebviewWindow,
-    state: State<'_, WallpaperState>,
-) -> CmdResult<WallpaperInfo> {
-    let layout = wallpaper::current_layout(&state);
+pub fn wallpaper_state(window: WebviewWindow, runs: State<'_, Runs>) -> CmdResult<WallpaperInfo> {
+    let layout = runs
+        .by_label(window.label())
+        .and_then(|r| wallpaper::current_layout(&r.wp));
     wallpaper::inspect(hwnd_of(&window)?, layout.is_some(), layout)
 }
 
 /// Everything the page samples in one request: the pointer, the system output level (0 when there
-/// is no device) and the running count of key presses (a number, never which keys).
+/// is no device), the output spectrum (32 levels 0..=255, low to high; absent when unavailable) and
+/// the running count of key presses (a number, never which keys).
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InputSample {
     #[serde(flatten)]
     pointer: PointerSample,
     audio_peak: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_bands: Option<Vec<u8>>,
     key_presses: u64,
 }
 
 /// Builds one combined sample. `touch` tells the key counter that the page is alive.
+///
+/// What the settings switched off is not read at all: no key polling, no audio capture or meter.
 pub fn input_sample(
     window: Option<HWND>,
     keys: &KeyCounter,
     meter: &AudioMeter,
+    loopback: &Loopback,
+    switches: &Switches,
 ) -> CmdResult<InputSample> {
-    keys.touch();
+    let (keys_on, audio_on) = (switches.keys(), switches.audio());
+    if keys_on {
+        keys.touch();
+    }
+    if audio_on {
+        loopback.touch();
+    }
     Ok(InputSample {
-        pointer: pointer::sample(window)?,
-        audio_peak: meter.level(),
+        pointer: pointer::sample_gated(window, switches.cursor(), switches.clicks())?,
+        audio_peak: if audio_on { meter.level() } else { 0.0 },
+        audio_bands: if audio_on {
+            loopback.bands().map(|b| b.to_vec())
+        } else {
+            None
+        },
+        // The counter is cumulative: while typing is off it is frozen at its last value (nothing
+        // is counted), so switching typing on again continues from there without a burst.
         key_presses: keys.presses(),
     })
 }
@@ -129,12 +304,20 @@ pub async fn pointer_sample(
     window: WebviewWindow,
     keys: State<'_, KeyCounter>,
     meter: State<'_, AudioMeter>,
+    loopback: State<'_, Loopback>,
+    switches: State<'_, Switches>,
 ) -> CmdResult<InputSample> {
-    input_sample(window.hwnd().ok(), &keys, &meter)
+    input_sample(window.hwnd().ok(), &keys, &meter, &loopback, &switches)
 }
 
 #[tauri::command]
-pub async fn audio_peak() -> CmdResult<f32> {
+pub async fn audio_peak(
+    meter: State<'_, AudioMeter>,
+    switches: State<'_, Switches>,
+) -> CmdResult<f32> {
+    if !meter.enabled() || !switches.audio() {
+        return Ok(0.0);
+    }
     audio::peak()
 }
 
@@ -173,6 +356,7 @@ pub fn on_main<T: Send + 'static>(
 }
 
 /// Raw main-window handle as an integer, so it can cross threads (HWND itself is not `Send`).
+#[cfg(feature = "spike")]
 pub fn main_hwnd(app: &AppHandle) -> CmdResult<isize> {
     let window = app
         .get_webview_window("main")

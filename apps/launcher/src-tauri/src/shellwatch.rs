@@ -15,8 +15,8 @@ use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
     RegisterWindowMessageW, TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, MSG,
-    PBT_POWERSETTINGCHANGE, WINDOW_EX_STYLE, WM_POWERBROADCAST, WNDCLASSW, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    PBT_POWERSETTINGCHANGE, WINDOW_EX_STYLE, WM_DISPLAYCHANGE, WM_POWERBROADCAST, WNDCLASSW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 #[cfg(feature = "spike")]
@@ -83,6 +83,26 @@ unsafe extern "system" fn watcher_proc(
                 .spawn(move || lifecycle::recover(&app, false));
             if let Err(e) = spawned {
                 eprintln!("asci-launcher: could not start the wallpaper recovery: {e}");
+            }
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_DISPLAYCHANGE {
+        if let Some(app) = APP.get() {
+            let app = app.clone();
+            // Wait for the displays to settle (a dock or a mode switch sends several), then compare.
+            let spawned = std::thread::Builder::new()
+                .name("display-change".into())
+                .spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    lifecycle::reconcile_monitors(
+                        &app,
+                        &mut std::collections::HashSet::new(),
+                        true,
+                    );
+                });
+            if let Err(e) = spawned {
+                eprintln!("asci-launcher: could not check the displays: {e}");
             }
         }
         return LRESULT(0);

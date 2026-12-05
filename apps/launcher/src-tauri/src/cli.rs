@@ -23,10 +23,12 @@ pub struct Cli {
     /// `--no-keys`: never look at the keyboard at all; themes then always see a typing rate of 0.
     /// (Without it only the number of key presses is counted, never which keys; see `keys.rs`.)
     pub no_keys: bool,
+    /// `--no-audio`: no peak meter and no loopback capture; themes see level 0 and no spectrum.
+    pub no_audio: bool,
 }
 
 /// Shape check only: lowercase letters, digits and hyphens, 1..=32 characters.
-fn valid_theme_id(id: &str) -> bool {
+pub(crate) fn valid_theme_id(id: &str) -> bool {
     (1..=32).contains(&id.len())
         && id
             .bytes()
@@ -53,6 +55,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             "--wallpaper" => cli.wallpaper = true,
             "--debug-marker" => cli.debug_marker = true,
             "--no-keys" => cli.no_keys = true,
+            "--no-audio" => cli.no_audio = true,
             "--theme" => {
                 let id = it.next().ok_or("--theme needs a theme id")?;
                 if !valid_theme_id(&id) {
@@ -139,6 +142,13 @@ mod tests {
         assert!(!parse(args(&[])).unwrap_or_default().no_keys);
         assert!(parse(args(&["--no-keys"])).unwrap_or_default().no_keys);
         assert!(parse(args(&["--no-keys", "--wallpaper"])).is_ok());
+    }
+
+    #[test]
+    fn no_audio_flag_is_off_by_default() {
+        assert!(!parse(args(&[])).unwrap_or_default().no_audio);
+        assert!(parse(args(&["--no-audio"])).unwrap_or_default().no_audio);
+        assert!(parse(args(&["--no-audio", "--no-keys"])).is_ok());
     }
 
     #[test]

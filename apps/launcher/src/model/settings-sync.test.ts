@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS } from './settings-model';
+import { SettingsSync, applyPatch, diffSettings } from './settings-sync';
+
+describe('settings patches', () => {
+  it('names only what changed', () => {
+    expect(diffSettings(DEFAULT_SETTINGS, DEFAULT_SETTINGS)).toBeNull();
+    const next = {
+      ...DEFAULT_SETTINGS,
+      pauseFullscreen: false,
+      reactions: { ...DEFAULT_SETTINGS.reactions, audioSensitivity: 70 },
+    };
+    expect(diffSettings(DEFAULT_SETTINGS, next)).toEqual({
+      pauseFullscreen: false,
+      reactions: { audioSensitivity: 70 },
+    });
+  });
+
+  it('applies a patch without touching the other fields', () => {
+    const out = applyPatch(DEFAULT_SETTINGS, { reactions: { audio: true }, askOnClose: false });
+    expect(out.reactions.audio).toBe(true);
+    expect(out.reactions.cursor).toBe(true);
+    expect(out.askOnClose).toBe(false);
+    expect(out.pauseFullscreen).toBe(true);
+  });
+
+  it('a remembered close answer survives a page save made from an older copy', () => {
+    const sync = new SettingsSync(DEFAULT_SETTINGS);
+    // The page changed the sensitivity but has not saved it yet.
+    const local = {
+      ...DEFAULT_SETTINGS,
+      reactions: { ...DEFAULT_SETTINGS.reactions, audioSensitivity: 70 },
+    };
+    // The shell stores the close dialog's "do not ask again" and reports it.
+    const fresh = { ...DEFAULT_SETTINGS, askOnClose: false, closeAction: 'quit' as const };
+    const shown = sync.receive(fresh, local);
+    expect(shown.askOnClose).toBe(false);
+    expect(shown.reactions.audioSensitivity).toBe(70);
+    // The save that follows names only the page's own field, so it cannot undo the answer.
+    expect(sync.pending(shown)).toEqual({ reactions: { audioSensitivity: 70 } });
+  });
+
+  it("an echo of the page's own save leaves nothing pending", () => {
+    const sync = new SettingsSync(DEFAULT_SETTINGS);
+    const local = { ...DEFAULT_SETTINGS, firstRunDone: true };
+    const shown = sync.receive(local, local);
+    expect(shown).toEqual(local);
+    expect(sync.pending(shown)).toBeNull();
+  });
+});

@@ -1,9 +1,18 @@
+import { AUDIO_BANDS } from '@asci/themes';
 import type { InputSample } from './ipc';
 
 /** The theme surface (letterboxed grid rectangle) inside the canvas, in canvas pixels. */
 export interface GridRect {
   originX: number;
   originY: number;
+  width: number;
+  height: number;
+}
+
+/** Where the canvas sits inside the window's client area, in physical pixels. */
+export interface CanvasOrigin {
+  left: number;
+  top: number;
   width: number;
   height: number;
 }
@@ -21,18 +30,24 @@ export interface SurfacePointer {
  * The cursor is first made relative to the window's client area, then scaled from client pixels to
  * canvas pixels (the canvas backing store is `devicePixelRatio` times its CSS size, and the client
  * area is already physical, so the ratio is 1 in the usual case and absorbs any rounding).
+ * `origin` is the canvas rectangle inside the client area when the canvas does not fill it.
  * Pure.
  */
 export function mapPointer(
   sample: Pick<InputSample, 'x' | 'y' | 'client'>,
   canvas: { width: number; height: number },
   grid: GridRect,
+  origin?: CanvasOrigin | null,
 ): SurfacePointer | null {
   const client = sample.client;
   if (!client || client.width <= 0 || client.height <= 0) return null;
   if (canvas.width <= 0 || canvas.height <= 0 || grid.width <= 0 || grid.height <= 0) return null;
-  const px = (sample.x - client.x) * (canvas.width / client.width);
-  const py = (sample.y - client.y) * (canvas.height / client.height);
+  // Without an origin the canvas fills the client area (theme windows). With one, the canvas is a
+  // part of it (the launcher's preview): the cursor is made relative to that part.
+  const box = origin ?? { left: 0, top: 0, width: client.width, height: client.height };
+  if (box.width <= 0 || box.height <= 0) return null;
+  const px = (sample.x - client.x - box.left) * (canvas.width / box.width);
+  const py = (sample.y - client.y - box.top) * (canvas.height / box.height);
   return {
     x: (px - grid.originX - grid.width / 2) / (grid.width / 2),
     y: (py - grid.originY - grid.height / 2) / (grid.height / 2),
@@ -118,6 +133,56 @@ export class LevelFollower {
   }
 }
 
+/** Attack / release of each spectrum band: quick to rise, about 180 ms to fall. */
+export const BAND_ATTACK_MS = 15;
+export const BAND_RELEASE_MS = 180;
+/** Below this every band counts as silent and an unavailable spectrum is dropped. */
+const BAND_GONE = 0.004;
+
+/**
+ * Smooths the spectrum (bytes 0..255 from Rust) into one reused `Float32Array(AUDIO_BANDS)` with
+ * [`followLevel`] per band. `null` = no spectrum in this sample: the bands decay and, once silent,
+ * the spectrum becomes unavailable (`update` returns `undefined`) so themes use the level instead.
+ */
+export class BandFollower {
+  private readonly values = new Float32Array(AUDIO_BANDS);
+  private last: number | null = null;
+
+  constructor(
+    private readonly attackMs = BAND_ATTACK_MS,
+    private readonly releaseMs = BAND_RELEASE_MS,
+  ) {}
+
+  update(raw: ArrayLike<number> | null | undefined, nowMs: number): Float32Array | undefined {
+    const have = raw != null && raw.length === AUDIO_BANDS;
+    if (!have && this.last === null) return undefined;
+    const dt = this.last === null ? 0 : nowMs - this.last;
+    let peak = 0;
+    for (let i = 0; i < AUDIO_BANDS; i++) {
+      const target = have ? (raw[i] as number) / 255 : 0;
+      // The first reading is taken as is; later ones follow with attack / release.
+      const v =
+        this.last === null
+          ? clamp01(target)
+          : followLevel(this.values[i] as number, target, dt, this.attackMs, this.releaseMs);
+      this.values[i] = v;
+      if (v > peak) peak = v;
+    }
+    this.last = nowMs;
+    if (!have && peak < BAND_GONE) {
+      this.reset();
+      return undefined;
+    }
+    return this.values;
+  }
+
+  /** Forgets the history (the frame loop stopped): the spectrum is unavailable until new data. */
+  reset(): void {
+    this.values.fill(0);
+    this.last = null;
+  }
+}
+
 /** Length of the window over which key presses are turned into a rate. */
 export const TYPING_WINDOW_MS = 1500;
 /** Keys per second that map to a typing rate of 1. */
@@ -178,7 +243,36 @@ export interface LiveInput {
   pointerDown: boolean;
   clicks: number;
   audioLevel: number;
+  /** Smoothed spectrum, one reused array; absent while unavailable (themes use `audioLevel`). */
+  audioBands?: Float32Array;
   typingRate: number;
+}
+
+/**
+ * Which inputs the user lets themes see. A switched-off input keeps its resting value (the pointer
+ * stays where it was parked, clicks stay at 0, silence, no typing); `audioGain` scales the sound.
+ */
+export interface InputGate {
+  cursor: boolean;
+  clicks: boolean;
+  audio: boolean;
+  typing: boolean;
+  /** Linear gain on the audio level and the bands; 1 = unchanged. */
+  audioGain: number;
+}
+
+export const OPEN_GATE: InputGate = Object.freeze({
+  cursor: true,
+  clicks: true,
+  audio: true,
+  typing: true,
+  audioGain: 1,
+});
+
+/** Slider 0..100 (50 = unchanged) to a gain: 0 -> 0.25, 50 -> 1, 100 -> 4 (two octaves each way). */
+export function sensitivityToGain(value: number): number {
+  const v = Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 50;
+  return 2 ** ((v - 50) / 25);
 }
 
 /**
@@ -189,11 +283,16 @@ export class PointerInput {
   readonly input: LiveInput;
   private readonly counter = new ClickCounter();
   private readonly audio = new LevelFollower(AUDIO_ATTACK_MS, AUDIO_RELEASE_MS);
+  private readonly bands = new BandFollower();
   private readonly typing = new TypingMeter();
   /** Bumped by every `suspend`; a ticket from before it marks a request that is now stale. */
   private epoch = 0;
+  private gate: InputGate = OPEN_GATE;
+  private readonly parked: { pointerX: number; pointerY: number };
+  private readonly scaled = new Float32Array(AUDIO_BANDS);
 
   constructor(parked: { pointerX: number; pointerY: number }) {
+    this.parked = { ...parked };
     this.input = {
       pointerX: parked.pointerX,
       pointerY: parked.pointerY,
@@ -202,6 +301,24 @@ export class PointerInput {
       audioLevel: 0,
       typingRate: 0,
     };
+  }
+
+  /** Changes what themes may see; takes effect on the next sample (and now for what is held). */
+  setGate(gate: InputGate): void {
+    const was = this.gate;
+    this.gate = gate;
+    if (!gate.cursor && was.cursor) {
+      this.input.pointerX = this.parked.pointerX;
+      this.input.pointerY = this.parked.pointerY;
+    }
+    if (!gate.clicks) this.input.pointerDown = false;
+    if (!gate.audio) {
+      this.input.audioLevel = 0;
+      delete this.input.audioBands;
+    }
+    if (!gate.typing) this.input.typingRate = 0;
+    // Presses counted before typing was switched on belong to the past: start from a clean slate.
+    if (gate.typing && !was.typing) this.typing.reset();
   }
 
   /** Take before sending a request; pass to `apply` / `applyFailure` with its answer. */
@@ -220,18 +337,34 @@ export class PointerInput {
     grid: GridRect,
     nowMs: number = performance.now(),
     ticket: number = this.epoch,
+    origin: CanvasOrigin | null = null,
   ): void {
     if (ticket !== this.epoch) return;
-    const p = mapPointer(sample, canvas, grid);
+    const gate = this.gate;
+    const p = gate.cursor ? mapPointer(sample, canvas, grid, origin) : null;
     if (p) {
       this.input.pointerX = p.x;
       this.input.pointerY = p.y;
     }
-    // `primary` follows the user's "swap mouse buttons" setting.
-    this.input.clicks = this.counter.update(sample.primary);
-    this.input.pointerDown = this.counter.down;
-    this.input.audioLevel = this.audio.update(sample.audioPeak, nowMs);
-    this.input.typingRate = this.typing.update(sample.keyPresses, nowMs);
+    // Followers always see the sample (their smoothing stays continuous); the gate decides what
+    // reaches the theme. `primary` follows the user's "swap mouse buttons" setting.
+    const clicks = this.counter.update(sample.primary);
+    this.input.clicks = gate.clicks ? clicks : 0;
+    this.input.pointerDown = gate.clicks && this.counter.down;
+    const level = this.audio.update(sample.audioPeak, nowMs);
+    const bands = this.bands.update(sample.audioBands, nowMs);
+    this.input.audioLevel = gate.audio ? Math.min(1, level * gate.audioGain) : 0;
+    this.setBands(gate.audio ? this.scale(bands, gate.audioGain) : undefined);
+    const typing = this.typing.update(sample.keyPresses, nowMs);
+    this.input.typingRate = gate.typing ? typing : 0;
+  }
+
+  private scale(bands: Float32Array | undefined, gain: number): Float32Array | undefined {
+    if (!bands || gain === 1) return bands;
+    for (let i = 0; i < AUDIO_BANDS; i++) {
+      this.scaled[i] = Math.min(1, (bands[i] as number) * gain);
+    }
+    return this.scaled;
   }
 
   /**
@@ -240,14 +373,26 @@ export class PointerInput {
    */
   applyFailure(nowMs: number = performance.now(), ticket: number = this.epoch): void {
     if (ticket !== this.epoch) return;
-    this.input.audioLevel = this.audio.update(0, nowMs);
-    this.input.typingRate = this.typing.decay(nowMs);
+    const gate = this.gate;
+    const level = this.audio.update(0, nowMs);
+    this.input.audioLevel = gate.audio ? Math.min(1, level * gate.audioGain) : 0;
+    const bands = this.bands.update(null, nowMs);
+    this.setBands(gate.audio ? this.scale(bands, gate.audioGain) : undefined);
+    const typing = this.typing.decay(nowMs);
+    this.input.typingRate = gate.typing ? typing : 0;
+  }
+
+  private setBands(bands: Float32Array | undefined): void {
+    if (bands) this.input.audioBands = bands;
+    else delete this.input.audioBands;
   }
 
   /** The frame loop stopped: forget smoothing and press history so resuming starts clean. */
   suspend(): void {
     this.epoch++;
     this.audio.reset();
+    this.bands.reset();
+    delete this.input.audioBands;
     this.typing.reset();
     this.input.audioLevel = 0;
     this.input.typingRate = 0;

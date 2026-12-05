@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  BandFollower,
   ClickCounter,
   LevelFollower,
   PointerInput,
@@ -8,8 +9,11 @@ import {
   PollLoop,
   ThemeClock,
   mapPointer,
+  OPEN_GATE,
+  sensitivityToGain,
   type GridRect,
 } from './input';
+import type { InputSample } from './ipc';
 
 const client = { x: 100, y: 50, width: 1000, height: 600 };
 const full: GridRect = { originX: 0, originY: 0, width: 1000, height: 600 };
@@ -403,5 +407,213 @@ describe('PollLoop', () => {
     loop.stop();
     expect(calls).toBeGreaterThan(3);
     vi.useRealTimers();
+  });
+});
+
+describe('BandFollower', () => {
+  const bytes = (v: number) => Array.from({ length: 32 }, () => v);
+
+  it('is unavailable until the first spectrum arrives', () => {
+    const f = new BandFollower();
+    expect(f.update(undefined, 0)).toBeUndefined();
+    expect(f.update(null, 10)).toBeUndefined();
+  });
+
+  it('takes the first reading as is and returns one reused Float32Array(32)', () => {
+    const f = new BandFollower();
+    const a = f.update(bytes(255), 0);
+    expect(a).toBeInstanceOf(Float32Array);
+    expect(a?.length).toBe(32);
+    expect(a?.[0]).toBe(1);
+    const b = f.update(bytes(0), 16);
+    expect(b).toBe(a);
+  });
+
+  it('attacks fast and releases over about 180 ms', () => {
+    const f = new BandFollower();
+    f.update(bytes(0), 0);
+    const up = f.update(bytes(255), 16)?.[5] ?? 0;
+    expect(up).toBeGreaterThan(0.6);
+    let v = up;
+    for (let t = 32; t <= 16 + 180; t += 16) v = f.update(bytes(0), t)?.[5] ?? 0;
+    // one time constant later: about 1/e of the start
+    expect(v).toBeGreaterThan(0.2);
+    expect(v).toBeLessThan(0.5);
+  });
+
+  it('decays when the spectrum disappears and becomes unavailable once silent', () => {
+    const f = new BandFollower();
+    f.update(bytes(255), 0);
+    const mid = f.update(null, 100);
+    expect(mid?.[0]).toBeLessThan(1);
+    expect(mid?.[0]).toBeGreaterThan(0.3);
+    let t = 100;
+    let out: Float32Array | undefined = mid;
+    while (out && t < 10_000) out = f.update(null, (t += 16));
+    expect(out).toBeUndefined();
+    expect(t).toBeLessThan(2_500);
+  });
+
+  it('ignores a wrong-length input and clamps garbage', () => {
+    const f = new BandFollower();
+    expect(f.update([1, 2, 3], 0)).toBeUndefined();
+    const out = f.update(bytes(9999), 0);
+    expect(out?.[3]).toBe(1);
+    const nan = new BandFollower().update(bytes(Number.NaN), 0);
+    expect(nan?.[0]).toBe(0);
+  });
+
+  it('forgets everything on reset', () => {
+    const f = new BandFollower();
+    f.update(bytes(200), 0);
+    f.reset();
+    expect(f.update(null, 5)).toBeUndefined();
+  });
+});
+
+describe('PointerInput spectrum', () => {
+  const base = {
+    x: 0,
+    y: 0,
+    left: false,
+    right: false,
+    middle: false,
+    primary: false,
+    secondary: false,
+    inVirtualScreen: true,
+    client,
+    audioPeak: 0,
+    keyPresses: 0,
+  };
+
+  it('exposes audioBands only while the spectrum is available', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    expect(p.input.audioBands).toBeUndefined();
+    p.apply(base, canvas, full, 0);
+    expect('audioBands' in p.input).toBe(false);
+    p.apply({ ...base, audioBands: Array.from({ length: 32 }, () => 128) }, canvas, full, 16);
+    const bands = p.input.audioBands;
+    expect(bands?.length).toBe(32);
+    expect(bands?.[0]).toBeCloseTo(128 / 255, 5);
+    // the same array is reused
+    p.apply({ ...base, audioBands: Array.from({ length: 32 }, () => 255) }, canvas, full, 32);
+    expect(p.input.audioBands).toBe(bands);
+    // suspend drops it
+    p.suspend();
+    expect('audioBands' in p.input).toBe(false);
+  });
+
+  it('decays on a failed sample and drops the spectrum when silent', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    p.apply({ ...base, audioBands: Array.from({ length: 32 }, () => 255) }, canvas, full, 0);
+    p.applyFailure(100);
+    expect(p.input.audioBands?.[0]).toBeLessThan(1);
+    for (let t = 116; t < 5_000; t += 16) p.applyFailure(t);
+    expect('audioBands' in p.input).toBe(false);
+  });
+});
+
+describe('mapPointer with a canvas inside the window', () => {
+  const canvas = { width: 1000, height: 500 };
+  const full = { originX: 0, originY: 0, width: 1000, height: 500 };
+  const client = { x: 0, y: 0, width: 1600, height: 900 };
+  it('makes the cursor relative to the canvas rectangle', () => {
+    const origin = { left: 400, top: 200, width: 1000, height: 500 };
+    expect(mapPointer({ x: 900, y: 450, client }, canvas, full, origin)).toEqual({ x: 0, y: 0 });
+    expect(mapPointer({ x: 400, y: 200, client }, canvas, full, origin)).toEqual({ x: -1, y: -1 });
+  });
+  it('scales when the canvas backing store differs from its on-screen size', () => {
+    const origin = { left: 100, top: 100, width: 500, height: 250 };
+    expect(mapPointer({ x: 350, y: 225, client }, canvas, full, origin)).toEqual({ x: 0, y: 0 });
+  });
+  it('refuses an empty rectangle', () => {
+    const origin = { left: 0, top: 0, width: 0, height: 10 };
+    expect(mapPointer({ x: 1, y: 1, client }, canvas, full, origin)).toBeNull();
+  });
+});
+
+describe('InputGate', () => {
+  const sample = (over: Partial<InputSample> = {}): InputSample => ({
+    x: 100,
+    y: 100,
+    left: false,
+    right: false,
+    middle: false,
+    primary: false,
+    secondary: false,
+    inVirtualScreen: true,
+    client: { x: 0, y: 0, width: 200, height: 200 },
+    audioPeak: 0.4,
+    keyPresses: 0,
+    ...over,
+  });
+  const grid = { originX: 0, originY: 0, width: 200, height: 200 };
+  const canvas = { width: 200, height: 200 };
+
+  it('keeps the pointer parked, clicks at 0, silence and no typing when everything is off', () => {
+    const p = new PointerInput({ pointerX: -1.4, pointerY: -1 });
+    p.setGate({ cursor: false, clicks: false, audio: false, typing: false, audioGain: 1 });
+    p.apply(sample({ primary: true, keyPresses: 0 }), canvas, grid, 0);
+    p.apply(sample({ primary: false, keyPresses: 50, audioPeak: 1 }), canvas, grid, 100);
+    expect(p.input.pointerX).toBe(-1.4);
+    expect(p.input.pointerY).toBe(-1);
+    expect(p.input.clicks).toBe(0);
+    expect(p.input.pointerDown).toBe(false);
+    expect(p.input.audioLevel).toBe(0);
+    expect(p.input.audioBands).toBeUndefined();
+    expect(p.input.typingRate).toBe(0);
+  });
+
+  it('lets a switched-on input through and re-parks the pointer when the cursor goes off', () => {
+    const p = new PointerInput({ pointerX: -1.4, pointerY: -1 });
+    p.apply(sample(), canvas, grid, 0);
+    expect(p.input.pointerX).toBeCloseTo(0);
+    p.setGate({ ...OPEN_GATE, cursor: false });
+    expect(p.input.pointerX).toBe(-1.4);
+    p.apply(sample({ x: 10 }), canvas, grid, 20);
+    expect(p.input.pointerX).toBe(-1.4);
+    p.setGate(OPEN_GATE);
+    p.apply(sample({ x: 10 }), canvas, grid, 40);
+    expect(p.input.pointerX).toBeLessThan(-0.8);
+  });
+
+  it('counts a click that happened while clicks were off as no click when they come back', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    p.setGate({ ...OPEN_GATE, clicks: false });
+    p.apply(sample({ primary: true }), canvas, grid, 0);
+    expect(p.input.clicks).toBe(0);
+    p.setGate(OPEN_GATE);
+    p.apply(sample({ primary: true }), canvas, grid, 20);
+    expect(p.input.clicks).toBe(1); // the held press is seen as a press once the gate opens
+  });
+
+  it('scales the sound by the sensitivity and clamps it to 1', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    p.setGate({ ...OPEN_GATE, audioGain: 2 });
+    p.apply(sample({ audioPeak: 0.3 }), canvas, grid, 0);
+    expect(p.input.audioLevel).toBeCloseTo(0.6, 5);
+    p.apply(sample({ audioPeak: 0.9 }), canvas, grid, 1000);
+    expect(p.input.audioLevel).toBe(1);
+  });
+
+  it('does not show a burst when typing is switched on after a long time off', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    p.setGate({ ...OPEN_GATE, typing: false });
+    // The shell keeps sending its frozen counter while typing is off.
+    p.apply(sample({ keyPresses: 400 }), canvas, grid, 0);
+    p.apply(sample({ keyPresses: 400 }), canvas, grid, 5000);
+    p.setGate(OPEN_GATE);
+    p.apply(sample({ keyPresses: 400 }), canvas, grid, 5020);
+    expect(p.input.typingRate).toBe(0);
+    p.apply(sample({ keyPresses: 400 }), canvas, grid, 5200);
+    expect(p.input.typingRate).toBe(0);
+  });
+
+  it('maps the sensitivity slider to a gain of 0.25 / 1 / 4', () => {
+    expect(sensitivityToGain(0)).toBeCloseTo(0.25);
+    expect(sensitivityToGain(50)).toBe(1);
+    expect(sensitivityToGain(100)).toBeCloseTo(4);
+    expect(sensitivityToGain(Number.NaN)).toBe(1);
+    expect(sensitivityToGain(500)).toBeCloseTo(4);
   });
 });

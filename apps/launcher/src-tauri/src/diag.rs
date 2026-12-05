@@ -14,8 +14,9 @@ mod enabled {
     use crate::commands::{hwnd_from, main_hwnd};
     use crate::fail;
     use crate::lifecycle::RenderPause;
+    use crate::runs::Runs;
     use crate::stats::{write_json_atomic, StatsStore};
-    use crate::wallpaper::{self, WallpaperState};
+    use crate::wallpaper;
     use crate::{cli, selftest, util};
 
     pub struct Diag {
@@ -50,13 +51,24 @@ mod enabled {
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(500));
             let store = app.state::<StatsStore>();
-            let window = main_hwnd(&app).ok().and_then(|raw| {
-                let layout = wallpaper::current_layout(&app.state::<WallpaperState>());
-                wallpaper::inspect(hwnd_from(raw), layout.is_some(), layout).ok()
-            });
+            // The window measured is the first wallpaper if one runs, else the launcher.
+            let wall = app.state::<Runs>().wallpapers().into_iter().next();
+            let window = match &wall {
+                Some(run) => app
+                    .get_webview_window(&run.label)
+                    .and_then(|w| w.hwnd().ok())
+                    .and_then(|h| {
+                        let layout = wallpaper::current_layout(&run.wp);
+                        wallpaper::inspect(h, layout.is_some(), layout).ok()
+                    }),
+                None => main_hwnd(&app)
+                    .ok()
+                    .and_then(|raw| wallpaper::inspect(hwnd_from(raw), false, None).ok()),
+            };
+            let label = wall.as_ref().map_or("main", |r| r.label.as_str());
             let value = serde_json::json!({
                 "epochMs": util::epoch_ms(),
-                "page": store.latest().map(|s| s.report),
+                "page": store.latest_for(label).map(|s| s.report),
                 "coldStartMs": store.cold_start_ms(),
                 "window": window,
                 "renderPaused": app.state::<RenderPause>().get(),

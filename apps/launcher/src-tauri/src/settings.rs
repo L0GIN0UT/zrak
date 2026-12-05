@@ -1,0 +1,517 @@
+//! The app's settings: one small JSON file in the app config directory with a versioned schema.
+//!
+//! Only preferences live here (which reactions are on, window behaviour, the last theme id).
+//! Nothing about user input is ever stored: no typing data, no audio data, no pointer positions.
+//! The page may ask for the file's content and replace it; every value is validated here.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use crate::util::{lock, CmdResult};
+
+/// Schema version written to the file. A file with a newer version is not read (defaults are used)
+/// so that an older build never misreads a newer layout.
+pub const VERSION: u32 = 1;
+
+/// What happens when the launcher window is closed while wallpapers run and the question is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseAction {
+    #[default]
+    Tray,
+    Quit,
+}
+
+/// The reaction toggles of the drawer: they apply to every theme.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct Reactions {
+    pub cursor: bool,
+    pub clicks: bool,
+    pub audio: bool,
+    pub typing: bool,
+    /// 0..=100, 50 = unchanged.
+    pub audio_sensitivity: u32,
+}
+
+impl Default for Reactions {
+    fn default() -> Self {
+        Self {
+            cursor: true,
+            clicks: true,
+            // Sound analysis and typing-speed counting start OFF: the user turns them on in the
+            // first-run card (or later in the drawer), knowing what they do.
+            audio: false,
+            typing: false,
+            audio_sensitivity: 50,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct Settings {
+    pub version: u32,
+    /// Id of the theme that was selected or launched last (not input data).
+    pub last_theme: Option<String>,
+    pub reactions: Reactions,
+    /// Settings screen: the typing rate may be measured at all (master switch).
+    pub typing_allowed: bool,
+    /// Settings screen: the sound may be analysed at all (master switch).
+    pub audio_allowed: bool,
+    /// Wallpapers stop drawing while a full-screen or maximised window covers the desktop.
+    pub pause_fullscreen: bool,
+    /// Ask what to do when the launcher is closed while wallpapers run.
+    pub ask_on_close: bool,
+    /// The remembered answer when the question is switched off.
+    pub close_action: CloseAction,
+    /// The first-run card (what sound and typing analysis do) was dismissed.
+    pub first_run_done: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            last_theme: None,
+            reactions: Reactions::default(),
+            typing_allowed: true,
+            audio_allowed: true,
+            pause_fullscreen: true,
+            ask_on_close: true,
+            close_action: CloseAction::Tray,
+            first_run_done: false,
+        }
+    }
+}
+
+/// The fields of [`Reactions`] a page wants to change.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReactionsPatch {
+    pub cursor: Option<bool>,
+    pub clicks: Option<bool>,
+    pub audio: Option<bool>,
+    pub typing: Option<bool>,
+    pub audio_sensitivity: Option<u32>,
+}
+
+/// The fields a page wants to change. The page sends only what the user changed, so a value set
+/// elsewhere in the meantime (the close dialog's "do not ask again") is never overwritten by a
+/// stale copy of the whole file.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingsPatch {
+    pub last_theme: Option<String>,
+    pub reactions: Option<ReactionsPatch>,
+    pub typing_allowed: Option<bool>,
+    pub audio_allowed: Option<bool>,
+    pub pause_fullscreen: Option<bool>,
+    pub ask_on_close: Option<bool>,
+    pub close_action: Option<CloseAction>,
+    pub first_run_done: Option<bool>,
+}
+
+impl Settings {
+    /// Applies the named fields of `p`, leaves the rest.
+    pub fn apply(&mut self, p: &SettingsPatch) {
+        if let Some(v) = &p.last_theme {
+            self.last_theme = Some(v.clone());
+        }
+        if let Some(r) = &p.reactions {
+            let t = &mut self.reactions;
+            t.cursor = r.cursor.unwrap_or(t.cursor);
+            t.clicks = r.clicks.unwrap_or(t.clicks);
+            t.audio = r.audio.unwrap_or(t.audio);
+            t.typing = r.typing.unwrap_or(t.typing);
+            t.audio_sensitivity = r.audio_sensitivity.unwrap_or(t.audio_sensitivity);
+        }
+        self.typing_allowed = p.typing_allowed.unwrap_or(self.typing_allowed);
+        self.audio_allowed = p.audio_allowed.unwrap_or(self.audio_allowed);
+        self.pause_fullscreen = p.pause_fullscreen.unwrap_or(self.pause_fullscreen);
+        self.ask_on_close = p.ask_on_close.unwrap_or(self.ask_on_close);
+        self.close_action = p.close_action.unwrap_or(self.close_action);
+        self.first_run_done = p.first_run_done.unwrap_or(self.first_run_done);
+    }
+
+    /// Whether the pointer position may be read right now.
+    pub fn cursor_on(&self) -> bool {
+        self.reactions.cursor
+    }
+
+    /// Whether the mouse buttons may be read right now.
+    pub fn clicks_on(&self) -> bool {
+        self.reactions.clicks
+    }
+
+    /// Rejects values the app never writes itself.
+    pub fn validate(&self) -> CmdResult<()> {
+        if self.version != VERSION {
+            return Err(format!("unsupported settings version {}", self.version));
+        }
+        if self.reactions.audio_sensitivity > 100 {
+            return Err("audioSensitivity must be 0..=100".into());
+        }
+        if let Some(id) = &self.last_theme {
+            if !crate::cli::valid_theme_id(id) {
+                return Err("lastTheme is not a valid theme id".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the keyboard may be looked at (to count presses) right now.
+    pub fn keys_on(&self) -> bool {
+        self.typing_allowed && self.reactions.typing
+    }
+
+    /// Whether the output sound may be analysed right now.
+    pub fn audio_on(&self) -> bool {
+        self.audio_allowed && self.reactions.audio
+    }
+}
+
+/// Parses the file's text; anything unusable gives the defaults (the file is then overwritten by
+/// the next save).
+fn parse(text: &str) -> Settings {
+    match serde_json::from_str::<Settings>(text) {
+        Ok(s) if s.validate().is_ok() => s,
+        _ => Settings::default(),
+    }
+}
+
+/// The settings in memory plus the file they are saved to (`None`: memory only, used by the
+/// diagnostic self-test so that it never touches the user's file).
+pub struct SettingsStore {
+    path: Option<PathBuf>,
+    current: Mutex<Settings>,
+    io: Mutex<()>,
+}
+
+impl SettingsStore {
+    pub fn load(path: Option<PathBuf>) -> Self {
+        let current = path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map_or_else(Settings::default, |t| parse(&t));
+        Self {
+            path,
+            current: Mutex::new(current),
+            io: Mutex::new(()),
+        }
+    }
+
+    pub fn get(&self) -> Settings {
+        lock(&self.current).clone()
+    }
+
+    /// Validates, keeps in memory and writes the file. A failed write is reported but the new
+    /// values stay in effect.
+    #[cfg(test)]
+    pub fn set(&self, next: Settings) -> CmdResult<()> {
+        next.validate()?;
+        *lock(&self.current) = next;
+        self.write_latest()
+    }
+
+    /// Reads, changes, validates and stores under one lock (two writers never lose each other's
+    /// field), then writes the file.
+    pub fn update(&self, change: impl FnOnce(&mut Settings)) -> CmdResult<Settings> {
+        let next = {
+            let mut cur = lock(&self.current);
+            let mut next = cur.clone();
+            change(&mut next);
+            next.validate()?;
+            *cur = next.clone();
+            next
+        };
+        self.write_latest()?;
+        Ok(next)
+    }
+
+    /// Writes the newest in-memory values through a temporary sibling, so a reader never sees half
+    /// a file. Writers are serialised and each writes the latest state, so the file never ends up
+    /// older than memory.
+    fn write_latest(&self) -> CmdResult<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let _io = lock(&self.io);
+        let text = serde_json::to_string_pretty(&self.get()).map_err(|e| e.to_string())?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("settings folder: {e}"))?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, text).map_err(|e| format!("settings file: {e}"))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("settings file: {e}"))
+    }
+}
+
+/// What the input readers may do right now, derived from the settings. Read on every sample
+/// request, so a switch takes effect at once; the keyboard is not looked at while `keys` is off.
+pub struct Switches {
+    cursor: AtomicBool,
+    clicks: AtomicBool,
+    keys: AtomicBool,
+    audio: AtomicBool,
+    pause_covered: AtomicBool,
+}
+
+impl Default for Switches {
+    fn default() -> Self {
+        Self {
+            cursor: AtomicBool::new(true),
+            clicks: AtomicBool::new(true),
+            keys: AtomicBool::new(false),
+            audio: AtomicBool::new(false),
+            pause_covered: AtomicBool::new(true),
+        }
+    }
+}
+
+impl Switches {
+    pub fn apply(&self, s: &Settings) {
+        self.cursor.store(s.cursor_on(), Ordering::Relaxed);
+        self.clicks.store(s.clicks_on(), Ordering::Relaxed);
+        self.keys.store(s.keys_on(), Ordering::Relaxed);
+        self.audio.store(s.audio_on(), Ordering::Relaxed);
+        self.pause_covered
+            .store(s.pause_fullscreen, Ordering::Relaxed);
+    }
+
+    pub fn cursor(&self) -> bool {
+        self.cursor.load(Ordering::Relaxed)
+    }
+
+    pub fn clicks(&self) -> bool {
+        self.clicks.load(Ordering::Relaxed)
+    }
+
+    pub fn keys(&self) -> bool {
+        self.keys.load(Ordering::Relaxed)
+    }
+
+    pub fn audio(&self) -> bool {
+        self.audio.load(Ordering::Relaxed)
+    }
+
+    pub fn pause_covered(&self) -> bool {
+        self.pause_covered.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_file(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("asci-settings-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        dir.join(name)
+    }
+
+    #[test]
+    fn defaults_are_valid_and_privacy_friendly_in_what_they_store() {
+        let d = Settings::default();
+        assert!(d.validate().is_ok());
+        let json = serde_json::to_string(&d).unwrap_or_default();
+        // Only preferences: no field could hold input data.
+        for word in ["key", "press", "sample", "position", "text"] {
+            assert!(!json.to_lowercase().contains(word), "{word} in {json}");
+        }
+    }
+
+    #[test]
+    fn a_saved_file_round_trips() {
+        let path = temp_file("roundtrip.json");
+        let _ = std::fs::remove_file(&path);
+        let store = SettingsStore::load(Some(path.clone()));
+        assert_eq!(store.get(), Settings::default());
+        let mut s = store.get();
+        s.last_theme = Some("eye-photo".into());
+        s.first_run_done = true;
+        s.reactions.cursor = false;
+        s.reactions.audio_sensitivity = 80;
+        s.ask_on_close = false;
+        s.close_action = CloseAction::Quit;
+        assert!(store.set(s.clone()).is_ok());
+        assert_eq!(SettingsStore::load(Some(path.clone())).get(), s);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn broken_unknown_or_newer_files_fall_back_to_defaults() {
+        assert_eq!(parse("{ not json"), Settings::default());
+        assert_eq!(parse(r#"{"surprise":1}"#), Settings::default());
+        assert_eq!(parse(r#"{"version":2}"#), Settings::default());
+        assert_eq!(
+            parse(r#"{"reactions":{"audioSensitivity":500}}"#),
+            Settings::default()
+        );
+        // A partial file keeps what it states and defaults the rest.
+        let s = parse(r#"{"version":1,"pauseFullscreen":false}"#);
+        assert!(!s.pause_fullscreen && s.ask_on_close);
+    }
+
+    #[test]
+    fn invalid_values_are_refused_and_memory_only_never_writes() {
+        let store = SettingsStore::load(None);
+        let bad_id = Settings {
+            last_theme: Some("Bad Id!".into()),
+            ..Settings::default()
+        };
+        assert!(store.set(bad_id).is_err());
+        let loud = Settings {
+            reactions: Reactions {
+                audio_sensitivity: 101,
+                ..Reactions::default()
+            },
+            ..Settings::default()
+        };
+        assert!(store.set(loud).is_err());
+        let quiet = Settings {
+            reactions: Reactions {
+                cursor: false,
+                ..Reactions::default()
+            },
+            ..Settings::default()
+        };
+        assert!(store.set(quiet).is_ok());
+        assert!(!store.get().reactions.cursor);
+    }
+
+    fn all_on() -> Settings {
+        Settings {
+            reactions: Reactions {
+                audio: true,
+                typing: true,
+                ..Reactions::default()
+            },
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn sound_and_typing_are_off_on_first_start_and_cursor_and_clicks_on() {
+        let d = Settings::default();
+        assert!(!d.keys_on() && !d.audio_on());
+        assert!(d.cursor_on() && d.clicks_on());
+        assert!(!d.first_run_done);
+        let sw = Switches::default();
+        sw.apply(&d);
+        assert!(!sw.keys() && !sw.audio() && sw.cursor() && sw.clicks());
+    }
+
+    #[test]
+    fn an_existing_file_keeps_its_stored_values() {
+        let s = parse(
+            r#"{"version":1,"reactions":{"audio":true,"typing":true,"cursor":true,"clicks":false,"audioSensitivity":50}}"#,
+        );
+        assert!(s.reactions.audio && s.reactions.typing && !s.reactions.clicks);
+    }
+
+    #[test]
+    fn switches_follow_master_and_toggle_together() {
+        let sw = Switches::default();
+        let mut s = all_on();
+        sw.apply(&s);
+        assert!(sw.keys() && sw.audio() && sw.pause_covered());
+        s.typing_allowed = false;
+        s.reactions.audio = false;
+        s.pause_fullscreen = false;
+        sw.apply(&s);
+        assert!(!sw.keys() && !sw.audio() && !sw.pause_covered());
+        s.typing_allowed = true; // the toggle is still on
+        sw.apply(&s);
+        assert!(sw.keys());
+        s.reactions.typing = false; // master on, toggle off
+        sw.apply(&s);
+        assert!(!sw.keys());
+    }
+
+    #[test]
+    fn the_pointer_switches_follow_their_toggles() {
+        let sw = Switches::default();
+        let mut s = Settings::default();
+        s.reactions.cursor = false;
+        sw.apply(&s);
+        assert!(!sw.cursor() && sw.clicks());
+        s.reactions.clicks = false;
+        sw.apply(&s);
+        assert!(!sw.clicks());
+    }
+
+    #[test]
+    fn a_patch_only_touches_the_fields_it_names() {
+        // The close dialog stored "do not ask again" after the page's copy was made; the page then
+        // saves a change of its own. The remembered answer must survive.
+        let store = SettingsStore::load(None);
+        let _ = store.update(|s| {
+            s.ask_on_close = false;
+            s.close_action = CloseAction::Quit;
+        });
+        let patch = SettingsPatch {
+            reactions: Some(ReactionsPatch {
+                audio_sensitivity: Some(70),
+                ..ReactionsPatch::default()
+            }),
+            ..SettingsPatch::default()
+        };
+        assert!(store.update(|s| s.apply(&patch)).is_ok());
+        let now = store.get();
+        assert!(!now.ask_on_close && now.close_action == CloseAction::Quit);
+        assert_eq!(now.reactions.audio_sensitivity, 70);
+        assert!(
+            now.reactions.cursor && !now.reactions.audio,
+            "untouched fields stay"
+        );
+    }
+
+    #[test]
+    fn a_patch_is_validated_and_unknown_fields_are_refused() {
+        let store = SettingsStore::load(None);
+        let bad = SettingsPatch {
+            reactions: Some(ReactionsPatch {
+                audio_sensitivity: Some(900),
+                ..ReactionsPatch::default()
+            }),
+            ..SettingsPatch::default()
+        };
+        assert!(store.update(|s| s.apply(&bad)).is_err());
+        assert_eq!(
+            store.get().reactions.audio_sensitivity,
+            50,
+            "a refused patch changes nothing"
+        );
+        assert!(serde_json::from_str::<SettingsPatch>(r#"{"surprise":1}"#).is_err());
+        assert!(serde_json::from_str::<SettingsPatch>(r#"{"askOnClose":false}"#).is_ok());
+    }
+
+    #[test]
+    fn two_writers_never_lose_each_others_field() {
+        let store = std::sync::Arc::new(SettingsStore::load(None));
+        let handles: Vec<_> = (0..2)
+            .map(|i| {
+                let store = std::sync::Arc::clone(&store);
+                std::thread::spawn(move || {
+                    for _ in 0..200 {
+                        let _ = store.update(|s| {
+                            if i == 0 {
+                                s.ask_on_close = false;
+                            } else {
+                                s.pause_fullscreen = false;
+                            }
+                        });
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            let _ = h.join();
+        }
+        let s = store.get();
+        assert!(!s.ask_on_close && !s.pause_fullscreen);
+    }
+}

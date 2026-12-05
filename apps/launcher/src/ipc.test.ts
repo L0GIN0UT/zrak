@@ -21,6 +21,21 @@ describe('hasInputFields', () => {
     expect(hasInputFields({ ...good, client: null })).toBe(true);
   });
 
+  it('accepts an absent spectrum or exactly 32 bytes and rejects anything else', () => {
+    const bands = Array.from({ length: 32 }, (_, i) => i * 8);
+    expect(hasInputFields({ ...good, audioBands: bands })).toBe(true);
+    expect(hasInputFields({ ...good, audioBands: undefined })).toBe(true);
+    expect(hasInputFields({ ...good, audioBands: bands.slice(1) })).toBe(false);
+    expect(hasInputFields({ ...good, audioBands: [...bands, 1] })).toBe(false);
+    expect(hasInputFields({ ...good, audioBands: [] })).toBe(false);
+    expect(hasInputFields({ ...good, audioBands: null })).toBe(false);
+    expect(hasInputFields({ ...good, audioBands: 'x' })).toBe(false);
+    expect(hasInputFields({ ...good, audioBands: bands.map(() => 256) })).toBe(false);
+    expect(hasInputFields({ ...good, audioBands: bands.map(() => -1) })).toBe(false);
+    expect(hasInputFields({ ...good, audioBands: bands.map(() => 1.5) })).toBe(false);
+    expect(hasInputFields({ ...good, audioBands: bands.map(() => Number.NaN) })).toBe(false);
+  });
+
   it('rejects non-objects and missing fields', () => {
     for (const v of [null, undefined, 5, 'x', []]) expect(hasInputFields(v)).toBe(false);
     const noClient: Record<string, unknown> = { ...good };
