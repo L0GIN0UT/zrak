@@ -21,7 +21,7 @@ export const WORLD_W = GRID.cols * CELL_ASPECT;
 export const WORLD_H = GRID.rows;
 
 // --- particles ----------------------------------------------------------------------------------------
-export const PARTICLES = 5000;
+export const PARTICLES = 4000;
 /** Orbit radius of a particle = R * (RI_MIN + (1 - RI_MIN) * h^RI_POW), h seeded 0..1. */
 export const RI_MIN = 0.28;
 export const RI_POW = 0.7;
@@ -55,7 +55,14 @@ export const SPEED_TC = 0.12;
 export const OMEGA = 8;
 export const ZETA = 0.85;
 /** Orbit radius of a moving flock shrinks to this share at full `fast`. */
-export const FAST_SHRINK = 0.5;
+export const FAST_SHRINK = 0.75;
+/** Fast pointer: stretch along the motion axis, pinch across it, axis smoothing (s). */
+export const FAST_STRETCH = 1.1;
+export const FAST_PINCH = 0.75;
+export const AXIS_TC = 0.15;
+/** The dark eye: radius (share of R) kept clear at the pattern centre and the push (units/s^2). */
+export const EYE_R = 0.2;
+export const EYE_PUSH = 160;
 /** A pressed button: ring radius (units), thickness share, how fast it forms (s). */
 export const RING_R = 25;
 export const RING_THICK = 0.34;
@@ -137,7 +144,7 @@ export const TYPING_OMEGA = 0.25;
 
 // --- the field --------------------------------------------------------------------------------------
 /** Particles per cell that count as 1.0 of density. */
-export const DENS_REF = 2.4;
+export const DENS_REF = 1.95;
 /** The trail keeps the density and fades with this time constant; its weight against the body. */
 export const TRAIL_TC = 0.3;
 export const TRAIL_GAIN = 0.32;
@@ -189,8 +196,8 @@ export const PAT_OMEGA = 0.7;
 export const PAT_SPREAD = 0.08;
 /** Spiral arms of unequal weight, the share of particles that sit between them, arm width (rad) and twist (rad). */
 export const ARM_SHARES: readonly number[] = [0.5, 0.32, 0.18];
-export const ARM_VEIL = 0.06;
-export const ARM_WIDTH = 0.2;
+export const ARM_VEIL = 0.04;
+export const ARM_WIDTH = 0.15;
 export const ARM_TWIST = 2.8;
 /** Thickness of the disc as a share of the radius. */
 export const ZH = 0.3;

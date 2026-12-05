@@ -47,6 +47,11 @@ export interface SwarmTables {
   readonly map: Int32Array;
   /** World position of the cell centres. */
   readonly colX: Float32Array;
+  /** Per-row scratch of the shock bands: gain, add, ice and band weight per column. */
+  readonly shMul: Float32Array;
+  readonly shAdd: Float32Array;
+  readonly shIce: Float32Array;
+  readonly shBand: Float32Array;
   readonly rowY: Float32Array;
 }
 
@@ -99,6 +104,10 @@ export function buildTables(
     tone,
     map,
     colX,
+    shMul: new Float32Array(cols).fill(1),
+    shAdd: new Float32Array(cols),
+    shIce: new Float32Array(cols),
+    shBand: new Float32Array(cols),
     rowY,
   };
 }

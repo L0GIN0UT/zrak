@@ -15,6 +15,18 @@ const SH_A = new Float64Array(C.MAX_SHOCKS);
 const SH_W = new Float64Array(C.MAX_SHOCKS);
 const SH_ICE = new Uint8Array(C.MAX_SHOCKS);
 
+/** Band profiles over q = (distance - radius) / width in [-5, 2.5], sampled once (no exp per cell). */
+const PROF_N = 512;
+const PROF_Q0 = -5;
+const PROF_SCALE = PROF_N / 7.5;
+const RIPPLE_PROFILE = new Float32Array(PROF_N + 1);
+const ICE_PROFILE = new Float32Array(PROF_N + 1);
+for (let i = 0; i <= PROF_N; i++) {
+  const q = PROF_Q0 + i / PROF_SCALE;
+  RIPPLE_PROFILE[i] = Math.exp(-q * q) - 0.45 * Math.exp(-((q + 2.6) * (q + 2.6)) * 0.5);
+  ICE_PROFILE[i] = q > 2.5 || q < -2.5 ? 0 : Math.exp(-q * q);
+}
+
 function collectShocks(s: SwarmState): number {
   let n = 0;
   for (let k = 0; k < C.MAX_SHOCKS; k++) {
@@ -36,10 +48,73 @@ function collectShocks(s: SwarmState): number {
   return n;
 }
 
+/**
+ * Writes the shock bands of one row into the table scratch, visiting only the columns of the two
+ * arcs where the annulus of each shock crosses the row. Returns whether anything was written.
+ */
+function shockRow(t: SwarmTables, wy: number, n: number): boolean {
+  const { colX, shMul, shAdd, shIce, shBand } = t;
+  const cols = t.cols;
+  const x0 = colX[0] as number;
+  const cw = cols > 1 ? ((colX[cols - 1] as number) - x0) / (cols - 1) : 1;
+  let any = false;
+  for (let k = 0; k < n; k++) {
+    const dy = wy - (SH_Y[k] as number);
+    const rad = SH_R[k] as number;
+    const w = SH_W[k] as number;
+    const hi = rad + 5 * w;
+    const hi2 = hi * hi - dy * dy;
+    if (hi2 <= 0) continue;
+    const ahi = Math.sqrt(hi2);
+    const lo = rad - 5 * w;
+    const lo2 = lo > 0 ? lo * lo - dy * dy : 0;
+    const alo = lo2 > 0 ? Math.sqrt(lo2) : 0;
+    const ox = SH_X[k] as number;
+    const ice = SH_ICE[k] === 1;
+    const amp = SH_A[k] as number;
+    for (let arc = 0; arc < 2; arc++) {
+      const sgn = arc === 0 ? 1 : -1;
+      if (arc === 1 && alo === 0) break; // one interval already covers the middle
+      // columns whose dx = x - ox lies in [alo, ahi] (right arc) or [-ahi, -alo] (left arc)
+      const xa = alo === 0 && arc === 0 ? ox - ahi : sgn > 0 ? ox + alo : ox - ahi;
+      const xb = alo === 0 && arc === 0 ? ox + ahi : sgn > 0 ? ox + ahi : ox - alo;
+      let c0 = Math.ceil((xa - x0) / cw);
+      let c1 = Math.floor((xb - x0) / cw);
+      if (c0 < 0) c0 = 0;
+      if (c1 >= cols) c1 = cols - 1;
+      for (let c = c0; c <= c1; c++) {
+        const dx = (colX[c] as number) - ox;
+        const q = (Math.sqrt(dx * dx + dy * dy) - rad) / w;
+        let m: number;
+        let a: number;
+        if (ice) {
+          if (q > 2.5 || q < -2.5) continue;
+          const g = (ICE_PROFILE[((q - PROF_Q0) * PROF_SCALE + 0.5) | 0] as number) * amp;
+          m = 1 + 2.4 * g;
+          a = 0.5 * g;
+          shIce[c] = (shIce[c] as number) + g;
+        } else {
+          // a bright band with a dark wake behind it, travelling through the body
+          if (q > 2.5 || q < -5) continue;
+          const mm = (RIPPLE_PROFILE[((q - PROF_Q0) * PROF_SCALE + 0.5) | 0] as number) * amp;
+          m = 1 + 4.5 * mm;
+          a = mm > 0 ? 0.25 * mm : 0;
+          if (mm > 0) shBand[c] = (shBand[c] as number) + mm;
+        }
+        if (m < 0) m = 0;
+        shMul[c] = (shMul[c] as number) * m;
+        shAdd[c] = (shAdd[c] as number) * m + a;
+        any = true;
+      }
+    }
+  }
+  return any;
+}
+
 function drawField(s: SwarmState, t: SwarmTables, surface: ThemeSurface): void {
   const { cols, rows, glyphs, colors } = surface;
   const { dens, trail, fvx, fvy, fz } = s;
-  const { map, noise, lut, tone, body, trail: trailLut } = t;
+  const { map, noise, lut, tone, body, trail: trailLut, shMul, shAdd, shIce, shBand } = t;
   const a = s.audio;
   const invRef = 1 / C.DENS_REF;
   const gain = (1 + C.BREATH_GAIN * a.bass + 0.2 * a.loud) * invRef;
@@ -57,6 +132,7 @@ function drawField(s: SwarmState, t: SwarmTables, surface: ThemeSurface): void {
   const speedTint = 1 / C.SPEED_TINT;
   for (let r = 0; r < rows; r++) {
     const wy = t.rowY[r] as number;
+    const rowActive = nShocks > 0 && shockRow(t, wy, nShocks);
     for (let c = 0; c < cols; c++) {
       const o = r * cols + c;
       const f = map[o] as number;
@@ -76,36 +152,14 @@ function drawField(s: SwarmState, t: SwarmTables, surface: ThemeSurface): void {
       }
       let ice = 0;
       let band = 0;
-      if (nShocks > 0) {
-        const wx = t.colX[c] as number;
-        for (let k = 0; k < nShocks; k++) {
-          const dy = wy - (SH_Y[k] as number);
-          const rad = SH_R[k] as number;
-          const w = SH_W[k] as number;
-          if (dy > rad + 4 * w || dy < -rad - 4 * w) continue;
-          const dx = wx - (SH_X[k] as number);
-          if (dx > rad + 4 * w || dx < -rad - 4 * w) continue;
-          const d2 = dx * dx + dy * dy;
-          const hi = rad + 5 * w;
-          if (d2 > hi * hi) continue;
-          const lo = rad - 5 * w;
-          if (lo > 0 && d2 < lo * lo) continue;
-          const dist = Math.sqrt(d2);
-          const q = (dist - rad) / w;
-          if (SH_ICE[k] === 1) {
-            if (q > 2.5 || q < -2.5) continue;
-            const g = Math.exp(-q * q) * (SH_A[k] as number);
-            x = x * (1 + 2.4 * g) + 0.5 * g;
-            ice += g;
-          } else {
-            // a bright band with a dark wake behind it, travelling through the body
-            if (q > 2.5 || q < -5) continue;
-            const g = Math.exp(-q * q) - 0.45 * Math.exp(-((q + 2.6) * (q + 2.6)) * 0.5);
-            const m = g * (SH_A[k] as number);
-            x = x * (1 + 4.5 * m) + (m > 0 ? 0.25 * m : 0);
-            if (m > 0) band += m;
-          }
-        }
+      if (rowActive) {
+        x = x * (shMul[c] as number) + (shAdd[c] as number);
+        ice = shIce[c] as number;
+        band = shBand[c] as number;
+        shMul[c] = 1;
+        shAdd[c] = 0;
+        shIce[c] = 0;
+        shBand[c] = 0;
         if (x < 0) x = 0;
       }
       if (sparkle > 0 && x >= C.X_CUT && x < 0.6) {

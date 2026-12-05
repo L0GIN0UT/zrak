@@ -137,6 +137,9 @@ export interface SwarmState {
   readonly trail: Float32Array;
 
   // pattern: tilt phases and the centres of the satellite groups
+  /** Smoothed unit direction of the target's motion (the ribbon axis). */
+  mdx: number;
+  mdy: number;
   tiltPhase: number;
   tiltPhase2: number;
   readonly satX: Float64Array;
@@ -216,6 +219,8 @@ export function createSwarm(seed: number): SwarmState {
     fvy: new Float32Array(FIELD_N),
     fz: new Float32Array(FIELD_N),
     trail: new Float32Array(FIELD_N),
+    mdx: 1,
+    mdy: 0,
     tiltPhase: TAU * rand4(0, 0, sd, CH.TILT),
     tiltPhase2: TAU * rand4(1, 0, sd, CH.TILT),
     satX: new Float64Array(C.SAT_N + 1),
@@ -423,7 +428,7 @@ function stepParticles(s: SwarmState, dt: number, bin: boolean, splat: boolean):
   const cdamp = 2 * C.ZETA * omega * (0.3 + 0.7 * (1 - scatter));
   const time = s.time;
   // typing makes the whole pattern spin faster
-  const spin = 1 + C.TYPING_SPIN * s.typing;
+  const spin = (1 + C.TYPING_SPIN * s.typing) * (dt / C.STEP);
   const wobble = C.WOBBLE * (1 + 0.8 * s.typing);
   // tilt of the pattern plane: axis angle and slope, flat while the button holds the ring
   const phi = C.TILT_AXIS_RATE * time + s.tiltPhase;
@@ -447,6 +452,13 @@ function stepParticles(s: SwarmState, dt: number, bin: boolean, splat: boolean):
   const hiX = C.WORLD_W + C.WORLD_MARGIN;
   const hiY = C.WORLD_H + C.WORLD_MARGIN;
   const align = C.ALIGN * (1 - 0.85 * scatter);
+  const ribbon = s.fast;
+  const mdx = s.mdx;
+  const mdy = s.mdy;
+  const stretch = 1 + C.FAST_STRETCH * ribbon;
+  const pinch = 1 - C.FAST_PINCH * ribbon;
+  const eyeR = C.EYE_R * R * (1 - down);
+  const eyeR2 = eyeR * eyeR;
   const GX = C.GX;
   const GY = C.GY;
   if (bin) {
@@ -506,8 +518,19 @@ function stepParticles(s: SwarmState, dt: number, bin: boolean, splat: boolean):
     const hz = (zh[i] as number) * r * (1 - dn);
     const yt = Y * cb - hz * sb;
     const depth = Y * sb + hz * cb;
-    const px0 = cxC + X * cu - yt * su;
-    const py0 = cyC + X * su + yt * cu;
+    let offx = X * cu - yt * su;
+    let offy = X * su + yt * cu;
+    if (ribbon > 0) {
+      // fast: stretch along the motion axis, pinch across it
+      const al = offx * mdx + offy * mdy;
+      const cr = -offx * mdy + offy * mdx;
+      const a2 = al * stretch;
+      const c2 = cr * pinch;
+      offx = a2 * mdx - c2 * mdy;
+      offy = a2 * mdy + c2 * mdx;
+    }
+    const px0 = cxC + offx;
+    const py0 = cyC + offy;
     // velocity of that point (the pattern turns)
     const om = (prate[i] as number) * spin;
     const xd = -Y * om;
@@ -521,6 +544,18 @@ function stepParticles(s: SwarmState, dt: number, bin: boolean, splat: boolean):
     const cc = cdamp * (0.4 + 0.6 * (spk[i] as number));
     let ax = k2 * (px0 - x) - cc * wx;
     let ay = k2 * (py0 - y) - cc * wy;
+    if (g === 0 && eyeR2 > 0) {
+      // keep the dark eye open at the centre of the pattern
+      const ex = x - tx;
+      const ey = y - ty;
+      const e2 = ex * ex + ey * ey;
+      if (e2 < eyeR2) {
+        const e = Math.sqrt(e2) + 0.05;
+        const push = (C.EYE_PUSH * (1 - e / eyeR)) / e;
+        ax += ex * push;
+        ay += ey * push;
+      }
+    }
     // coarse flow field: neighbours' mean velocity, cohesion and turbulence (bilinear)
     let gx = x * INV_COARSE - 0.5;
     let gy = y * INV_COARSE - 0.5;
@@ -760,6 +795,16 @@ export function updateSwarm(s: SwarmState, input: ThemeInput, dt: number): void 
   const sp = Math.sqrt(s.tvx * s.tvx + s.tvy * s.tvy);
   s.speed += (sp - s.speed) * (1 - Math.exp(-dt / C.SPEED_TC));
   s.fast = smoothstep(C.FAST_FROM, C.FAST_TO, s.speed);
+  if (sp > 8) {
+    const k = 1 - Math.exp(-dt / C.AXIS_TC);
+    let ax = s.mdx + (s.tvx / sp - s.mdx) * k;
+    let ay = s.mdy + (s.tvy / sp - s.mdy) * k;
+    const n = Math.sqrt(ax * ax + ay * ay) || 1;
+    ax /= n;
+    ay /= n;
+    s.mdx = ax;
+    s.mdy = ay;
+  }
 
   // --- envelopes
   const downGoal = input.pointerDown === true ? 1 : 0;
@@ -823,7 +868,6 @@ export function updateSwarm(s: SwarmState, input: ThemeInput, dt: number): void 
     if ((s.shAge[k] as number) >= life) s.shKind[k] = SHOCK_NONE;
     else if (s.shKind[k] === SHOCK_RIPPLE) ripples++;
   }
-  if (ripples > 0) rippleKick(s, dt);
 
   // --- the flock
   const splitShrink = 1 + (C.SPLIT_SHRINK - 1) * s.split;
@@ -840,11 +884,14 @@ export function updateSwarm(s: SwarmState, input: ThemeInput, dt: number): void 
     s.satX[g] = s.tx + Math.cos(ang) * dist;
     s.satY[g] = s.ty + Math.sin(ang) * dist * 0.8;
   }
-  const bin = s.stepNo % C.COARSE_EVERY === 0;
-  const splat = s.stepNo % C.FIELD_EVERY === 0;
-  stepParticles(s, dt, bin, splat);
-  if (bin) buildCoarse(s);
-  if (splat) buildFine(s);
+  // the particles advance every second step with a doubled dt (60 Hz); the rest runs at 120 Hz
+  if (s.stepNo % 2 === 0) {
+    const bin = s.stepNo % C.COARSE_EVERY === 0;
+    if (ripples > 0) rippleKick(s, 2 * dt);
+    stepParticles(s, 2 * dt, bin, true);
+    if (bin) buildCoarse(s);
+    buildFine(s);
+  }
 }
 
 // --- read-outs -------------------------------------------------------------------------------------
