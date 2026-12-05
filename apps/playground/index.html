@@ -44,8 +44,10 @@
   <body>
     <canvas id="view"></canvas>
     <div id="hud">starting…</div>
-    <button id="open" type="button" title="Or drop an image on the window">open image</button>
-    <input id="file" type="file" accept="image/*" hidden />
+    <button id="open" type="button" title="Or drop an image or a video on the window">
+      open file
+    </button>
+    <input id="file" type="file" accept="image/*,video/*" hidden />
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -1,5 +1,6 @@
 export { createRenderer } from './renderer';
 export type { CellGrid, Renderer, RendererOptions } from './renderer';
+export type { FrameSource, OutputSpec, RawFrame, ResolvedOutput, SourceOptions } from './source';
 export {
   DEFAULT_EFFECTS,
   SPLIT_LIMIT_CELLS,

@@ -4,6 +4,7 @@ import {
   CONVERT_SHADER,
   CONVERT_TAPS,
   FRAGMENT_SHADER,
+  FRAGMENT_SHADER_ALPHA,
   FRAGMENT_SHADER_FX,
   PREMULTIPLY_SHADER,
   glslFloat,
@@ -143,5 +144,15 @@ describe('background colour', () => {
   });
   it('scan gain scales the ink only', () => {
     expect(FRAGMENT_SHADER_FX).toContain(`.rgb * row.y ${OVER_BACKGROUND}`);
+  });
+});
+
+describe('transparent output shader', () => {
+  it('has no background, writes straight alpha and keeps the row table lookup', () => {
+    expect(FRAGMENT_SHADER_ALPHA.startsWith('#version 300 es')).toBe(true);
+    expect(FRAGMENT_SHADER_ALPHA).not.toContain('uBackground');
+    expect(FRAGMENT_SHADER_ALPHA).toContain('texelFetch(uRows, ivec2(0, c.y), 0).rg');
+    expect(FRAGMENT_SHADER_ALPHA).toContain('pre / alpha');
+    expect(FRAGMENT_SHADER_ALPHA).toContain('vec4(0.0)');
   });
 });

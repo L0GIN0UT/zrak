@@ -131,6 +131,72 @@ void main() {
 `;
 
 /**
+ * Transparent raster pass (alpha output): the effects shader's pixel -> cell -> row shift -> glyph
+ * path, but the result is STRAIGHT alpha: colour is the glyph tint (scan gain applied) and alpha is
+ * the glyph coverage, so edge pixels keep the full tint with a partial alpha and there is no dark
+ * halo. There is no background: a pixel without ink is (0, 0, 0, 0). With split, red and green+blue
+ * come from the two shifted images; alpha is the larger of their coverages and the colour is
+ * un-premultiplied from the per-channel ink, so compositing the result over black gives exactly the
+ * opaque image over a black background. Always uses the row table (neutral when no effect is on).
+ */
+export const FRAGMENT_SHADER_ALPHA = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp usampler2D;
+
+uniform usampler2D uGlyphs;
+uniform sampler2D uColors;
+uniform sampler2D uAtlas;
+uniform sampler2D uRows;     // RG32F, 1 x rows: r = tear shift in cells, g = scan gain
+uniform ivec2 uViewport;
+uniform ivec2 uOrigin;
+uniform ivec2 uCell;
+uniform ivec2 uGrid;
+uniform int uAtlasCols;
+uniform int uGlyphCount;
+uniform int uSplitRed;
+uniform int uSplitBlue;
+
+out vec4 outColor;
+
+// rgb = tint with the row's scan gain, a = glyph coverage; all zero where there is no ink.
+vec4 ink(ivec2 p) {
+  ivec2 l = p - uOrigin;
+  if (l.x < 0 || l.y < 0) return vec4(0.0);
+  ivec2 c = l / uCell;
+  if (c.x >= uGrid.x || c.y >= uGrid.y) return vec4(0.0);
+  vec2 row = texelFetch(uRows, ivec2(0, c.y), 0).rg;
+  ivec2 s = ivec2(c.x - int(row.x), c.y);
+  if (s.x < 0 || s.x >= uGrid.x) return vec4(0.0);
+  int g = min(int(texelFetch(uGlyphs, s, 0).r), uGlyphCount - 1);
+  if (g <= 0) return vec4(0.0);
+  ivec2 inCell = l - c * uCell;
+  ivec2 t = ivec2(g % uAtlasCols, g / uAtlasCols) * uCell + inCell;
+  float coverage = texelFetch(uAtlas, t, 0).a;
+  return vec4(texelFetch(uColors, s, 0).rgb * row.y, coverage);
+}
+
+void main() {
+  ivec2 p = ivec2(int(gl_FragCoord.x), uViewport.y - 1 - int(gl_FragCoord.y));
+  vec3 pre;
+  float alpha;
+  if (uSplitRed == 0 && uSplitBlue == 0) {
+    vec4 a = ink(p);
+    pre = a.rgb * a.a;
+    alpha = a.a;
+  } else {
+    vec4 ar = ink(p - ivec2(uSplitRed, 0));
+    vec4 ab = ink(p + ivec2(uSplitBlue, 0));
+    pre = vec3(ar.r * ar.a, ab.g * ab.a, ab.b * ab.a);
+    alpha = max(ar.a, ab.a);
+  }
+  alpha = clamp(alpha, 0.0, 1.0);
+  outColor = alpha > 0.0 ? vec4(clamp(pre / alpha, 0.0, 1.0), alpha) : vec4(0.0);
+}
+`;
+
+/**
  * Premultiply pass: straight-alpha source (SRGB8_ALPHA8, sampled as linear) -> linear
  * premultiplied colour, written to level 0 of the mipmapped source texture (also
  * SRGB8_ALPHA8, so the write re-encodes to sRGB and later samples decode back to linear).

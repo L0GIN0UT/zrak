@@ -115,8 +115,12 @@ async function start(
   // An explicit ?image= wins over ?theme=: the page then starts in image mode.
   const requested = params.get('image');
   const wantsImage = requested !== null && (TEST_IMAGES as readonly string[]).includes(requested);
+  // ?video= starts in video mode: a URL value is loaded, an empty value waits for a dropped or opened
+  // file. Like an image, it wins over ?theme=.
+  const videoParam = params.get('video');
+  const wantsVideo = videoParam !== null;
   const themeEntry: ThemeEntry | null =
-    !wantsImage && themeParam !== null && Object.hasOwn(THEMES, themeParam)
+    !wantsImage && !wantsVideo && themeParam !== null && Object.hasOwn(THEMES, themeParam)
       ? (THEMES[themeParam] ?? null)
       : null;
   const weightParam = Number(params.get('weight'));
@@ -243,7 +247,39 @@ async function start(
   let leaveTheme = (): boolean => false;
   let sourceName = 'test pattern';
   let bitmap: ImageBitmap | null = null;
-  const useSource = (src: HTMLImageElement | ImageBitmap | null, name: string): void => {
+  // Video playback: the element is the source; every decoded frame marks it for re-upload.
+  let video: HTMLVideoElement | null = null;
+  let videoFrameReady = false;
+  let videoCallback = 0;
+  const hasFrameCallback = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+  const stopVideo = (): void => {
+    const v = video;
+    if (!v) return;
+    video = null;
+    if (videoCallback && hasFrameCallback) v.cancelVideoFrameCallback(videoCallback);
+    videoCallback = 0;
+    v.pause();
+    const url = v.dataset.objectUrl;
+    v.removeAttribute('src');
+    v.load();
+    if (url) URL.revokeObjectURL(url);
+  };
+  const startVideo = (v: HTMLVideoElement): void => {
+    stopVideo();
+    video = v;
+    videoFrameReady = true;
+    if (hasFrameCallback && frozenTime === null) {
+      const tick = (): void => {
+        videoFrameReady = true;
+        videoCallback = v.requestVideoFrameCallback(tick);
+      };
+      videoCallback = v.requestVideoFrameCallback(tick);
+    }
+  };
+  const useSource = (
+    src: HTMLImageElement | ImageBitmap | HTMLVideoElement | null,
+    name: string,
+  ): void => {
     try {
       renderer.setSource(src); // throws for an unusable source and then keeps the previous one
     } catch (err) {
@@ -255,7 +291,45 @@ async function start(
     if (leaveTheme() && src) renderer.setSource(src);
     bitmap?.close();
     bitmap = src instanceof ImageBitmap ? src : null;
+    if (src instanceof HTMLVideoElement) startVideo(src);
+    else stopVideo();
     sourceName = name;
+  };
+  /** Loads a video, seeks to ?t= when it is frozen, then shows it as the source. */
+  const openVideo = async (url: string, name: string, owned: boolean): Promise<void> => {
+    const v = document.createElement('video');
+    v.muted = true;
+    v.loop = true;
+    v.playsInline = true;
+    v.preload = 'auto';
+    if (owned) v.dataset.objectUrl = url;
+    v.src = url;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        v.addEventListener('loadeddata', () => resolve(), { once: true });
+        v.addEventListener('error', () => reject(new Error(`cannot decode "${name}"`)), {
+          once: true,
+        });
+      });
+      if (frozenTime !== null) {
+        v.pause();
+        const end = Number.isFinite(v.duration) ? Math.max(0, v.duration - 0.001) : frozenTime;
+        const target = Math.min(Math.max(0, frozenTime), end);
+        if (Math.abs(v.currentTime - target) > 1e-3) {
+          const seeked = new Promise<void>((resolve) =>
+            v.addEventListener('seeked', () => resolve(), { once: true }),
+          );
+          v.currentTime = target;
+          await seeked;
+        }
+      } else {
+        await v.play();
+      }
+      useSource(v, name);
+    } catch (err) {
+      if (owned) URL.revokeObjectURL(url);
+      throw err;
+    }
   };
   const guarded = (action: () => void): void => {
     try {
@@ -492,7 +566,19 @@ async function start(
     }
   }
 
+  if (wantsVideo && videoParam !== '' && videoParam !== '1') {
+    try {
+      await openVideo(videoParam, videoParam, false);
+    } catch (err) {
+      fail(err);
+    }
+  }
+
   const openFile = async (file: File): Promise<void> => {
+    if (file.type.startsWith('video/')) {
+      await openVideo(URL.createObjectURL(file), file.name, true);
+      return;
+    }
     if (!file.type.startsWith('image/')) return;
     useSource(await decodeFile(file), file.name);
   };
@@ -596,6 +682,11 @@ async function start(
       fillTestPattern(grid.glyphs, grid.colors, grid.cols, grid.rows, now, renderer.ramp.lut);
     }
     try {
+      // A new video frame (or, without requestVideoFrameCallback, every frame) is re-uploaded.
+      if (video && frozenTime === null && (videoFrameReady || !hasFrameCallback)) {
+        renderer.updateSource();
+        videoFrameReady = false;
+      }
       // Static levels and the bursts combine by maximum; the host owns the clock.
       merged.tear = staticEffects.tear;
       merged.split = staticEffects.split;

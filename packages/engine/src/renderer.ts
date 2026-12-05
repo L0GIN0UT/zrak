@@ -19,10 +19,22 @@ import {
   CONVERT_SHADER,
   CONVERT_TAPS,
   FRAGMENT_SHADER,
+  FRAGMENT_SHADER_ALPHA,
   FRAGMENT_SHADER_FX,
   PREMULTIPLY_SHADER,
   VERTEX_SHADER,
 } from './shaders';
+import {
+  checkRawFrame,
+  defaultOpaque,
+  isRawFrame,
+  readFrameSize,
+  resolveOutput,
+  type FrameSource,
+  type OutputSpec,
+  type ResolvedOutput,
+  type SourceOptions,
+} from './source';
 import { MAX_PALETTE_STOPS, normalizeStyle, type Style } from './style';
 
 export interface RendererOptions {
@@ -40,6 +52,8 @@ export interface RendererOptions {
   style?: Partial<Style>;
   /** How a source image fills the grid, default 'cover'. */
   fit?: FitMode;
+  /** Start in output mode, see `Renderer.setOutput`. */
+  output?: OutputSpec;
   /** The WebGL context was lost; drawing is a no-op until it is restored. */
   onContextLost?: () => void;
   /** The context was restored and all GPU state rebuilt; the next draw() shows the image. */
@@ -86,6 +100,8 @@ export interface Renderer {
   readonly effects: Effects;
   /** True while the WebGL context is lost. */
   readonly lost: boolean;
+  /** The fixed-size output set by `setOutput` (frozen), or null while drawing to the canvas. */
+  readonly output: ResolvedOutput | null;
   /**
    * Produces the cell grid (GPU convert pass when a source is set and changed, otherwise
    * the CPU `cells`) and draws one frame at `time` seconds (default 0; the renderer has no
@@ -117,6 +133,23 @@ export interface Renderer {
    */
   readPixels(target?: Uint8Array): Uint8Array;
   /**
+   * `readPixels` into a caller-owned buffer of exactly `width * height * 4` bytes (the 8 MB of a
+   * 1080p frame is reused by the export loop). Returns `target`.
+   */
+  readPixelsInto(target: Uint8Array): Uint8Array;
+  /**
+   * Export path: with a spec, `draw()` renders into an internal RGBA8 target of EXACTLY
+   * `width x height` pixels instead of the canvas, whatever the canvas CSS size or
+   * devicePixelRatio is (nothing is shown on the canvas); the integer-cell grid is laid out and
+   * letterboxed inside that size as usual, and `readPixels` reads that target. With `alpha` the
+   * target is transparent straight-alpha RGBA (see OutputSpec). `null` returns to the canvas.
+   * The same renderer state at the same size gives the same bytes as the canvas path (opaque mode).
+   * Validated and allocated before anything changes: on failure this throws and keeps the old
+   * output. Switching sizes rebuilds the glyph atlas when the cell size changes, so use one
+   * renderer per output size for a long export instead of alternating.
+   */
+  setOutput(spec: OutputSpec | null): void;
+  /**
    * The cell grid the last `draw()` rasterised, row-major top to bottom: `glyphs` per cell and
    * `colors` as RGB triplets. Copies for the CPU producer, a framebuffer readback for a source.
    * Effects do not change it. Allocates the result.
@@ -139,7 +172,8 @@ export interface Renderer {
    */
   setFont(font: FontSpec): void;
   /**
-   * Uses `source` (image, bitmap, video, canvas) as the cell producer; null returns to `cells`.
+   * Uses `source` (image, bitmap, video element, VideoFrame, canvas or a raw RGBA `RawFrame`) as
+   * the cell producer; null returns to `cells`. `options.opaque` selects the fast path.
    * Throws synchronously for a closed ImageBitmap or a source larger than the GPU texture limit.
    *
    * Alpha: the source is read as STRAIGHT (non-premultiplied) alpha in sRGB and premultiplied
@@ -149,9 +183,14 @@ export interface Renderer {
    * `colorSpaceConversion` at the default so wide-gamut photos are converted to sRGB.
    * Fully transparent areas become empty cells.
    */
-  setSource(source: TexImageSource | null): void;
-  /** Marks the source as changed (a new video frame, a redrawn canvas); re-uploaded on the next draw. */
-  updateSource(): void;
+  setSource(source: FrameSource | null, options?: SourceOptions): void;
+  /**
+   * Marks the source as changed (a new video frame, a redrawn canvas, a refilled raw buffer);
+   * re-uploaded on the next draw. With `next` the source object is replaced by another frame of the
+   * same kind (a new VideoFrame or ImageBitmap, a new raw buffer) and `setSource`'s opaque hint is
+   * kept. The GPU textures are reused as long as the size is unchanged (no reallocation).
+   */
+  updateSource(next?: FrameSource): void;
   setFit(mode: FitMode): void;
   /** Releases every GL resource owned by the renderer. */
   dispose(): void;
@@ -165,7 +204,17 @@ interface Program {
 /** Effects program and its per-row table texture; built lazily on the first effect draw. */
 interface FxGpu {
   readonly program: Program;
+  /** Transparent-output program, built on the first alpha draw. */
+  alpha: Program | null;
   rowsTex: WebGLTexture;
+}
+
+/** Internal render target of the output mode. */
+interface OutGpu {
+  readonly fbo: WebGLFramebuffer;
+  readonly rb: WebGLRenderbuffer;
+  readonly width: number;
+  readonly height: number;
 }
 
 interface Gpu {
@@ -181,6 +230,7 @@ interface Gpu {
   readonly premul: Program;
   readonly srcFbo: WebGLFramebuffer;
   readonly maxTexture: number;
+  out: OutGpu | null;
   /** Straight-alpha upload target, single level. */
   rawTex: WebGLTexture | null;
   /** Premultiplied linear data with mips: what the convert pass samples. */
@@ -204,6 +254,8 @@ const RASTER_UNIFORMS = [
 ] as const;
 
 const RASTER_FX_UNIFORMS = [...RASTER_UNIFORMS, 'uRows', 'uSplitRed', 'uSplitBlue'] as const;
+
+const ALPHA_UNIFORMS = RASTER_FX_UNIFORMS.filter((n) => n !== 'uBackground');
 
 const CONVERT_UNIFORMS = [
   'uSrc',
@@ -260,25 +312,8 @@ function compile(gl: WebGL2RenderingContext, type: number, source: string): WebG
   return shader;
 }
 
-const positive = (v: unknown): number => (typeof v === 'number' && v > 0 ? v : 0);
-
-/** Intrinsic size of a TexImageSource, written in place (no allocation). */
 function sizeMessage(w: number, h: number, max: number): string {
   return `Source ${w}x${h} exceeds the GPU texture limit of ${max}px; downscale it first`;
-}
-
-function readSourceSize(src: TexImageSource, out: { w: number; h: number }): void {
-  const s = src as unknown as Record<string, unknown>;
-  out.w =
-    positive(s.videoWidth) ||
-    positive(s.naturalWidth) ||
-    positive(s.displayWidth) ||
-    positive(s.width);
-  out.h =
-    positive(s.videoHeight) ||
-    positive(s.naturalHeight) ||
-    positive(s.displayHeight) ||
-    positive(s.height);
 }
 
 export function createRenderer(
@@ -321,6 +356,15 @@ export function createRenderer(
     }
   };
   checkGrid(cols, rows);
+  const outputLimit = Math.min(gridLimit, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number);
+  let output: ResolvedOutput | null = options.output
+    ? resolveOutput(options.output, outputLimit)
+    : null;
+  /** Drawing surface size: the output target, else the canvas drawing buffer. */
+  const surfaceW = (): number =>
+    output ? output.width : lost ? canvas.width : gl.drawingBufferWidth;
+  const surfaceH = (): number =>
+    output ? output.height : lost ? canvas.height : gl.drawingBufferHeight;
 
   // style.charset is explicit and wins; options.charset is only the fallback.
   const initial = normalizeStyle({
@@ -355,8 +399,17 @@ export function createRenderer(
   const blackF32 = new Float32Array([0, 0, 0, 1]);
 
   let fit: FitMode = options.fit ?? 'cover';
-  let source: TexImageSource | null = null;
-  let layout = computeLayout(canvas.width, canvas.height, cols, rows, cellAspect);
+  let source: FrameSource | null = null;
+  let opaque = false; // the source promises alpha 255: straight into the mip chain
+  let faultW = 0; // size of the source whose upload failed (updateSource(next) retries on a change)
+  let faultH = 0;
+  let layout = computeLayout(
+    output ? output.width : canvas.width,
+    output ? output.height : canvas.height,
+    cols,
+    rows,
+    cellAspect,
+  );
   let atlas!: Atlas; // built right after the first build(), never null afterwards
   let gpu: Gpu | null = null;
   let lost = false;
@@ -375,6 +428,8 @@ export function createRenderer(
   let atlasFault = false;
   let srcFault = false;
   let fxFault = false; // the effects program failed to build: reported once, plain path from then on
+  let alphaFault = false; // the transparent-output program failed to build
+  let outFault = false; // the output target could not be allocated
 
   // --- GL object construction -------------------------------------------------
   function build(): Gpu {
@@ -459,14 +514,17 @@ export function createRenderer(
         premul,
         srcFbo,
         maxTexture: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
+        out: null,
         rawTex: null,
         srcTex: null,
         srcW: 0,
         srcH: 0,
         free() {
           dropSource(result);
+          freeOut(result);
           if (result.fx) gl.deleteTexture(result.fx.rowsTex);
           if (result.fx) gl.deleteProgram(result.fx.program.program);
+          if (result.fx?.alpha) gl.deleteProgram(result.fx.alpha.program);
           result.fx = null;
           gl.deleteTexture(result.glyphTex); // the current pair, not the originals
           gl.deleteTexture(result.colorTex);
@@ -557,15 +615,7 @@ export function createRenderer(
       const err = drainErrors(gl);
       if (err !== gl.NO_ERROR)
         throw new Error(`Could not allocate the effects table (0x${err.toString(16)})`);
-      initRasterUniforms(program);
-      gl.uniform1i(program.u.uRows as WebGLUniformLocation, UNIT_ROWS);
-      gl.uniform1i(program.u.uAtlasCols as WebGLUniformLocation, atlas.cols);
-      gl.uniform1i(program.u.uGlyphCount as WebGLUniformLocation, ramp.chars.length);
-      const w = gl.drawingBufferWidth;
-      const h = gl.drawingBufferHeight;
-      gl.uniform2i(program.u.uViewport as WebGLUniformLocation, w, h);
-      gl.uniform2i(program.u.uOrigin as WebGLUniformLocation, layout.originX, layout.originY);
-      gl.uniform2i(program.u.uCell as WebGLUniformLocation, layout.cellW, layout.cellH);
+      initFxUniforms(program);
     } catch (err) {
       if (program) gl.deleteProgram(program.program);
       if (rowsTex) gl.deleteTexture(rowsTex);
@@ -574,8 +624,90 @@ export function createRenderer(
       return null;
     }
     rowsNeutral = false;
-    g.fx = { program, rowsTex };
+    g.fx = { program, alpha: null, rowsTex };
     return g.fx;
+  }
+
+  /** Sampler units, atlas and layout uniforms of a program that reads the row table. */
+  function initFxUniforms(program: Program): void {
+    initRasterUniforms(program);
+    gl.uniform1i(program.u.uRows as WebGLUniformLocation, UNIT_ROWS);
+    gl.uniform1i(program.u.uAtlasCols as WebGLUniformLocation, atlas.cols);
+    gl.uniform1i(program.u.uGlyphCount as WebGLUniformLocation, ramp.chars.length);
+    gl.uniform2i(program.u.uViewport as WebGLUniformLocation, surfaceW(), surfaceH());
+    gl.uniform2i(program.u.uOrigin as WebGLUniformLocation, layout.originX, layout.originY);
+    gl.uniform2i(program.u.uCell as WebGLUniformLocation, layout.cellW, layout.cellH);
+  }
+
+  /** The transparent-output program; null (reported once, latched) when it cannot be built. */
+  function ensureAlpha(fx: FxGpu): Program | null {
+    if (fx.alpha) return fx.alpha;
+    if (alphaFault) return null;
+    let program: Program | null = null;
+    try {
+      program = linkProgram(FRAGMENT_SHADER_ALPHA, ALPHA_UNIFORMS);
+      initFxUniforms(program);
+    } catch (err) {
+      if (program) gl.deleteProgram(program.program);
+      alphaFault = true;
+      report(err);
+      return null;
+    }
+    fx.alpha = program;
+    return program;
+  }
+
+  function freeOut(g: Gpu): void {
+    if (!g.out) return;
+    gl.deleteFramebuffer(g.out.fbo);
+    gl.deleteRenderbuffer(g.out.rb);
+    g.out = null;
+  }
+
+  /** Allocates the RGBA8 output target; throws (with nothing leaked) when the GPU refuses it. */
+  function allocOut(width: number, height: number): OutGpu {
+    drainErrors(gl);
+    const rb = gl.createRenderbuffer();
+    const fbo = gl.createFramebuffer();
+    try {
+      if (!rb || !fbo) throw new Error('Could not create the output target');
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, width, height);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      const err = drainErrors(gl);
+      if (err !== gl.NO_ERROR || status !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error(
+          `Could not allocate a ${width}x${height} output target (0x${err.toString(16)})`,
+        );
+      }
+      return { fbo, rb, width, height };
+    } catch (err) {
+      if (fbo) gl.deleteFramebuffer(fbo);
+      if (rb) gl.deleteRenderbuffer(rb);
+      throw err;
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    }
+  }
+
+  /** True when the output target matching `output` exists (it is allocated lazily after a context restore). */
+  function ensureOut(g: Gpu): boolean {
+    if (!output) return true;
+    if (g.out && g.out.width === output.width && g.out.height === output.height) return true;
+    if (outFault) return false;
+    try {
+      const next = allocOut(output.width, output.height);
+      freeOut(g);
+      g.out = next;
+      return true;
+    } catch (err) {
+      outFault = true;
+      report(err);
+      return false;
+    }
   }
 
   /** Reports a latched failure once; without a handler it is thrown to the caller of draw(). */
@@ -587,6 +719,7 @@ export function createRenderer(
   /** Layout, font, charset and source changes re-arm everything a latch had switched off. */
   function clearFaults(): void {
     atlasFault = false;
+    outFault = false;
     if (srcFault) {
       srcFault = false;
       srcDirty = source !== null;
@@ -606,6 +739,7 @@ export function createRenderer(
 
   function markAllDirty(): void {
     atlasFault = false;
+    outFault = false;
     srcFault = false;
     atlasUploaded = false;
     lutDirty = true;
@@ -618,7 +752,8 @@ export function createRenderer(
 
   /** The raster programs that exist right now (the effects one only after its first use). */
   function rasterPrograms(g: Gpu): readonly Program[] {
-    return g.fx ? [g.raster, g.fx.program] : [g.raster];
+    if (!g.fx) return [g.raster];
+    return g.fx.alpha ? [g.raster, g.fx.program, g.fx.alpha] : [g.raster, g.fx.program];
   }
 
   // --- per-frame helpers (no allocations) --------------------------------------
@@ -680,13 +815,15 @@ export function createRenderer(
   /** An upload failed: drop the stale image, report once, retry only after clearFaults(). */
   function failSource(g: Gpu, err: unknown): void {
     srcFault = true;
+    faultW = srcSize.w;
+    faultH = srcSize.h;
     srcDirty = false;
     dropSource(g);
     report(err);
   }
 
   /** (Re)creates the raw and premultiplied textures and the framebuffer that fills the latter. */
-  function allocSource(g: Gpu, w: number, h: number): void {
+  function allocSource(g: Gpu, w: number, h: number, needRaw: boolean): void {
     dropSource(g);
     const params = (filter: number, mag: number): void => {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
@@ -694,15 +831,18 @@ export function createRenderer(
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     };
-    const raw = gl.createTexture();
+    // The straight-alpha staging texture is only needed by the premultiply pass.
+    const raw = needRaw ? gl.createTexture() : null;
     const tex = gl.createTexture();
     g.rawTex = raw;
     g.srcTex = tex;
-    if (!raw || !tex) throw new Error('Could not create source texture');
-    gl.activeTexture(gl.TEXTURE0 + UNIT_RAW);
-    gl.bindTexture(gl.TEXTURE_2D, raw);
-    params(gl.NEAREST, gl.NEAREST); // texelFetch only
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.SRGB8_ALPHA8, w, h);
+    if (!tex || (needRaw && !raw)) throw new Error('Could not create source texture');
+    if (raw) {
+      gl.activeTexture(gl.TEXTURE0 + UNIT_RAW);
+      gl.bindTexture(gl.TEXTURE_2D, raw);
+      params(gl.NEAREST, gl.NEAREST); // texelFetch only
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.SRGB8_ALPHA8, w, h);
+    }
     gl.activeTexture(gl.TEXTURE0 + UNIT_SRC);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     // Mipmaps + trilinear: with 4x4 taps per cell this is an area average (see shaders).
@@ -722,8 +862,18 @@ export function createRenderer(
     uniformsDirty = true;
   }
 
-  function uploadSource(g: Gpu, src: TexImageSource): void {
-    readSourceSize(src, srcSize);
+  /** Uploads a frame into the texture bound to the active unit (raw buffers and DOM sources alike). */
+  function texUpload(src: FrameSource, w: number, h: number): void {
+    if (isRawFrame(src)) {
+      checkRawFrame(src);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, src.data);
+    } else {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    }
+  }
+
+  function uploadSource(g: Gpu, src: FrameSource): void {
+    readFrameSize(src, srcSize);
     if (srcSize.w <= 0 || srcSize.h <= 0) return; // e.g. a video without data yet: retry next draw
     if (srcSize.w > g.maxTexture || srcSize.h > g.maxTexture) {
       failSource(g, new Error(sizeMessage(srcSize.w, srcSize.h, g.maxTexture)));
@@ -735,31 +885,39 @@ export function createRenderer(
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     try {
-      if (!g.srcTex || !g.rawTex || g.srcW !== srcSize.w || g.srcH !== srcSize.h) {
-        allocSource(g, srcSize.w, srcSize.h);
+      // Same size: the textures are reused, nothing is reallocated.
+      let fresh = false;
+      if (!g.srcTex || g.srcW !== srcSize.w || g.srcH !== srcSize.h || (!opaque && !g.rawTex)) {
+        allocSource(g, srcSize.w, srcSize.h, !opaque);
+        fresh = true;
       }
-      gl.activeTexture(gl.TEXTURE0 + UNIT_RAW);
-      gl.bindTexture(gl.TEXTURE_2D, g.rawTex);
-      gl.texSubImage2D(
-        gl.TEXTURE_2D,
-        0,
-        0,
-        0,
-        srcSize.w,
-        srcSize.h,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        src,
-      );
-      // Straight sRGB -> linear premultiplied, written (re-encoded) into level 0 of the source.
-      gl.bindFramebuffer(gl.FRAMEBUFFER, g.srcFbo);
-      gl.viewport(0, 0, srcSize.w, srcSize.h);
-      gl.useProgram(g.premul.program);
-      gl.bindVertexArray(g.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.activeTexture(gl.TEXTURE0 + UNIT_SRC);
-      gl.bindTexture(gl.TEXTURE_2D, g.srcTex);
+      if (opaque) {
+        // Fast path: alpha is 255, so premultiplied linear data equals the source; upload straight
+        // into level 0 (the sRGB texture stores the bytes as they are) and build the mips.
+        gl.activeTexture(gl.TEXTURE0 + UNIT_SRC);
+        gl.bindTexture(gl.TEXTURE_2D, g.srcTex);
+        texUpload(src, srcSize.w, srcSize.h);
+        if (fresh) {
+          // The first mip chain built over a just-allocated sRGB texture can differ slightly from
+          // every later one (seen on ANGLE/D3D11: one glyph in a few thousand). Building it twice
+          // once per allocation makes the first frame identical to the general path and to the rest.
+          gl.generateMipmap(gl.TEXTURE_2D);
+          texUpload(src, srcSize.w, srcSize.h);
+        }
+      } else {
+        gl.activeTexture(gl.TEXTURE0 + UNIT_RAW);
+        gl.bindTexture(gl.TEXTURE_2D, g.rawTex);
+        texUpload(src, srcSize.w, srcSize.h);
+        // Straight sRGB -> linear premultiplied, written (re-encoded) into level 0 of the source.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, g.srcFbo);
+        gl.viewport(0, 0, srcSize.w, srcSize.h);
+        gl.useProgram(g.premul.program);
+        gl.bindVertexArray(g.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.activeTexture(gl.TEXTURE0 + UNIT_SRC);
+        gl.bindTexture(gl.TEXTURE_2D, g.srcTex);
+      }
       gl.generateMipmap(gl.TEXTURE_2D);
     } catch (err) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -874,25 +1032,36 @@ export function createRenderer(
     const g = gpu;
     if (disposed || lost || !g) return;
     lastTime = Number.isFinite(time) ? time : 0;
+    if (!ensureOut(g)) return; // the output target could not be allocated (reported once)
     if (!syncAtlas(g)) return; // atlas unavailable for this layout: nothing sensible to draw
 
     if (source) runConvert(g);
     else uploadCpuCells(g);
 
-    const w = gl.drawingBufferWidth;
-    const h = gl.drawingBufferHeight;
-    const fx = effectsActive(effects) ? ensureFx(g) : null; // null: plain path (also after a fault)
-    const rp = fx ? fx.program : g.raster;
+    const w = surfaceW();
+    const h = surfaceH();
+    // Transparent output always goes through the row-table program (neutral table without effects).
+    const alpha = output?.alpha === true;
+    let fx: FxGpu | null;
+    let rp: Program;
+    if (alpha) {
+      fx = ensureFx(g);
+      const ap = fx ? ensureAlpha(fx) : null;
+      if (!fx || !ap) return; // reported once; there is no sensible opaque fallback for alpha
+      rp = ap;
+    } else {
+      fx = effectsActive(effects) ? ensureFx(g) : null; // null: plain path (also after a fault)
+      rp = fx ? fx.program : g.raster;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, output && g.out ? g.out.fbo : null);
     gl.useProgram(rp.program);
     gl.bindVertexArray(g.vao);
     gl.viewport(0, 0, w, h);
-    const bg = style.background;
-    gl.uniform3f(
-      (rp.u as Record<string, WebGLUniformLocation>).uBackground as WebGLUniformLocation,
-      bg[0] / 255,
-      bg[1] / 255,
-      bg[2] / 255,
-    );
+    const bgLoc = (rp.u as Record<string, WebGLUniformLocation | undefined>).uBackground;
+    if (bgLoc) {
+      const bg = style.background;
+      gl.uniform3f(bgLoc, bg[0] / 255, bg[1] / 255, bg[2] / 255);
+    }
     if (layoutDirty) {
       for (const lp of rasterPrograms(g)) {
         const u = lp.u as Record<string, WebGLUniformLocation>;
@@ -927,12 +1096,11 @@ export function createRenderer(
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, g.atlasTex);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (output) gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   function applyLayout(): void {
-    const w = lost ? canvas.width : gl.drawingBufferWidth;
-    const h = lost ? canvas.height : gl.drawingBufferHeight;
-    layout = computeLayout(w, h, cols, rows, cellAspect);
+    layout = computeLayout(surfaceW(), surfaceH(), cols, rows, cellAspect);
     layoutDirty = true;
     clearFaults();
     if (gridAspect(layout) !== lastAspect) {
@@ -962,6 +1130,7 @@ export function createRenderer(
     }
     lost = false;
     fxFault = false; // the effects program is rebuilt lazily on the new context
+    alphaFault = false;
     rowsNeutral = false;
     applyLayout();
     markAllDirty();
@@ -987,6 +1156,20 @@ export function createRenderer(
     throw err;
   }
   markAllDirty();
+
+  /** Throws for a closed bitmap, an unusable raw buffer or a source past the texture limit; leaves `srcSize` set. */
+  function validateSource(src: FrameSource): void {
+    if (isRawFrame(src)) checkRawFrame(src);
+    readFrameSize(src, srcSize);
+    const closed =
+      typeof ImageBitmap !== 'undefined' &&
+      src instanceof ImageBitmap &&
+      (srcSize.w <= 0 || srcSize.h <= 0);
+    if (closed) throw new Error('Source ImageBitmap is closed or empty');
+    if (maxTexture > 0 && (srcSize.w > maxTexture || srcSize.h > maxTexture)) {
+      throw new Error(sizeMessage(srcSize.w, srcSize.h, maxTexture));
+    }
+  }
 
   /** Builds ramp + atlas for a charset/font; throws without touching renderer state. */
   function prepareFace(
@@ -1070,9 +1253,7 @@ export function createRenderer(
     if (nextCols === cols && nextRows === rows) return;
     // Everything that can throw (CPU allocations, atlas, GL textures) runs before any state is
     // replaced, so a failure leaves the old grid fully intact.
-    const w = lost ? canvas.width : gl.drawingBufferWidth;
-    const h = lost ? canvas.height : gl.drawingBufferHeight;
-    const nextLayout = computeLayout(w, h, nextCols, nextRows, cellAspect);
+    const nextLayout = computeLayout(surfaceW(), surfaceH(), nextCols, nextRows, cellAspect);
     const nextAtlas =
       nextLayout.cellW !== atlas.cellW || nextLayout.cellH !== atlas.cellH
         ? createAtlas(ramp, font, nextLayout.cellW, nextLayout.cellH, maxTexture)
@@ -1103,7 +1284,7 @@ export function createRenderer(
     rowsNeutral = false;
     clearFaults();
     if (g && !lost) {
-      for (const rp of [g.raster, g.convert, ...(g.fx ? [g.fx.program] : [])]) {
+      for (const rp of [g.convert, ...rasterPrograms(g)]) {
         gl.useProgram(rp.program);
         gl.uniform2i(rp.u.uGrid as WebGLUniformLocation, cols, rows);
       }
@@ -1111,11 +1292,40 @@ export function createRenderer(
     drawFrame(lastTime);
   }
 
+  function setOutput(spec: OutputSpec | null): void {
+    if (disposed) return;
+    // Everything that can throw runs before any state is replaced.
+    const next = spec ? resolveOutput(spec, outputLimit) : null;
+    const g = gpu;
+    let made: OutGpu | null = null;
+    if (
+      next &&
+      g &&
+      !lost &&
+      !(g.out && g.out.width === next.width && g.out.height === next.height)
+    ) {
+      made = allocOut(next.width, next.height);
+    }
+    output = next;
+    if (g && !lost) {
+      if (made) {
+        freeOut(g);
+        g.out = made;
+      } else if (!next) {
+        freeOut(g);
+      }
+    }
+    applyLayout();
+    if (!next) drawFrame(lastTime); // back on the canvas: redraw before it is presented
+  }
+
   function readPixels(target?: Uint8Array): Uint8Array {
     const g = gpu;
     if (disposed || lost || !g) throw new Error('Cannot read pixels: the renderer has no context');
-    const w = gl.drawingBufferWidth;
-    const h = gl.drawingBufferHeight;
+    if (output && !g.out)
+      throw new Error('Cannot read pixels: nothing has been drawn to the output');
+    const w = surfaceW();
+    const h = surfaceH();
     const size = w * h * 4;
     if (target && target.length !== size) {
       throw new Error(
@@ -1123,9 +1333,10 @@ export function createRenderer(
       );
     }
     const out = target ?? new Uint8Array(size);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, output && g.out ? g.out.fbo : null);
     gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, out);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     flipRowsInPlace(out, w, h); // GL rows run bottom to top
     return out;
   }
@@ -1177,17 +1388,25 @@ export function createRenderer(
     get lost() {
       return lost;
     },
+    get output() {
+      return output;
+    },
     draw: drawFrame,
     setEffects(patch) {
       mergeEffectsInto(effects, patch);
     },
     setGrid,
     readPixels,
+    readPixelsInto(target) {
+      return readPixels(target);
+    },
+    setOutput,
     readCells,
     resize(width = canvas.width, height = canvas.height) {
       if (disposed) return;
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
+      if (output) return; // the output target does not depend on the canvas
       applyLayout();
       drawFrame(lastTime); // resizing clears the buffer: redraw before it is presented
     },
@@ -1203,20 +1422,10 @@ export function createRenderer(
       if (disposed) return;
       commitFace(prepareFace(style.charset, Object.freeze({ ...next })));
     },
-    setSource(src) {
-      if (src) {
-        // Validate before touching any state, so a bad source leaves the previous one in place.
-        readSourceSize(src, srcSize);
-        const closed =
-          typeof ImageBitmap !== 'undefined' &&
-          src instanceof ImageBitmap &&
-          (srcSize.w <= 0 || srcSize.h <= 0);
-        if (closed) throw new Error('Source ImageBitmap is closed or empty');
-        if (maxTexture > 0 && (srcSize.w > maxTexture || srcSize.h > maxTexture)) {
-          throw new Error(sizeMessage(srcSize.w, srcSize.h, maxTexture));
-        }
-      }
+    setSource(src, sourceOptions) {
+      if (src) validateSource(src);
       source = src;
+      opaque = src ? (sourceOptions?.opaque ?? defaultOpaque(src)) : false;
       const g = gpu;
       // Drop the previous texture: until the new source is uploaded nothing stale is shown.
       if (g) dropSource(g);
@@ -1231,7 +1440,22 @@ export function createRenderer(
       uniformsDirty = true;
       convertDirty = true;
     },
-    updateSource() {
+    updateSource(next) {
+      if (next) {
+        if (!source) {
+          renderer.setSource(next);
+          return;
+        }
+        validateSource(next);
+        if (srcFault) {
+          // A failed upload stays latched until the size changes (a new, usable frame size).
+          if (srcSize.w === faultW && srcSize.h === faultH) return;
+          srcFault = false;
+        }
+        source = next;
+        srcDirty = true;
+        return;
+      }
       if (source && !srcFault) srcDirty = true;
     },
     setFit(mode) {
