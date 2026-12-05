@@ -2010,6 +2010,21 @@ body[data-state='attaching'] .runctl [data-go='wallpaper'] {
 .btn.wide {
   width: 100%;
 }
+.dialog .setup-body {
+  display: grid;
+  gap: var(--sp-2);
+}
+.dialog .status {
+  font-size: var(--fs-sm);
+  line-height: 20px;
+  min-height: 20px;
+}
+.dialog .status[data-kind='done'] {
+  color: var(--text);
+}
+.dialog .status[data-kind='error'] {
+  color: var(--accent);
+}
 .tray {
   position: fixed;
   right: 12px;

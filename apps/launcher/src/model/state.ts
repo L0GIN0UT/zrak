@@ -28,7 +28,10 @@ export type Tab = 'library' | 'converter' | 'settings';
  * `quit`) while an export runs.
  */
 export type DialogState =
-  null | { kind: 'close'; themes: string[] } | { kind: 'export'; quit: boolean };
+  | null
+  | { kind: 'close'; themes: string[] }
+  | { kind: 'export'; quit: boolean }
+  | { kind: 'setup' };
 
 export interface AppState {
   tab: Tab;

@@ -20,7 +20,7 @@ import {
   type CanvasOrigin,
   type InputGate,
 } from './input';
-import { pointerSample, ownOpen } from './ipc';
+import { pointerSample, ownOpen, type InputSample } from './ipc';
 import { isOwnId, ownStyleSettings } from './model/own';
 import { densityCols, type ReactionLink, type SourceValues } from './model/reactions';
 import {
@@ -92,6 +92,10 @@ export interface ThemeViewOptions {
   debugMarker?: boolean | undefined;
   /** The owner runs the frame loop and calls `frameAt`; the view schedules no frames itself. */
   driven?: boolean | undefined;
+  /** Where input samples come from instead of the shell (an exported page feeds its own events). */
+  pointerSource?: (() => Promise<InputSample>) | undefined;
+  /** Where an own picture comes from instead of the shell (an exported page holds it itself). */
+  openOwn?: typeof ownOpen | undefined;
 }
 
 /** Which GPU the webview got (hybrid graphics): read once from a throwaway context. */
@@ -170,7 +174,7 @@ export class ThemeView {
       if (!renderer || !canvas) return;
       const ticket = this.pointer.ticket();
       try {
-        const sample = await pointerSample();
+        const sample = await (this.opts.pointerSource ?? pointerSample)();
         this.pointer.apply(
           sample,
           { width: canvas.width, height: canvas.height },
@@ -325,7 +329,7 @@ export class ThemeView {
    */
   private async setOwn(id: string): Promise<void> {
     const token = ++this.loadToken;
-    const opened = await ownOpen(id);
+    const opened = await (this.opts.openOwn ?? ownOpen)(id);
     const kept = this.own !== null && this.own.id === id && this.own.token === opened.info.token;
     const player = kept ? null : await openPlayer(opened.info);
     const stale = (): boolean => token !== this.loadToken || this.disposed;

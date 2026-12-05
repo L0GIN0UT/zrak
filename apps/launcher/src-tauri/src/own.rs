@@ -203,7 +203,7 @@ pub struct OwnView {
     pub links: Option<Vec<serde_json::Value>>,
 }
 
-fn view_of(e: &OwnEntry) -> OwnView {
+pub(crate) fn view_of(e: &OwnEntry) -> OwnView {
     OwnView {
         id: e.id.clone(),
         name: e.name.clone(),
@@ -248,7 +248,7 @@ pub fn own_list(store: State<'_, SettingsStore>) -> Vec<OwnView> {
 }
 
 /// Checks that the picked file is media and gives its canonical path and a name for the card.
-fn probe_pick(app: &AppHandle, picked: &Path) -> CmdResult<(PathBuf, String)> {
+pub(crate) fn probe_pick(app: &AppHandle, picked: &Path) -> CmdResult<(PathBuf, String)> {
     let info = media::register_path(app, picked)?;
     let library = app.state::<Library>();
     let path = library.source(&info.token).map(|e| e.path.clone());
@@ -262,23 +262,44 @@ fn probe_pick(app: &AppHandle, picked: &Path) -> CmdResult<(PathBuf, String)> {
     Ok((path, name))
 }
 
+/// What the picker produced: an entry, or a setup file waiting for the user's confirmation.
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum OwnAdded {
+    Added { view: OwnView },
+    Staged { summary: crate::setup::SetupSummary },
+}
+
 /// Native picker, then a new entry (or the existing one when the file is already in the library).
+/// A `.zrak` setup file is only checked and described here; `setup_import_confirm` adds it.
 #[tauri::command]
 pub async fn own_add(
     window: WebviewWindow,
     labels: Option<DialogLabels>,
-) -> CmdResult<Option<OwnView>> {
+) -> CmdResult<Option<OwnAdded>> {
     let app = window.app_handle().clone();
     let labels = labels.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(picked) = media::pick_source_path(&window, &labels) else {
+        let Some(picked) = media::pick_source_path(&window, &labels, &["zrak"]) else {
             return Ok(None);
         };
+        if media::ext_of(&picked) == "zrak" {
+            // `setup-` marks the code as a setup file's, whose words differ from a picture's.
+            return crate::setup::stage(&app, &picked)
+                .map(|summary| Some(OwnAdded::Staged { summary }))
+                .map_err(|e| format!("setup-{e}"));
+        }
         let (path, name) = probe_pick(&app, &picked)?;
         let path = path.to_string_lossy().into_owned();
         let store = app.state::<SettingsStore>();
         if let Some(found) = store.get().own.iter().find(|e| e.path == path) {
-            return Ok(Some(view_of(found)));
+            return Ok(Some(OwnAdded::Added {
+                view: view_of(found),
+            }));
         }
         let entry = OwnEntry {
             id: format!("{ID_PREFIX}{}", &media::new_token()[..12]),
@@ -289,7 +310,7 @@ pub async fn own_add(
         };
         let view = view_of(&entry);
         store.update(|s| s.own.push(entry))?;
-        Ok(Some(view))
+        Ok(Some(OwnAdded::Added { view }))
     })
     .await
     .map_err(|e| media::err("internal", e))?
@@ -305,7 +326,7 @@ pub async fn own_relink(
     let app = window.app_handle().clone();
     let labels = labels.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(picked) = media::pick_source_path(&window, &labels) else {
+        let Some(picked) = media::pick_source_path(&window, &labels, &[]) else {
             return Ok(None);
         };
         let (path, _) = probe_pick(&app, &picked)?;

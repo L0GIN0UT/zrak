@@ -42,6 +42,10 @@
     "allow-own-undo-remove",
     "allow-own-style-set",
     "allow-own-links-set",
-    "allow-own-open"
+    "allow-own-open",
+    "allow-setup-share-info",
+    "allow-setup-export",
+    "allow-setup-import-confirm",
+    "allow-setup-import-cancel"
   ]
 }

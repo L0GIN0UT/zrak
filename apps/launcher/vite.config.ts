@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
+import { playerPlugin } from './vite-player.ts';
 
 /** Ships the font licence (SIL OFL 1.1) next to the bundled font files in `assets/`. */
 function fontLicence(): Plugin {
@@ -20,7 +21,7 @@ function fontLicence(): Plugin {
 
 export default defineConfig({
   base: './',
-  plugins: [fontLicence()],
+  plugins: [fontLicence(), playerPlugin()],
   // Tauri expects a fixed port; 5173 belongs to the playground.
   server: { port: 1420, strictPort: true, host: '127.0.0.1' },
   clearScreen: false,

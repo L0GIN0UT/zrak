@@ -49,6 +49,11 @@ const APP_COMMANDS: &[&str] = &[
     "own_style_set",
     "own_links_set",
     "own_open",
+    // Sharing a setup as a file or a page, and importing one: the page holds tokens, never paths.
+    "setup_share_info",
+    "setup_export",
+    "setup_import_confirm",
+    "setup_import_cancel",
 ];
 
 /// What only a spike build adds: diagnostics, the transport spike and the converter check (which

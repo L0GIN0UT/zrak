@@ -52,6 +52,7 @@ import {
 import { SettingsSync } from './model/settings-sync';
 import type { ThemeItem } from './model/library';
 import { withOwn, type OwnStyle, type OwnView } from './model/own';
+import { parseSummary } from './model/setup';
 import type { ReactionLink } from './model/reactions';
 import { parseBackendError } from './convert/spec';
 import {
@@ -73,6 +74,8 @@ import {
 } from './model/state';
 import { Store } from './model/store';
 import { gpuName } from './theme-view';
+import { createSetupFlow } from './setup-flow';
+import { setupErrorText } from './setup-errors';
 import { DEFAULT_THEME_ID, resolveThemeId } from './theme-select';
 import {
   CloseDialog,
@@ -347,15 +350,35 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     const why = t((known.includes(e.code) ? `conv.bad.${e.code}` : 'conv.bad.body') as CopyKey);
     dispatch({ type: 'notice', text: `${t('own.addFailed')}. ${why}` });
   };
-  const addOwn = (): void => {
-    void ownAdd(ownLabels)
-      .then(async (view) => {
-        if (!view) return;
-        applyOwn(await ownList());
+  const setupFlow = createSetupFlow({
+    items: () => store.state.themes,
+    setOpen: (open) => dispatch({ type: 'dialog', dialog: open ? { kind: 'setup' } : null }),
+    added: (view) => {
+      void ownList().then((list) => {
+        applyOwn(list);
         dispatch({ type: 'select', id: view.id });
         library.focusItem(view.id);
+      });
+    },
+    select: (id) => {
+      dispatch({ type: 'select', id });
+      library.focusItem(id);
+    },
+  });
+  const addOwn = (): void => {
+    void ownAdd(ownLabels)
+      .then(async (added) => {
+        if (!added) return;
+        if (added.kind === 'staged') return setupFlow.staged(added.summary);
+        applyOwn(await ownList());
+        dispatch({ type: 'select', id: added.view.id });
+        library.focusItem(added.view.id);
       })
-      .catch(ownFailed);
+      .catch((err: unknown) => {
+        if (parseBackendError(err).code.startsWith('setup-')) {
+          dispatch({ type: 'notice', text: `${t('imp.failed')}. ${setupErrorText(err)}` });
+        } else ownFailed(err);
+      });
   };
   const removeOwn = (id: string): void => {
     const item = store.state.themes.find((i) => i.id === id);
@@ -466,6 +489,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       removeOwn,
       undoRemoveOwn,
       relinkOwn,
+      shareSetup: setupFlow.share,
       setOwnStyle,
       setOwnLinks,
     },
@@ -498,7 +522,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   const win = document.createElement('div');
   win.className = 'win';
   win.append(titleBar.root, library.root, converter.root, settings.root, statusBar.root);
-  root.append(win, dialog.root, exportDialog.root);
+  root.append(win, dialog.root, exportDialog.root, setupFlow.dialog.root);
 
   let pagePaused = false;
   const pages = { library: library.root, converter: converter.root, settings: settings.root };
@@ -520,6 +544,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     if (s.dialog === null) win.inert = false;
     dialog.render(s, prev);
     exportDialog.render(s, prev);
+    setupFlow.dialog.render(s, prev);
     if (s.dialog !== null) win.inert = true;
     if (!prev || prev.tab !== s.tab) document.title = `${t('appName')} — ${t(`tab.${s.tab}`)}`;
   };
@@ -569,6 +594,14 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       case 'notice':
         dispatch({ type: 'notice', text: e.text });
         break;
+      case 'setup-staged': {
+        const summary = parseSummary(e.summary);
+        if (summary) setupFlow.staged(summary);
+        break;
+      }
+      case 'setup-failed':
+        dispatch({ type: 'notice', text: `${t('imp.failed')}. ${setupErrorText(e.message)}` });
+        break;
     }
   };
   onShellEvent(onEvent);
@@ -599,6 +632,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       if (e.code === 'Escape') {
         e.preventDefault();
         if (s.dialog.kind === 'export') exportDialog.cancel();
+        else if (s.dialog.kind === 'setup') setupFlow.dialog.cancel();
         else dialog.cancel();
       }
       return;

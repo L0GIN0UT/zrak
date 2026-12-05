@@ -38,6 +38,8 @@ const SPRITE: Readonly<Record<string, string>> = {
   folder: '<path d="M3 6h6l2 2h10v11H3z"/>',
   check: '<path d="M5 12l5 5 9-10"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  share:
+    '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.8l7.6-3.6M8.2 13.2l7.6 3.6"/>',
 };
 
 export type IconName = keyof typeof SPRITE;

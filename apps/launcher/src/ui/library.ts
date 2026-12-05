@@ -59,6 +59,8 @@ export interface LibraryActions {
   removeOwn(id: string): void;
   undoRemoveOwn(id: string): void;
   relinkOwn(id: string): void;
+  /** Opens the share sheet for a theme (a built-in one or the user's own). */
+  shareSetup(id: string): void;
   setOwnStyle(id: string, patch: Partial<OwnStyle>): void;
   setOwnLinks(id: string, links: ReactionLink[]): void;
 }
@@ -193,6 +195,11 @@ export class LibraryView {
     class: 'btn small',
     'aria-pressed': 'false',
     title: t('preview.cleanTitle'),
+  });
+  private readonly shareButton = el('button', {
+    type: 'button',
+    class: 'btn small',
+    title: t('share.btn.title'),
   });
   private readonly segInd = el('span', { class: 'slide-ind seg-ind', 'aria-hidden': 'true' });
   private readonly drawerButton = el('button', {
@@ -527,6 +534,11 @@ export class LibraryView {
     this.cleanButton.addEventListener('click', () =>
       this.actions.dispatch({ type: 'clean', on: !(this.state?.clean ?? false) }),
     );
+    this.shareButton.append(icon('share'), t('share.btn'));
+    this.shareButton.addEventListener('click', () => {
+      const id = this.state?.selectedId;
+      if (id) this.actions.shareSetup(id);
+    });
     this.drawerButton.append(icon('panel'), t('preview.reactions'));
     this.drawerButton.addEventListener('click', () =>
       this.actions.dispatch({ type: 'drawer-toggle' }),
@@ -536,6 +548,7 @@ export class LibraryView {
       { class: 'info-top' },
       this.name,
       el('span', { class: 'sp' }),
+      this.shareButton,
       this.cleanButton,
       this.drawerButton,
     );
@@ -1331,6 +1344,8 @@ export class LibraryView {
     this.drawerButton.setAttribute('aria-pressed', String(open));
     this.drawerButton.setAttribute('aria-expanded', String(open));
     if (!item) return;
+    // A picture whose file is gone has nothing to share until it is found again.
+    this.shareButton.disabled = item.own?.missing === true;
     setText(this.name, this.names(item));
     const desc = themeDescription(item.id);
     setText(this.desc, desc ?? '');

@@ -494,10 +494,16 @@ const VIDEO_EXTS: [&str; 10] = [
     "mp4", "mov", "mkv", "webm", "avi", "m4v", "wmv", "flv", "mpg", "gif",
 ];
 
-pub(crate) fn pick_source_path(window: &WebviewWindow, labels: &DialogLabels) -> Option<PathBuf> {
+/// `extra` adds extensions to the first filter (the library also takes `.zrak` setup files).
+pub(crate) fn pick_source_path(
+    window: &WebviewWindow,
+    labels: &DialogLabels,
+    extra: &[&str],
+) -> Option<PathBuf> {
     let all: Vec<&str> = VIDEO_EXTS
         .iter()
         .chain(IMAGE_EXTS.iter())
+        .chain(extra.iter())
         .copied()
         .collect();
     rfd::FileDialog::new()
@@ -515,7 +521,7 @@ pub async fn convert_pick_source(
     let app = window.app_handle().clone();
     let labels = labels.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(path) = pick_source_path(&window, &labels) else {
+        let Some(path) = pick_source_path(&window, &labels, &[]) else {
             return Ok(None);
         };
         register_path(&app, &path).map(Some)
@@ -758,6 +764,10 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             let Some(first) = paths.first().cloned() else {
                 return;
             };
+            if ext_of(&first) == "zrak" {
+                crate::setup::on_drop(&app, first);
+                return;
+            }
             // Probing runs ffprobe: off the window's thread.
             let _ = std::thread::Builder::new()
                 .name("convert-drop".into())

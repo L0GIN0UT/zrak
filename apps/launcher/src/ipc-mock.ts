@@ -184,9 +184,48 @@ export function installMock(): void {
           missing: false,
           style: { ...ownStyle },
         };
+        // `?mock&zrak=1`: the picker finds a setup file, which waits for the user's answer.
+        if (new URLSearchParams(location.search).has('zrak')) {
+          return {
+            kind: 'staged',
+            summary: {
+              token: 'mock-token',
+              name: 'Рассвет',
+              kind: 'image',
+              themeId: null,
+              links: null,
+              bytes: 2_400_000,
+            },
+          };
+        }
         own = [...own, entry];
-        return entry;
+        return { kind: 'added', view: entry };
       }
+      case 'setup_share_info': {
+        const { id } = args as { id: string };
+        const big = new URLSearchParams(location.search).has('big');
+        return {
+          kind: id.startsWith('own-') ? 'video' : 'builtin',
+          mediaBytes: id.startsWith('own-') ? (big ? 90_000_000 : 18_400_000) : 0,
+          limitBytes: 200 * 1024 * 1024,
+          htmlLimitBytes: 64 * 1024 * 1024,
+        };
+      }
+      case 'setup_export':
+        await new Promise((r) => setTimeout(r, 600));
+        return { name: 'Сетап.zrak', bytes: 18_400_000 };
+      case 'setup_import_confirm': {
+        const entry = {
+          id: 'own-0000000000aa',
+          name: 'Рассвет',
+          missing: false,
+          style: { ...ownStyle },
+        };
+        own = [...own, entry];
+        return { kind: 'media', view: entry };
+      }
+      case 'setup_import_cancel':
+        return undefined;
       case 'own_relink': {
         const { id } = args as { id: string };
         own = own.map((e) => (e.id === id ? { ...e, missing: false } : e));

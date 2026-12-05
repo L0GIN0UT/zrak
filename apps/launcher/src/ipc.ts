@@ -3,6 +3,7 @@ import { AUDIO_BANDS } from '@asci/themes';
 import type { SourceInfo } from './convert/backend';
 import { normalizeOwnStyle, parseOwnList, type OwnStyle, type OwnView } from './model/own';
 import { defaultLinks, normalizeLinks, type ReactionLink } from './model/reactions';
+import { parseSummary, type SetupKind, type SetupSummary, type ShareInfo } from './model/setup';
 import type { ZoneConfig } from './model/zones';
 
 type Invoker = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -291,7 +292,9 @@ export type ShellEvent =
   | { type: 'monitors'; monitors: MonitorInfo[] }
   | { type: 'wallpaper-failed'; themeId: string; monitor: number | null }
   | { type: 'monitor-lost'; themeId: string; monitor: number | null }
-  | { type: 'notice'; text: string };
+  | { type: 'notice'; text: string }
+  | { type: 'setup-staged'; summary: unknown }
+  | { type: 'setup-failed'; message: string };
 
 export const bootstrap = (): Promise<Bootstrap> => invoke<Bootstrap>('bootstrap');
 export const settingsGet = (): Promise<Settings> => invoke<Settings>('settings_get');
@@ -399,8 +402,71 @@ export interface OwnDialogLabels {
 export const ownList = async (): Promise<OwnView[]> => parseOwnList(await invoke('own_list'));
 
 /** Native picker; null when cancelled. An unreadable file rejects with a `code: text` string. */
-export const ownAdd = async (labels: OwnDialogLabels): Promise<OwnView | null> =>
-  parseOwnList([await invoke('own_add', { labels })])[0] ?? null;
+export type OwnAdded = { kind: 'added'; view: OwnView } | { kind: 'staged'; summary: SetupSummary };
+
+/** A `.zrak` file picked here is only checked and described (`staged`); it is added on confirm. */
+export async function ownAdd(labels: OwnDialogLabels): Promise<OwnAdded | null> {
+  const raw = await invoke<unknown>('own_add', { labels });
+  if (!isObj(raw)) return null;
+  if (raw['kind'] === 'staged') {
+    const summary = parseSummary(raw['summary']);
+    return summary ? { kind: 'staged', summary } : null;
+  }
+  const view = parseOwnList([raw['view']])[0];
+  return view ? { kind: 'added', view } : null;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+
+/** Sizes for the share dialog; rejects `source-gone: ...` / `unsupported: ...` for a file that cannot go. */
+export async function setupShareInfo(id: string): Promise<ShareInfo> {
+  const raw = await invoke<Record<string, unknown>>('setup_share_info', { id });
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  const kind = raw['kind'];
+  return {
+    kind: (kind === 'image' || kind === 'video' ? kind : 'builtin') satisfies SetupKind,
+    mediaBytes: num(raw['mediaBytes']),
+    limitBytes: num(raw['limitBytes']),
+    htmlLimitBytes: num(raw['htmlLimitBytes']),
+  };
+}
+
+/** Save dialog and write, both in Rust; null when the user cancels. */
+export async function setupExport(
+  id: string,
+  format: 'zrak' | 'html',
+  name: string,
+  template: string | null,
+  output: string,
+): Promise<{ name: string; bytes: number } | null> {
+  const raw = await invoke<{ name?: unknown; bytes?: unknown } | null>('setup_export', {
+    id,
+    format,
+    name,
+    template,
+    labels: { output },
+  });
+  if (!raw) return null;
+  return {
+    name: typeof raw.name === 'string' ? raw.name : '',
+    bytes: typeof raw.bytes === 'number' ? raw.bytes : 0,
+  };
+}
+
+export type ImportDone = { kind: 'builtin'; themeId: string } | { kind: 'media'; view: OwnView };
+
+export async function setupImportConfirm(token: string): Promise<ImportDone> {
+  const raw = await invoke<unknown>('setup_import_confirm', { token });
+  if (isObj(raw) && raw['kind'] === 'builtin' && typeof raw['themeId'] === 'string') {
+    return { kind: 'builtin', themeId: raw['themeId'] };
+  }
+  const view = isObj(raw) ? parseOwnList([raw['view']])[0] : undefined;
+  if (!view) throw new Error('internal: unexpected answer');
+  return { kind: 'media', view };
+}
+
+export const setupImportCancel = (token: string): Promise<void> =>
+  invoke<undefined>('setup_import_cancel', { token });
 
 /** Picks another file for an entry whose file is gone. */
 export const ownRelink = async (id: string, labels: OwnDialogLabels): Promise<OwnView | null> =>

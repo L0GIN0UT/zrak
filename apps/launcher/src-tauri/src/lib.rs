@@ -27,6 +27,7 @@ mod runs;
 #[cfg(feature = "spike")]
 mod selftest;
 mod settings;
+mod setup;
 mod shellwatch;
 mod shm;
 mod spectrum;
@@ -91,6 +92,7 @@ pub fn run() {
         .manage(ffmpeg)
         .manage(media::Library::default())
         .manage(own::OwnState::default())
+        .manage(setup::SetupState::default())
         .manage(export::ExportState::default())
         .manage(flags);
     let builder = media::install(builder);
@@ -144,6 +146,10 @@ pub fn run() {
         own::own_style_set,
         own::own_links_set,
         own::own_open,
+        setup::setup_share_info,
+        setup::setup_export,
+        setup::setup_import_confirm,
+        setup::setup_import_cancel,
         convert_check::convcheck_spec,
         convert_check::convcheck_source,
         convert_check::convcheck_output,
@@ -217,6 +223,10 @@ pub fn run() {
         own::own_style_set,
         own::own_links_set,
         own::own_open,
+        setup::setup_share_info,
+        setup::setup_export,
+        setup::setup_import_confirm,
+        setup::setup_import_cancel,
         commands::ffmpeg_cancel,
         commands::ffmpeg_status,
     ]);
