@@ -12,6 +12,10 @@ export interface HeadConfig {
   readonly ambient: number;
   readonly rim: number;
   readonly spec: number;
+  /** Gain of the unsharp pass on the shaded head (local contrast). */
+  readonly contrast: number;
+  /** Crimson fill light gain (it comes from the side opposite to the key). */
+  readonly fillGain: number;
   /** Tone curve exponent (above 1 darkens the mid tones) and the model scale (1 = as generated). */
   readonly gamma: number;
   readonly scale: number;

@@ -1,7 +1,7 @@
 import { AUDIO_BANDS, type ThemeInput } from '../types';
 import { TAU, clamp, clamp01, finiteOr, hash4, lerp, rand4, smoothstep } from '../math';
 import type { HeadConfig } from './config';
-import { createCrackField, growCrackField, type CrackField } from './crack';
+import { MAX_IMPACTS, createCrackField, startCrack, stepCrack, type CrackField } from './crack';
 import type { HeadModel } from './model';
 import { buildMatrix, lightInModel, transformPoints } from './pose';
 import type { HeadCache } from './render';
@@ -19,11 +19,17 @@ const AWAY_FROM = 1.0;
 const AWAY_TO = 1.22;
 const SWAY_YAW = 0.32;
 const SWAY_PITCH = 0.09;
-/** Statue: seconds per turn, rotation stop after a click and the shake of the hit. */
-export const TURN_PERIOD = 26;
+/**
+ * Statue: the turntable turns one way at `TURN_RATE` through the back and slows to `TURN_FRONT` of
+ * that through the front, so the face is on screen most of the time.
+ */
+export const TURN_RATE = TAU / 6;
+export const TURN_FRONT = 0.28;
+const FRONT_FROM = 0.95;
+const FRONT_TO = 2.2;
 const STOP_FOR = 0.07;
 const RESUME_BY = 0.75;
-const JOLT_V = 3.2;
+const JOLT_V = 1.8;
 const JOLT_OMEGA = 36;
 const JOLT_ZETA = 0.18;
 /** Statue: extra speed with typing (share of the base) and extra spin of a sound onset (rad/s). */
@@ -44,9 +50,9 @@ const CHATTER_ATTACK = 0.05;
 const CHATTER_HOLD = 0.2;
 const CHATTER_LEN = 1.6;
 /** Statue cracks: front speed (rows/s), hold before healing, healing time (s). */
-export const CRACK_SPEED = 70;
-export const CRACK_HOLD = 0.9;
-export const CRACK_HEAL = 3;
+export const CRACK_SPEED = 55;
+export const CRACK_HOLD = 2.5;
+export const CRACK_HEAL = 7;
 /** Typing: eased rate time constants, and the jaw chatter frequency range (Hz). */
 const TYPING_RISE_TC = 0.09;
 const TYPING_FALL_TC = 0.55;
@@ -114,6 +120,17 @@ export interface HeadState {
   ambNext: number;
   /** Jaw opening (radians). */
   jawAngle: number;
+  /** Skull pupils: eased offset inside the sockets (model rows), rate, saccade goal and schedule. */
+  eyeX: number;
+  eyeY: number;
+  eyeVX: number;
+  eyeVY: number;
+  sacX: number;
+  sacY: number;
+  sacIdx: number;
+  sacNext: number;
+  /** Pupil size factor (contracts near the cursor, flares on a click). */
+  eyeSize: number;
   /** Rotation matrix of the current pose (row-major 3 x 3). */
   readonly m: Float64Array;
   /** View space positions / normals of every point (written by `transformPoints`). */
@@ -180,6 +197,15 @@ export function createHead(cfg: HeadConfig, seed: number): HeadState {
     ambEnd: -1,
     ambNext: 0,
     jawAngle: 0,
+    eyeX: 0,
+    eyeY: 0,
+    eyeVX: 0,
+    eyeVY: 0,
+    sacX: 0,
+    sacY: 0,
+    sacIdx: 0,
+    sacNext: 0.8,
+    eyeSize: 1,
     m: new Float64Array(9),
     vx: new Float32Array(n),
     vy: new Float32Array(n),
@@ -191,7 +217,7 @@ export function createHead(cfg: HeadConfig, seed: number): HeadState {
     cache: null,
   };
   s.ambNext = lerp(AMBIENT_GAP[0], AMBIENT_GAP[1], rand4(0, 0, s.seed, 21)) * 0.6;
-  if (cfg.kind === 'statue') s.yaw = (rand4(0, 0, s.seed, 28) - 0.5) * 0.8;
+  if (cfg.kind === 'statue') s.yaw = (rand4(0, 0, s.seed, 28) - 0.5) * 0.3;
   buildMatrix(s);
   return s;
 }
@@ -225,6 +251,15 @@ function spring(
   out[1] = nv;
 }
 const SPRING = new Float64Array(2);
+/** Pupils: spring rate (faster than the head), reach in rows and how far past the head's own turn they look. */
+export const EYE_OMEGA = 60;
+export const EYE_REACH_X = 4.4;
+export const EYE_REACH_Y = 3.0;
+const EYE_LEAD = 1.7;
+const EYE_GAIN = 11;
+const SACCADE_GAP: readonly [number, number] = [0.5, 2.1];
+const SACCADE_SIZE = 1.1;
+const FLARE_TIME = 0.45;
 
 /** Statue: the visible point nearest to the cursor; the cracks start there. Writes `PICK`. */
 const PICK = new Float64Array(3);
@@ -259,10 +294,12 @@ function onClick(s: HeadState): void {
     lightInModel(s, 0, 0, 1);
     transformPoints(s);
     pickPoint(s);
-    growCrackField(
+    startCrack(
       s.crack,
       s.model,
+      (s.clickCount - 1) % MAX_IMPACTS,
       hash4(s.clickCount, 1, s.seed, 31),
+      s.time,
       PICK[0] as number,
       PICK[1] as number,
       PICK[2] as number,
@@ -338,11 +375,22 @@ export function updateHead(s: HeadState, input: ThemeInput, dt: number): void {
 
   const ct = s.sinceClick;
   if (cfg.kind === 'statue') {
-    // The turntable: a steady turn that stops dead on a hit, shakes, and eases back up.
+    // The turntable: a turn that stops dead on a hit, shakes, and eases back up; slow in front.
     const resume = ct < STOP_FOR ? 0 : smoothstep(STOP_FOR, RESUME_BY, ct);
-    const rateNow = (TAU / TURN_PERIOD) * (1 + TYPING_SPIN * s.typing) * resume + s.spin;
+    const wrapped = Math.abs(s.yaw - TAU * Math.round(s.yaw / TAU));
+    const speed = lerp(TURN_FRONT, 1, smoothstep(FRONT_FROM, FRONT_TO, wrapped));
+    const rateNow = TURN_RATE * speed * (1 + TYPING_SPIN * s.typing) * resume + s.spin;
     s.yaw += rateNow * dt;
     if (s.yaw > 1e4) s.yaw -= TAU * Math.floor(s.yaw / TAU);
+    stepCrack(s.crack, s.model);
+    let live = false;
+    for (let k = 0; k < MAX_IMPACTS; k++) {
+      const t0 = s.crack.t0[k] as number;
+      if (t0 < 0) continue;
+      if (t + 0 - t0 > CRACK_HOLD + CRACK_HEAL + 0.3) s.crack.t0[k] = -1;
+      else live = true;
+    }
+    s.crack.live = live;
     const a = -JOLT_OMEGA * JOLT_OMEGA * s.jolt - 2 * JOLT_ZETA * JOLT_OMEGA * s.joltV;
     s.joltV += a * dt;
     s.jolt += s.joltV * dt;
@@ -380,6 +428,27 @@ export function updateHead(s: HeadState, input: ThemeInput, dt: number): void {
     const typed = jm * 0.45 * s.typing * (0.5 + 0.5 * Math.sin(s.typePhase));
     const rattled = jm * 0.35 * s.rattle * (0.5 + 0.5 * Math.sin(t * TAU * 24));
     s.jawAngle = Math.min(jm, Math.max(drop, typed, rattled));
+
+    // Pupils: the eyes lead the head. They look at the cursor, minus what the head already covers.
+    if (t >= s.sacNext) {
+      s.sacIdx++;
+      s.sacX = (rand4(s.sacIdx, 0, s.seed, 90) - 0.5) * 2 * SACCADE_SIZE;
+      s.sacY = (rand4(s.sacIdx, 1, s.seed, 90) - 0.5) * 2 * SACCADE_SIZE * 0.6;
+      s.sacNext = t + lerp(SACCADE_GAP[0], SACCADE_GAP[1], rand4(s.sacIdx, 2, s.seed, 91));
+    }
+    const lookX = clamp(s.tx, -POINTER_LIMIT, POINTER_LIMIT) * YAW_MAX * EYE_LEAD;
+    const lookY = -clamp(s.ty, -POINTER_LIMIT, POINTER_LIMIT) * PITCH_MAX * EYE_LEAD;
+    const goalX = clamp((lookX - s.yaw) * EYE_GAIN + s.sacX, -EYE_REACH_X, EYE_REACH_X);
+    const goalY = clamp((lookY + s.pitch) * EYE_GAIN + s.sacY, -EYE_REACH_Y, EYE_REACH_Y);
+    spring(s.eyeX, s.eyeVX, away > 0.5 ? s.sacX : goalX, EYE_OMEGA, dt, SPRING);
+    s.eyeX = SPRING[0] as number;
+    s.eyeVX = SPRING[1] as number;
+    spring(s.eyeY, s.eyeVY, away > 0.5 ? s.sacY : goalY, EYE_OMEGA, dt, SPRING);
+    s.eyeY = SPRING[0] as number;
+    s.eyeVY = SPRING[1] as number;
+    const near = 1 - smoothstep(0.1, 0.7, Math.hypot(s.tx, s.ty));
+    const flare = ct < FLARE_TIME ? Math.exp(-ct / (FLARE_TIME * 0.35)) : 0;
+    s.eyeSize = 1 - 0.18 * near * (1 - away) + 0.7 * flare;
   }
   buildMatrix(s);
 }

@@ -1,14 +1,19 @@
 # Statue assets
 
-3D source (CC0 / public domain, converted offline to a point cloud; the original mesh is not stored in the repo):
+3D source (public domain / CC0 scan, converted offline to a point cloud; the original mesh is not stored in the repo):
 
-- Title: "Bust of a Singing Woman" (3D model by Limerick3D), Limerick Museum, Ireland.
-- Licence: CC0 1.0.
-- URL: https://upload.wikimedia.org/wikipedia/commons/0/0a/Bust_Of_A_Singing_Woman_-_3D_model_by_Limerick3D_-_Sketchfab.stl
-- File: 10,913,584 bytes, SHA-1 67aad3afbf316bcbf14e37ba86ba34430fcc152e.
+- Title: "Hoved fra statuen Hera Barberini" (head of the statue Hera Barberini, cast), catalogue KAS622.
+- Institution: Statens Museum for Kunst (SMK), Royal Cast Collection, Copenhagen. Scan published by SMK Open.
+- Licence: public domain (Wikimedia Commons file page, SMK open data).
+- URL: https://upload.wikimedia.org/wikipedia/commons/b/bd/Ubekendt%2C_Hoved_fra_statuen_Hera_Barberini%2C_%2C_KAS622%2C_Statens_Museum_for_Kunst%2C_3D_model.stl
+- File: 53,377,384 bytes, SHA-1 603ce42eadf3e88295ae2618b9f62e273925a6ea (binary STL, z up, face toward -y).
 
-`assets.generated.ts` (14,995 points, about 180 KB) holds position, normal and baked ambient occlusion per point. Do not edit by hand. Regenerate:
+Why this one: the earlier bust (Limerick3D) was dominated by a headband and hair mass with a small face. This head has a clear classical face, so the eyes, nose and lips survive at 168 x 74 and at 360 px.
 
-    uv run --with numpy==2.5.5 --with scipy --with pillow==13.0.0 python -I packages/themes/scripts/gen-head.py statue <bust.stl> packages/themes/src/statue/assets.generated.ts
+Preparation (in `scripts/gen-head.py`, config `statue`): the cast bows forward, so the head is pitched back by `HEAD_LEAN` (default -19 degrees) about the neck until it stands upright, the neck is cut level at z = 60 (below the chin, above the collarbone), and the axis of rotation runs through the middle of the head. `assets.generated.ts` (14,997 points, about 180 KB) holds position, normal and baked ambient occlusion per point. Do not edit by hand. Regenerate:
+
+    uv run --with numpy==2.5.5 --with scipy --with pillow==13.0.0 python -I packages/themes/scripts/gen-head.py statue <hera.stl> packages/themes/src/statue/assets.generated.ts
 
 The generator is deterministic (seeded). Check the SHA-1 of the downloaded file first.
+
+Candidates seen and not used: Limerick3D "Bust of a Singing Woman" (CC0, previous version: headband dominates), SMK "Hoved fra statuen Athena Hope" (helmet), SMK Capitoline Venus and Venus de Milo casts (full figures; the downloads were cut short and the head crop was not evaluated).

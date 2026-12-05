@@ -39,6 +39,7 @@ export const HEAD_SCRIPT_NAMES = [
   'sweep',
   'approach',
   'click',
+  'rapid',
   'music',
   'typing',
   'idle',
@@ -61,6 +62,11 @@ export const HEAD_SCRIPTS: Readonly<Record<string, InputScript>> = Object.freeze
   /** The cursor on the face, one click at 1.0 s (button held for 0.08 s). */
   click: (t) =>
     at({ pointerX: 0.04, pointerY: 0.1, clicks: t >= 1 ? 1 : 0, pointerDown: t >= 1 && t < 1.08 }),
+  /** Three clicks (1.0, 1.7, 2.4 s) at slightly different spots: fractures accumulate. */
+  rapid: (t) => {
+    const n = t >= 2.4 ? 3 : t >= 1.7 ? 2 : t >= 1 ? 1 : 0;
+    return at({ pointerX: 0.04 + 0.08 * n, pointerY: 0.1 - 0.12 * n, clicks: n });
+  },
   /** Kicks every 0.5 s from 0.5 s over a bed of 0.12 (bass bands and the level). */
   music: (t) =>
     at({ pointerX: 0.0, pointerY: 0.05, audioLevel: kick(t), audioBands: spectrum(kick(t)) }),

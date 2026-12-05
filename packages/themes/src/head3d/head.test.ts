@@ -6,7 +6,16 @@ import { NEUTRAL_INPUT, type InputScript, type ThemeDefinition } from '../types'
 import { decodeBase64 } from './model';
 import { BG_CAP } from './render';
 import { HEAD_SCRIPT_NAMES } from './scripts';
-import { BURST_LEN, CRACK_HEAL, CRACK_HOLD, TURN_PERIOD, type HeadState } from './state';
+import { MAX_IMPACTS } from './crack';
+import {
+  BURST_LEN,
+  CRACK_HEAL,
+  CRACK_HOLD,
+  EYE_REACH_X,
+  TURN_FRONT,
+  TURN_RATE,
+  type HeadState,
+} from './state';
 import { skullTheme, SKULL_SCRIPTS } from '../skull';
 import { statueTheme, STATUE_SCRIPTS } from '../statue';
 
@@ -171,8 +180,8 @@ describe.each([
     const quiet = drawn(theme, run('rest', 0.5));
     expect(quiet.fx.split).toBe(0);
     const hit = drawn(theme, run('click', 1.1));
-    expect(hit.fx.split).toBeGreaterThan(0.3);
-    expect(hit.fx.tear).toBeGreaterThan(0);
+    expect(hit.fx.split).toBeGreaterThan(0.1);
+    if (name === 'skull') expect(hit.fx.tear).toBeGreaterThan(0);
     const after = drawn(theme, run('click', 1 + BURST_LEN + 0.3));
     expect(after.fx.split).toBe(0);
     expect(after.fx.tear).toBe(0);
@@ -220,17 +229,18 @@ describe('statue (turntable)', () => {
     expect(a.surface.glyphs).toEqual(b.surface.glyphs);
   });
 
-  it('turns steadily: one turn in about 26 s, the silhouette width changes over time', () => {
+  it('turns about the vertical axis, slower through the front, and the silhouette width changes', () => {
     const widths: number[] = [];
-    for (let k = 0; k < 8; k++) {
-      const r = run('idle', (k * TURN_PERIOD) / 8);
+    for (let k = 0; k < 10; k++) {
+      const r = run('idle', k * 1.6);
       widths.push(headBox(drawn(statueTheme, r).surface, r).width);
     }
-    expect(Math.max(...widths) / Math.min(...widths)).toBeGreaterThan(1.12);
-    const y0 = run('idle', 1).state.yaw;
-    const y1 = run('idle', 3).state.yaw;
-    expect(y1 - y0).toBeGreaterThan((2 * 6.28) / TURN_PERIOD / 1.4);
-    expect(y1 - y0).toBeLessThan((2 * 6.28) / TURN_PERIOD / 0.7);
+    expect(Math.max(...widths) / Math.min(...widths)).toBeGreaterThan(1.05);
+    // starts facing the viewer, and the front rate is a fraction of the back rate
+    expect(Math.abs(run('idle', 0).state.yaw)).toBeLessThan(0.2);
+    const front = run('idle', 2).state.yaw - run('idle', 1).state.yaw;
+    expect(front).toBeGreaterThan(TURN_RATE * TURN_FRONT * 0.7);
+    expect(front).toBeLessThan(TURN_RATE * TURN_FRONT * 1.4);
   });
 
   it('turns faster while typing and gets a kick from a sound onset', () => {
@@ -250,19 +260,52 @@ describe('statue (turntable)', () => {
     expect(later - before).toBeGreaterThan(0.08);
   });
 
-  it('cracks live on the surface: stored in model coordinates, unchanged while the statue turns', () => {
-    const a = run('click', 1.4).state;
+  it('fractures live on the surface: stored in model coordinates, unchanged while the statue turns', () => {
+    const a = run('click', 2.5).state;
     expect(a.crack.live).toBe(true);
     let reached = 0;
-    for (let i = 0; i < a.model.n; i++) if ((a.crack.d[i] as number) >= 0) reached++;
-    expect(reached).toBeGreaterThan(300);
+    let lines = 0;
+    for (let i = 0; i < a.model.n; i++) {
+      if ((a.crack.d[i] as number) >= 0) reached++;
+      if (
+        (a.crack.d[i] as number) >= 0 &&
+        (a.crack.e[i] as number) >= 0 &&
+        (a.crack.e[i] as number) < 0.5
+      )
+        lines++;
+    }
+    expect(reached).toBeGreaterThan(200);
+    expect(reached).toBeLessThan(a.model.n * 0.5); // part of the head, not all of it
+    expect(lines).toBeGreaterThan(30);
     const snapshot = Float32Array.from(a.crack.e);
-    const b = run('click', 3.5).state;
-    expect(b.yaw).not.toBeCloseTo(a.yaw, 1);
+    const b = run('click', 3.2).state;
+    expect(b.yaw).not.toBeCloseTo(a.yaw, 2);
     expect(Float32Array.from(b.crack.e)).toEqual(snapshot);
   });
 
-  it('shows the cracks on the model, and heals them away', () => {
+  it('accumulates fractures from repeated clicks up to a limit', () => {
+    const slots = (t: number): number => {
+      const f = run('rapid', t).state.crack;
+      let n = 0;
+      for (let k = 0; k < MAX_IMPACTS; k++) if ((f.t0[k] as number) >= 0) n++;
+      return n;
+    };
+    expect(slots(1.5)).toBe(1);
+    expect(slots(2.2)).toBe(2);
+    expect(slots(3.2)).toBe(3);
+    expect(slots(30)).toBe(0);
+  });
+
+  it('keeps the engine effects light on a statue click', () => {
+    const hit = drawn(statueTheme, run('click', 1.06));
+    expect(hit.fx.split).toBeGreaterThan(0);
+    expect(hit.fx.split).toBeLessThanOrEqual(0.5);
+    expect(hit.fx.tear).toBe(0);
+    expect(hit.fx.scan).toBe(0);
+    expect(drawn(statueTheme, run('click', 1.3)).fx.split).toBe(0);
+  });
+
+  it('shows hairline fractures on the model, and heals them away', () => {
     const differs = (t: number): number => {
       const r = run('click', t);
       const withCracks = drawn(statueTheme, r).surface.glyphs.slice();
@@ -272,8 +315,8 @@ describe('statue (turntable)', () => {
       for (let i = 0; i < without.length; i++) if (without[i] !== withCracks[i]) n++;
       return n;
     };
-    expect(differs(1.45)).toBeGreaterThan(150);
-    expect(differs(1 + CRACK_HOLD + CRACK_HEAL + 0.1)).toBeLessThan(40);
+    expect(differs(2.2)).toBeGreaterThan(40);
+    expect(differs(1 + CRACK_HOLD + CRACK_HEAL + 0.4)).toBe(0);
   });
 });
 
@@ -310,6 +353,18 @@ describe('skull (looks at the cursor)', () => {
     const a = runScript(skullTheme, 1, far, 3);
     const b = runScript(skullTheme, 1, far, 7);
     expect(Math.abs(a.state.yaw - b.state.yaw)).toBeGreaterThan(0.1);
+  });
+
+  it('moves the pupils toward the cursor, ahead of the head, inside the sockets', () => {
+    const l = run('left', 0.06).state;
+    const r = run('right', 0.06).state;
+    expect(l.eyeX).toBeLessThan(-1);
+    expect(r.eyeX).toBeGreaterThan(1);
+    expect(Math.abs(r.eyeX)).toBeLessThanOrEqual(EYE_REACH_X + 1e-6);
+    // the eyes are further along toward their goal than the head is toward its own
+    expect(r.eyeX / EYE_REACH_X).toBeGreaterThan(r.yaw / (0.9 * 0.61) + 0.1);
+    // the eyes keep looking a little past where the head has turned, and stay in the socket
+    expect(run('right', 6).state.eyeX).toBeLessThanOrEqual(EYE_REACH_X + 1e-6);
   });
 
   it('lights the embers inside the sockets and changes the picture with the head', () => {

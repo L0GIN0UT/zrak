@@ -19,15 +19,18 @@ SAMPLES = 900_000
 AO_DIRS = 40
 AO_RES = 640
 ROWS = 74
+LEAN = float(__import__('os').environ.get('HEAD_LEAN', '-19'))  # degrees, head pitch correction
 
 CONFIGS = {
-    # Bust of a woman (Limerick3D, CC0). Model: z up, face toward `front` (x, y).
+    # Head and neck of Hera Barberini (cast, Statens Museum for Kunst, KAS622). Model: z up, face toward -y.
     "statue": dict(
         up=(0, 0, 1),
-        front=(-0.77, -0.64, 0.0),
-        keep=lambda p: p[:, 2] > 2.3,
+        front=(0.0, -1.0, 0.0),
+        keep=lambda p: p[:, 2] > 52.0,
+        lean=LEAN,
+        cut=60.0,
         points=15000,
-        height=72.0,
+        height=70.0,
         split=False,
         ao_gain=1.0,
     ),
@@ -229,6 +232,18 @@ def main():
         pts, nrm, part = pts[mask], nrm[mask], part[mask]
     pts = pts.astype(np.float64) @ B.T
     nrm = nrm.astype(np.float64) @ B.T
+    if cfg.get("lean"):
+        # the cast bows forward: pitch it upright about the neck, then cut the neck level
+        ycut = cfg["cut"]
+        near = pts[(pts[:, 1] > ycut) & (pts[:, 1] < ycut + 12)]
+        piv = np.array([0.0, ycut, near[:, 2].mean()])
+        a = np.radians(cfg["lean"])
+        ca, sa = np.cos(a), np.sin(a)
+        R = np.array([[1, 0, 0], [0, ca, -sa], [0, sa, ca]])
+        pts = (pts - piv) @ R.T + piv
+        nrm = nrm @ R.T
+        m = pts[:, 1] > ycut
+        pts, nrm, part = pts[m], nrm[m], part[m]
     # rotation axis through the middle of the point cloud (x, z of the view frame), base at the bottom
     lo, hi = pts.min(0), pts.max(0)
     centre = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2])

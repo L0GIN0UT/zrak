@@ -4,7 +4,7 @@ import { clamp, clamp01, hash4, lerp, rand4, smoothstep as smooth01, TAU } from 
 import * as K from '../eye/constants';
 import { put } from '../eye/render';
 import { LUT_N, RAMP_CHARS } from '../eye/tables';
-import { CRACK_REACH } from './crack';
+import { CRACK_REACH, MAX_IMPACTS } from './crack';
 import { lightInModel, transformPoints, viewNormal } from './pose';
 import { BURST_LEN, CRACK_HEAL, CRACK_HOLD, CRACK_SPEED, type HeadState } from './state';
 
@@ -26,11 +26,11 @@ const BURST_SCAN = 0.25;
 const AMBIENT_TEAR = 0.05;
 const AMBIENT_SPLIT = 0.8;
 const AMBIENT_SCAN = 0.12;
-const SHARD_LEN = 0.38;
-const BANDS = 6;
+/** Statue click: duration of the light split. */
+const STATUE_FX_LEN = 0.18;
 /** The background never exceeds this brightness (a quarter of the head's peak). */
 export const BG_CAP = 0.24;
-const BG_HAZE = 0.075;
+const BG_HAZE = 0.06;
 const BG_DOTS = 0.2;
 /** Resolution of the tone curve table (steps per unit of brightness). */
 const GAMMA_SCALE = 512;
@@ -53,6 +53,7 @@ export interface HeadCache {
   readonly vf: Float32Array;
   readonly qf: Float32Array;
   readonly emb: Float32Array;
+  readonly tmp: Float32Array;
   readonly hal: Float32Array;
   /** Static haze behind the head (0..1 of `BG_HAZE`). */
   readonly haze: Float32Array;
@@ -85,6 +86,7 @@ function buildCache(s: HeadState, surface: ThemeSurface): HeadCache {
     vf: new Float32Array(n),
     qf: new Float32Array(n),
     emb: new Float32Array(n),
+    tmp: new Float32Array(n),
     hal: new Float32Array(n),
     haze: new Float32Array(n),
     gammaLut: new Float32Array(Math.ceil(GAMMA_SCALE * 1.6) + 1),
@@ -119,7 +121,7 @@ function buildCache(s: HeadState, surface: ThemeSurface): HeadCache {
       let h: number;
       if (s.cfg.kind === 'statue') {
         const d = Math.hypot(dx * 0.8, dy);
-        h = Math.exp(-(((d - 30) / 9) ** 2));
+        h = Math.exp(-(((d - 31) / 6.5) ** 2));
       } else {
         const low = smooth01(-14, 36, dy);
         h = Math.exp(-((dx / 44) ** 2)) * low * low;
@@ -176,21 +178,16 @@ function toneQ(v: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Row displacement table of the shard / slip glitches for this frame (zeros when none is active). */
+/** Row displacement table of the ambient slip glitch for this frame (zeros when none is active). */
 function fillRowShift(s: HeadState, c: HeadCache): void {
   c.rowShift.fill(0);
+  if (!(s.time >= s.ambStart && s.time < s.ambEnd)) return;
   const frame = Math.floor(s.time * 30 + 1e-6);
-  const shard = s.cfg.kind === 'statue' && s.sinceClick < SHARD_LEN;
-  const slip = s.time >= s.ambStart && s.time < s.ambEnd;
-  if (!shard && !slip) return;
-  const n = shard ? BANDS : 3;
-  const reach = shard ? 9 : 6;
-  const salt = shard ? s.burstSeed : hash4(s.ambIdx, 0, s.seed, 40);
-  const decay = shard ? 1 - s.sinceClick / SHARD_LEN : 1;
-  for (let k = 0; k < n; k++) {
+  const salt = hash4(s.ambIdx, 0, s.seed, 40);
+  for (let k = 0; k < 3; k++) {
     const r0 = Math.floor(rand4(frame, k, salt, 41) * c.rows);
     const h = 2 + Math.floor(rand4(frame, k, salt, 42) * 5);
-    const mag = Math.round((2 + rand4(frame, k, salt, 43) * reach) * decay);
+    const mag = Math.round(2 + rand4(frame, k, salt, 43) * 6);
     const sh = rand4(frame, k, salt, 44) < 0.5 ? -mag : mag;
     for (let r = r0; r < Math.min(c.rows, r0 + h); r++) c.rowShift[r] = sh;
   }
@@ -203,7 +200,13 @@ function setEffects(s: HeadState, fx: MutableEffects): void {
   fx.seed = 0;
   fx.splitCells = K.DEFAULT_SPLIT_CELLS;
   const frame = Math.floor(s.time * 30 + 1e-6);
-  if (s.sinceClick < BURST_LEN) {
+  if (s.cfg.kind === 'statue' && s.sinceClick < STATUE_FX_LEN) {
+    // a click on the stone: a light red-cyan split for a moment, nothing else
+    const p = 1 - s.sinceClick / STATUE_FX_LEN;
+    fx.split = 0.5 * p;
+    fx.splitCells = 0.75;
+    fx.seed = hash4(frame, s.clickCount, s.seed, 50) >>> 0;
+  } else if (s.cfg.kind === 'skull' && s.sinceClick < BURST_LEN) {
     const p = 1 - s.sinceClick / BURST_LEN;
     fx.tear = BURST_TEAR * (0.4 + 0.6 * p);
     fx.split = clamp01(1.3 * p);
@@ -219,31 +222,94 @@ function setEffects(s: HeadState, fx: MutableEffects): void {
   }
 }
 
-/** Crack state of the point being shaded (set by `crackAt`). */
-const CK = { core: 0, bleed: 0, heal: 1 };
+/** Fracture state of the point being shaded (set by `crackAt`): dark hairline and warm glow. */
+const CK = { line: 0, glow: 0 };
+/** Hairline width (rows) of the dark fracture, and the part of it that glows. */
+const CK_WIDTH = 0.42;
+const CK_GLOW_TIME = 1.4;
 
 function crackAt(s: HeadState, i: number): void {
-  CK.core = 0;
-  CK.bleed = 0;
-  CK.heal = 1;
+  CK.line = 0;
+  CK.glow = 0;
   const f = s.crack;
-  const d = f.d[i] as number;
-  if (!f.live || d < 0) return;
-  const ct = s.sinceClick;
-  const front = ct * CRACK_SPEED;
-  if (d > front) return;
-  const scale = 1 - d / CRACK_REACH;
-  const width = 0.8 * (0.5 + 0.9 * scale);
-  const e = f.e[i] as number;
-  if (e > width * 3.4) return;
-  const heal = clamp01((ct - CRACK_HOLD) / CRACK_HEAL);
-  const key = 0.6 * scale + 0.4 * (f.j[i] as number);
-  const w = clamp01((key + 0.12 - heal * 1.12) / 0.12);
-  if (w <= 0) return;
-  const hit = 1 + 1.1 * Math.exp(-(front - d) / 5);
-  CK.core = e < width ? clamp01((1 - e / width) * 1.6) * w * Math.min(1.5, hit) : 0;
-  CK.bleed = clamp01(1 - e / (width * 3.4)) * w;
-  CK.heal = w;
+  for (let k = 0; k < MAX_IMPACTS; k++) {
+    const t0 = f.t0[k] as number;
+    if (t0 < 0) continue;
+    const at = k * f.n + i;
+    const d = f.d[at] as number;
+    const e = f.e[at] as number;
+    if (d < 0 || e < 0) continue;
+    const age = s.time - t0;
+    const front = age * CRACK_SPEED;
+    if (d > front) continue;
+    const scale = 1 - d / CRACK_REACH;
+    const width = CK_WIDTH * (0.7 + 0.6 * scale);
+    if (e > width) continue;
+    const heal = clamp01((age - CRACK_HOLD) / CRACK_HEAL);
+    const key = 0.5 * scale + 0.5 * (f.j[at] as number);
+    const w = clamp01((key + 0.1 - heal * 1.1) / 0.1);
+    if (w <= 0) continue;
+    const line = clamp01((1 - e / width) * 1.8) * w;
+    if (line > CK.line) CK.line = line;
+    // only the deepest (near the impact) glow faintly, and only for a moment
+    const glow = line * clamp01((scale - 0.45) / 0.4) * Math.exp(-age / CK_GLOW_TIME);
+    if (glow > CK.glow) CK.glow = glow;
+  }
+}
+
+/** Dust falling from the fractures and small chips that drop a few rows. */
+const DUST = 14;
+function drawDust(
+  s: HeadState,
+  c: HeadCache,
+  hs: number,
+  vs: number,
+  cx: number,
+  cy: number,
+): void {
+  const f = s.crack;
+  const n = f.n;
+  for (let k = 0; k < MAX_IMPACTS; k++) {
+    const t0 = f.t0[k] as number;
+    if (t0 < 0) continue;
+    const age = s.time - t0;
+    if (age > 3.2) continue;
+    const base = k * n;
+    for (let p = 0; p < DUST; p++) {
+      const delay = 0.15 + rand4(p, k, f.seed[k] as number, 80) * 1.4;
+      const life = age - delay;
+      if (life < 0 || life > 1.5) continue;
+      // a point on a visible stretch of the fracture (a few tries, the same every frame)
+      let pi = -1;
+      for (let tr = 0; tr < 6 && pi < 0; tr++) {
+        const cand = Math.floor(rand4(p, tr, f.seed[k] as number, 81) * n);
+        const dd = f.d[base + cand] as number;
+        const ee = f.e[base + cand] as number;
+        if (
+          dd >= 0 &&
+          dd < age * CRACK_SPEED &&
+          ee >= 0 &&
+          ee < 1.2 &&
+          (s.wz[cand] as number) > 0.1
+        )
+          pi = cand;
+      }
+      if (pi < 0) continue;
+      const chip = rand4(p, 2, f.seed[k] as number, 82) < 0.3;
+      const fall = (chip ? 9 : 5) * life * (0.4 + life);
+      const drift = (rand4(p, 3, f.seed[k] as number, 82) - 0.5) * 2.5 * life;
+      const col = Math.floor(cx + ((s.vx[pi] as number) + drift) * hs);
+      const row = Math.floor(cy - ((s.vy[pi] as number) - fall) * vs);
+      if (col < 0 || row < 0 || col >= c.cols || row >= c.rows) continue;
+      const cell = row * c.cols + col;
+      const fade = 1 - life / 1.5;
+      const dv = (chip ? 0.5 : 0.3) * fade;
+      if (dv > (c.vf[cell] as number) * 0.9 || c.win[cell] === 0) {
+        c.vf[cell] = Math.max(c.vf[cell] as number, dv);
+        c.qf[cell] = chip ? 0.1 : 0.35;
+      }
+    }
+  }
 }
 
 const NRM = new Float64Array(3);
@@ -341,12 +407,21 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
   // --- shade the visible surface -------------------------------------------------------------------
   const gain = 1 + 0.05 * s.flicker + 0.04 * (s.breath - 0.5) + 0.08 * s.typing * s.flicker;
   const rimK = cfg.rim * (1 + 1.8 * s.env + 1.0 * s.flash);
+  // fill from the opposite side (toward the viewer), back light behind the shadow side
+  const fi = 1 / Math.hypot(l0, 0.1, 0.75);
+  const f0 = -l0 * fi;
+  const f1 = 0.1 * fi;
+  const f2 = 0.75 * fi;
+  const side = l0 > 0 ? -1 : 1;
+  const ri = 1 / Math.hypot(0.8, 0.25, 0.55);
+  const r0 = side * 0.8 * ri;
+  const r1 = 0.25 * ri;
+  const r2 = -0.55 * ri;
   const hvx = l0;
   const hvy = l1;
   const hvz = l2 + 1;
   const ih = 1 / Math.hypot(hvx, hvy, hvz);
-  const crackLive =
-    cfg.kind === 'statue' && s.crack.live && s.sinceClick < CRACK_HOLD + CRACK_HEAL + 0.3;
+  const crackLive = cfg.kind === 'statue' && s.crack.live;
   const glowPulse = 1 + 0.7 * s.env + 0.9 * s.flash;
   const fadeFrom = rows * 0.83;
   const fadeTo = rows * 0.985;
@@ -392,9 +467,8 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
         lit *= open * 0.25;
       }
       const sky = 0.55 + 0.45 * (ny * 0.5 + 0.5);
-      const rimT = 1 - (nz > 0 ? nz : 0);
       const ao2 = ao * ao;
-      const rim = rimK * rimT * rimT * (0.4 + 0.6 * ao);
+      // key (bone white): shadowed Lambert, specular lobe on top
       let spec = 0;
       if (cfg.spec > 0 && lit > 0) {
         const nh = (nx * hvx + ny * hvy + nz * hvz) * ih;
@@ -406,24 +480,33 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
           spec = cfg.spec * n16 * n8 * n4 * n2 * (lit / (ndl > 0 ? ndl : 1));
         }
       }
-      let v =
-        (cfg.diffuse * lit * (0.15 + 0.85 * ao2) + cfg.ambient * ao2 * sky + rim + spec) * gain;
+      const key = cfg.diffuse * lit * (0.2 + 0.8 * ao2) + spec;
+      // fill (crimson) from the opposite side: wrapped so that the whole shadow side is modelled,
+      // blocked only by deep occlusion (sockets, nostrils, under the chin)
+      const fw = (nx * f0 + ny * f1 + nz * f2 + 0.3) * (1 / 1.3);
+      const fillL = fw > 0 ? fw : 0;
+      const fill = cfg.fillGain * fillL * fillL * (0.15 + 0.85 * ao2) + cfg.ambient * ao2 * sky;
+      // thin back light (pale pink) along the silhouette on the shadow side
+      const bw = nx * r0 + ny * r1 + nz * r2;
+      const rimT = 1 - (nz > 0 ? nz : 0);
+      const rim = bw > 0 ? rimK * bw * rimT * (0.35 + 0.65 * ao) : 0;
+      let v = (key + fill + rim) * gain;
+      const total = key + fill + rim + 1e-4;
       const gi = Math.round(v * GAMMA_SCALE);
       v = gi <= 0 ? 0 : (gammaLut[gi > gamTop ? gamTop : gi] as number);
-      let q = toneQ(v);
+      // colour by light: key -> bone white, fill -> crimson, rim -> pale pink
+      const share = (fill + 0.6 * rim) / total;
+      let q = 0.95 * smooth01(0.2, 0.8, share) * (rim > 0.5 * fill ? 0.55 : 1);
+      if (q < toneQ(v) * 0.7) q = toneQ(v) * 0.7;
       if (crackLive) {
         crackAt(s, i);
-        if (CK.bleed > 0.01) {
-          const b = CK.bleed;
-          q = q * (1 - b) + 0.95 * b;
-          v = v * (1 - 0.5 * b) + 0.1 * b * glowPulse;
-        }
-        if (CK.core > 0.01) {
-          const k = CK.core;
-          const seam = clamp01((CK.heal - 0.25) / 0.45);
-          q = q * (1 - k) + 0.95 * (1 - seam) * k;
-          const cv = (0.35 + 0.65 * CK.heal) * Math.min(1.2, glowPulse);
-          v = v * (1 - k) + cv * k;
+        if (CK.line > 0.02) {
+          const k = CK.line;
+          v *= 1 - 0.92 * k;
+          if (CK.glow > 0.02) {
+            v += 0.2 * CK.glow * glowPulse;
+            q = q * (1 - CK.glow) + 0.95 * CK.glow;
+          }
         }
       }
       v *= fade;
@@ -432,10 +515,83 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
     }
   }
 
+  // --- local contrast on the lit surface: smooth the splat noise, then bring the relief back --------
+  {
+    const tmp = c.tmp;
+    const sm = c.emb;
+    for (let r = 1; r < rows - 1; r++) {
+      for (let col = 1; col < cols - 1; col++) {
+        const cell = r * cols + col;
+        if (win[cell] === 0) continue;
+        let sum = 2 * (vf[cell] as number);
+        let w = 2;
+        const na = cell - 1;
+        const nb = cell + 1;
+        const nc = cell - cols;
+        const nd = cell + cols;
+        if (win[na] !== 0) {
+          sum += vf[na] as number;
+          w++;
+        }
+        if (win[nb] !== 0) {
+          sum += vf[nb] as number;
+          w++;
+        }
+        if (win[nc] !== 0) {
+          sum += vf[nc] as number;
+          w++;
+        }
+        if (win[nd] !== 0) {
+          sum += vf[nd] as number;
+          w++;
+        }
+        sm[cell] = sum / w;
+      }
+    }
+    for (let r = 1; r < rows - 1; r++) {
+      for (let col = 1; col < cols - 1; col++) {
+        const cell = r * cols + col;
+        if (win[cell] === 0) continue;
+        const v0 = sm[cell] as number;
+        let sum = 0;
+        let cnt = 0;
+        const lo = cell - 2;
+        const hi = cell + 2;
+        const up = cell - 2 * cols;
+        const dn = cell + 2 * cols;
+        if (win[lo] !== 0) {
+          sum += sm[lo] as number;
+          cnt++;
+        }
+        if (win[hi] !== 0) {
+          sum += sm[hi] as number;
+          cnt++;
+        }
+        if (up >= 0 && win[up] !== 0) {
+          sum += sm[up] as number;
+          cnt++;
+        }
+        if (dn < cols * rows && win[dn] !== 0) {
+          sum += sm[dn] as number;
+          cnt++;
+        }
+        const nv = cnt > 0 ? v0 + cfg.contrast * (v0 - sum / cnt) : v0;
+        tmp[cell] = nv > 0 ? nv : 0;
+      }
+    }
+    for (let r = 1; r < rows - 1; r++) {
+      for (let col = 1; col < cols - 1; col++) {
+        const cell = r * cols + col;
+        if (win[cell] !== 0) vf[cell] = tmp[cell] as number;
+      }
+    }
+  }
+
   // --- embers in the sockets (skull): glow from inside the 3D hollows ---------------------------------
   if (cfg.embers.length > 0) drawEmbers(s, c, hs, vs, cx, cy, glowPulse);
 
   drawBackground(s, c, hs, vs, cx, cy);
+  if (cfg.kind === 'statue' && s.crack.live) drawDust(s, c, hs, vs, cx, cy);
 
   // --- emit the glyphs ---------------------------------------------------------------------------------
   const { glyphs, colors } = surface;
@@ -482,9 +638,10 @@ function drawEmbers(
   cy: number,
   glowPulse: number,
 ): void {
-  const { cols, rows, zb, win, vf, qf, emb, hal } = c;
+  const { cols, rows, zb, win, vf, qf, emb, hal, tmp } = c;
   emb.fill(0);
   hal.fill(0);
+  tmp.fill(0);
   const glow = clamp(
     (0.78 + 0.22 * s.breath) * glowPulse * (1 + 0.14 * s.flicker + 0.06 * (s.breath - 0.5)),
     0,
@@ -492,57 +649,69 @@ function drawEmbers(
   );
   const m = s.m;
   const list = s.cfg.embers;
+  const size = s.eyeSize;
   for (let e = 0; e < list.length; e++) {
     const p = list[e] as readonly [number, number, number];
-    const ex = (m[0] as number) * p[0] + (m[1] as number) * p[1] + (m[2] as number) * p[2];
-    const ey = (m[3] as number) * p[0] + (m[4] as number) * p[1] + (m[5] as number) * p[2];
-    const ez = (m[6] as number) * p[0] + (m[7] as number) * p[1] + (m[8] as number) * p[2];
-    const ecx = cx + ex * hs - 0.5;
-    const ecy = cy - ey * vs - 0.5;
-    const sx = 2.1 * hs;
-    const sy = 1.55 * vs;
-    const wx = sx * 3.4;
-    const wy = sy * 3.4;
-    const c0 = Math.max(0, Math.floor(ecx - wx));
-    const c1 = Math.min(cols - 1, Math.ceil(ecx + wx));
-    const r0 = Math.max(0, Math.floor(ecy - wy));
-    const r1 = Math.min(rows - 1, Math.ceil(ecy + wy));
-    for (let r = r0; r <= r1; r++) {
-      for (let col = c0; col <= c1; col++) {
-        const cell = r * cols + col;
-        const dx = col - ecx;
-        const dy = r - ecy;
-        const g2 = (dx * dx) / (sx * sx) + (dy * dy) / (sy * sy);
-        const surf = zb[cell] as number;
-        // the ember is hidden by anything nearer to the viewer than itself
-        const vis = clamp01((ez + 1.2 - surf) / 2.2);
-        const core = Math.exp(-g2 * 0.5) * vis * glow;
-        if (core > (emb[cell] as number)) emb[cell] = core;
-        const near = surf > -1e8 ? Math.exp(-(((surf - ez) / 9) ** 2)) : 0;
-        const halo = 0.55 * Math.exp(-g2 * 0.09) * near * glow;
-        if (halo > (hal[cell] as number)) hal[cell] = halo;
+    // the socket anchors the pupil in 3D: it moves inside the cavity and turns with the head;
+    // the iris glow trails the pupil a little, which reads as depth
+    for (let layer = 0; layer < 2; layer++) {
+      const k = layer === 0 ? 0.55 : 1;
+      const px = p[0] + s.eyeX * k;
+      const py = p[1] + s.eyeY * k;
+      const pz = p[2] - 1.2 * (1 - k);
+      const ex = (m[0] as number) * px + (m[1] as number) * py + (m[2] as number) * pz;
+      const ey = (m[3] as number) * px + (m[4] as number) * py + (m[5] as number) * pz;
+      const ez = (m[6] as number) * px + (m[7] as number) * py + (m[8] as number) * pz;
+      const ecx = cx + ex * hs - 0.5;
+      const ecy = cy - ey * vs - 0.5;
+      // iris: wide crimson glow; pupil: a 1-2 cell hot core
+      const sx = (layer === 0 ? 2.1 : 0.62 * size) * (layer === 0 ? 0.9 + 0.2 * size : 1) * hs;
+      const sy = (layer === 0 ? 1.55 : 0.5 * size) * (layer === 0 ? 0.9 + 0.2 * size : 1) * vs;
+      const wx = sx * 3.4;
+      const wy = sy * 3.4;
+      const c0 = Math.max(0, Math.floor(ecx - wx));
+      const c1 = Math.min(cols - 1, Math.ceil(ecx + wx));
+      const r0 = Math.max(0, Math.floor(ecy - wy));
+      const r1 = Math.min(rows - 1, Math.ceil(ecy + wy));
+      for (let r = r0; r <= r1; r++) {
+        for (let col = c0; col <= c1; col++) {
+          const cell = r * cols + col;
+          const dx = col - ecx;
+          const dy = r - ecy;
+          const g2 = (dx * dx) / (sx * sx) + (dy * dy) / (sy * sy);
+          const surf = zb[cell] as number;
+          // the glow is hidden by anything nearer to the viewer than itself
+          const vis = clamp01((ez + 1.2 - surf) / 2.2);
+          const core = Math.exp(-g2 * 0.5) * vis * glow;
+          if (layer === 0) {
+            if (core * 0.8 > (emb[cell] as number)) emb[cell] = core * 0.8;
+            const near = surf > -1e8 ? Math.exp(-(((surf - ez) / 9) ** 2)) : 0;
+            const halo = 0.5 * Math.exp(-g2 * 0.09) * near * glow;
+            if (halo > (hal[cell] as number)) hal[cell] = halo;
+          } else if (core > (tmp[cell] as number)) tmp[cell] = core;
+        }
       }
     }
-    // apply this ember's window right away (cells outside every window keep their tone)
-    for (let r = r0; r <= r1; r++) {
-      for (let col = c0; col <= c1; col++) {
-        const cell = r * cols + col;
-        const h = hal[cell] as number;
-        const em = emb[cell] as number;
-        if (h > 0.01 && win[cell] !== 0) {
-          const hw = clamp01(h * 1.6);
-          qf[cell] = (qf[cell] as number) * (1 - hw) + 0.95 * hw;
-          vf[cell] = Math.max(vf[cell] as number, h * 0.5);
-          hal[cell] = 0;
-        }
-        if (em > 0.01) {
-          const ew = clamp01(em * 1.6);
-          const hot = clamp01((em - 0.82) * 5);
-          qf[cell] = (qf[cell] as number) * (1 - ew) + (1 - 0.68 * hot) * ew;
-          if (em * 0.9 > (vf[cell] as number)) vf[cell] = em * 0.9;
-          emb[cell] = 0;
-        }
-      }
+  }
+  // compose: halo on nearby walls, iris glow, hot pupil
+  for (let cell = 0; cell < cols * rows; cell++) {
+    const h = hal[cell] as number;
+    const em = emb[cell] as number;
+    const pc = tmp[cell] as number;
+    if (h > 0.01 && win[cell] !== 0) {
+      const hw = clamp01(h * 1.6);
+      qf[cell] = (qf[cell] as number) * (1 - hw) + 0.95 * hw;
+      vf[cell] = Math.max(vf[cell] as number, h * 0.5);
+    }
+    if (em > 0.01) {
+      const ew = clamp01(em * 1.6);
+      qf[cell] = (qf[cell] as number) * (1 - ew) + 0.9 * ew;
+      if (em * 0.8 > (vf[cell] as number)) vf[cell] = em * 0.8;
+    }
+    if (pc > 0.12) {
+      const pw = clamp01(pc * 1.8);
+      qf[cell] = (qf[cell] as number) * (1 - pw) + 0.2 * pw;
+      if (pc > (vf[cell] as number)) vf[cell] = Math.min(1.1, pc * (1 + 0.35 * s.eyeSize));
     }
   }
 }
@@ -575,7 +744,7 @@ function drawBackground(
   if (s.cfg.kind === 'statue') {
     // Two faint rings on the turntable (they turn with the statue) and slow motes orbiting it.
     for (let ring = 0; ring < 2; ring++) {
-      const count = ring === 0 ? 72 : 44;
+      const count = ring === 0 ? 40 : 24;
       const radius = ring === 0 ? 47 : 33;
       for (let k = 0; k < count; k++) {
         const a = (k / count) * TAU + s.yaw * (ring === 0 ? 1 : -1.4);
@@ -588,9 +757,9 @@ function drawBackground(
         dot(c, Math.floor(cx + x * hs), Math.floor(cy - yv * vs), zv, dotB * front * 0.9);
       }
     }
-    for (let k = 0; k < 70; k++) {
-      const radius = 40 + rand4(k, 0, s.seed, 71) * 34;
-      const y0 = (rand4(k, 1, s.seed, 71) * 2 - 1) * 42;
+    for (let k = 0; k < 34; k++) {
+      const radius = 40 + rand4(k, 0, s.seed, 71) * 20;
+      const y0 = (rand4(k, 1, s.seed, 71) * 2 - 1) * 32;
       const sp = (0.05 + rand4(k, 2, s.seed, 71) * 0.16) * (rand4(k, 3, s.seed, 71) < 0.5 ? -1 : 1);
       const a = rand4(k, 4, s.seed, 71) * TAU + t * sp;
       const x = radius * Math.cos(a);
@@ -604,14 +773,14 @@ function drawBackground(
     }
   } else {
     // Embers rising from below, drifting sideways, fading as they climb.
-    for (let k = 0; k < 64; k++) {
+    for (let k = 0; k < 40; k++) {
       const speed = 0.035 + rand4(k, 0, s.seed, 72) * 0.07;
       const life = (t * speed + rand4(k, 1, s.seed, 72)) % 1;
-      const x0 = (rand4(k, 2, s.seed, 72) * 2 - 1) * 62;
+      const x0 = (rand4(k, 2, s.seed, 72) * 2 - 1) * 46;
       const sway = 4 * Math.sin(t * (0.4 + rand4(k, 3, s.seed, 72) * 0.5) + k * 1.7);
       const yy = -40 + life * 84;
       const z0 = -40 + rand4(k, 4, s.seed, 72) * 70;
-      const fade = Math.sin(life * Math.PI);
+      const fade = Math.sin(life * Math.PI) ** 1.5 * (1 - 0.55 * life);
       dot(c, Math.floor(cx + (x0 + sway) * hs), Math.floor(cy - yy * vs), z0, dotB * fade);
     }
   }
