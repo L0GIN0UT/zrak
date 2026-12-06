@@ -10,6 +10,7 @@ import {
   PollLoop,
   ThemeClock,
   mapPointer,
+  POINTER_REACH,
   OPEN_GATE,
   DayFollower,
   dayPhaseOf,
@@ -103,8 +104,8 @@ describe('mapPointer on any aspect ratio', () => {
     const top = map(1080, 1920, 540, 0)?.y ?? 0;
     const nearTop = map(1080, 1920, 540, 400)?.y ?? 0;
     const bottom = map(1080, 1920, 540, 1920)?.y ?? 0;
-    expect(top).toBeCloseTo(-1.5, 9); // the window edge lands on the reach of the themes
-    expect(bottom).toBeCloseTo(1.5, 9);
+    expect(top).toBeCloseTo(-POINTER_REACH, 9); // the window edge lands on the reach of the themes
+    expect(bottom).toBeCloseTo(POINTER_REACH, 9);
     expect(nearTop).toBeGreaterThan(top);
     expect(nearTop).toBeLessThan(-1);
     // inside the picture the value is exact
@@ -134,8 +135,8 @@ describe('mapPointer on any aspect ratio', () => {
         tile,
       );
     expect(at2(480)?.y).toBeCloseTo(0, 9);
-    expect(at2(0)?.y).toBeCloseTo(-1.5, 9);
-    expect(at2(960)?.y).toBeCloseTo(1.5, 9);
+    expect(at2(0)?.y).toBeCloseTo(-POINTER_REACH, 9);
+    expect(at2(960)?.y).toBeCloseTo(POINTER_REACH, 9);
   });
 });
 

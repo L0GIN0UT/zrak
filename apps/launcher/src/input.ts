@@ -71,7 +71,7 @@ export function mapPointer(
 }
 
 /** Themes follow the pointer up to about this far from the picture centre, in half-pictures. */
-export const POINTER_REACH = 1.5;
+export const POINTER_REACH = 1.25;
 
 /**
  * Keeps the whole window useful for the gaze on one axis. `u` is the pointer in picture units
@@ -86,6 +86,21 @@ export function reach(u: number, lo: number, hi: number): number {
   if (!(edge > POINTER_REACH) || !Number.isFinite(edge) || Math.abs(u) <= 1) return u;
   const k = (POINTER_REACH - 1) / (edge - 1);
   return Math.sign(u) * (1 + (Math.abs(u) - 1) * k);
+}
+
+/** How far past the picture's edge a far-away cursor can pull (picture units beyond 1). */
+const SOFT_BEYOND = 0.25;
+/** Distance (picture units past the edge) over which most of that pull is reached. */
+const SOFT_SCALE = 1.5;
+
+/**
+ * Maps a coordinate of a bounded picture: unchanged inside (+-1), and past the edge it approaches
+ * +-(1 + SOFT_BEYOND) smoothly instead of running away or stopping. Continuous, monotonic. Pure.
+ */
+export function softBeyond(u: number): number {
+  const a = Math.abs(u);
+  if (!(a > 1)) return u;
+  return Math.sign(u) * (1 + SOFT_BEYOND * (1 - Math.exp(-(a - 1) / SOFT_SCALE)));
 }
 
 /**
@@ -510,11 +525,12 @@ export class PointerInput {
     else if (p) {
       this.input.pointerX = p.x;
       this.input.pointerY = p.y;
-      // Outside a bounded picture (the launcher's preview) the pointer is absent; a whole window or
-      // a wallpaper zone keeps following it beyond its edge.
+      // A bounded picture (the launcher's preview) keeps following the cursor past its frame: the
+      // value beyond the edge keeps growing, ever more slowly, so the gaze never stops dead at the
+      // frame and never over-turns when the cursor is far away. A whole window or a wallpaper zone
+      // follows as it is.
       const bounded = origin !== null && !anyClick;
-      const inside = Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1;
-      this.target = !bounded || inside ? { x: p.x, y: p.y } : null;
+      this.target = bounded ? { x: softBeyond(p.x), y: softBeyond(p.y) } : { x: p.x, y: p.y };
     }
     // Followers always see the sample (their smoothing stays continuous); the gate decides what
     // reaches the theme. `primary` follows the user's "swap mouse buttons" setting.
