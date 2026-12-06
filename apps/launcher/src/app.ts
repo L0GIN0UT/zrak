@@ -109,6 +109,16 @@ async function converterBackend(): Promise<ConverterBackend> {
 
 const REPORT_EVERY_MS = 250;
 const RESUME_TAB_KEY = 'zrak.resumeTab';
+// After a language change the window reloads straight into Settings: nothing is shown until that
+// tab is selected, so the library never flashes in between.
+const RESUMING = sessionStorage.getItem(RESUME_TAB_KEY) === 'settings';
+if (RESUMING) {
+  document.documentElement.style.visibility = 'hidden';
+  // Whatever happens during start, the window never stays blank.
+  setTimeout(() => {
+    document.documentElement.style.visibility = '';
+  }, 1500);
+}
 const SAVE_DELAY_MS = 200;
 const NARROW_QUERY = '(max-width: 1100px)';
 
@@ -788,6 +798,9 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   if (sessionStorage.getItem(RESUME_TAB_KEY) === 'settings') {
     sessionStorage.removeItem(RESUME_TAB_KEY);
     dispatch({ type: 'tab', tab: 'settings' });
+    requestAnimationFrame(() => {
+      document.documentElement.style.visibility = '';
+    });
   }
   const notices = [requested.notice, info.notice].filter((n): n is string => !!n);
   if (notices.length > 0) dispatch({ type: 'notice', text: notices.join(' · ') });
