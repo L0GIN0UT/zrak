@@ -382,6 +382,10 @@ kbd {
 .btn.stop:hover {
   background: var(--accent-tint);
 }
+/* in the title bar the outline is drawn inside the button: the neighbour's hover cannot cover it */
+.stopcell .btn.stop {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
 .btn.warn {
   color: var(--warn);
   box-shadow: 0 0 0 1px var(--warn);
