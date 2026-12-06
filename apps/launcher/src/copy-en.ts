@@ -54,6 +54,8 @@ export const en: Readonly<Record<CopyKey, string>> = {
   'own.desc': 'Your file turned into characters. Video loops.',
   'own.look': 'Look',
   'own.fit': 'Frame',
+  'own.err.noFfmpeg':
+    'Video needs ffmpeg: you can download it in the Converter tab. Photos are added without it.',
   'own.sound': 'Video sound',
   'own.sound.hint': 'Play the file’s audio',
   'own.volume': 'Volume',

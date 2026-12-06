@@ -384,7 +384,11 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   const ownFailed = (err: unknown): void => {
     const e = parseBackendError(err);
     const known = ['unreadable', 'not-a-file', 'unsupported', 'too-large', 'source-gone'];
-    const why = t((known.includes(e.code) ? `conv.bad.${e.code}` : 'conv.bad.body') as CopyKey);
+    // Without ffmpeg a video cannot be read at all: that is not a broken file, and it says where to go.
+    const noTool = e.code === 'no-ffmpeg' || e.code === 'no-ffprobe';
+    const why = noTool
+      ? t('own.err.noFfmpeg')
+      : t((known.includes(e.code) ? `conv.bad.${e.code}` : 'conv.bad.body') as CopyKey);
     dispatch({ type: 'notice', text: `${t('own.addFailed')}. ${why}` });
   };
   const setupFlow = createSetupFlow({

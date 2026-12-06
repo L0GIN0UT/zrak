@@ -1471,7 +1471,7 @@ select option {
 }
 .c-side {
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto auto;
+  grid-template-rows: minmax(0, 1fr) auto;
   min-height: 0;
   border-left: 1px solid var(--line);
   background: var(--surface);

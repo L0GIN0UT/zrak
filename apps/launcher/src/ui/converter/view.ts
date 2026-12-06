@@ -369,12 +369,12 @@ export class ConverterView {
     this.stage.append(this.box, this.dropEmpty, this.dropBad, this.failBox);
 
     const left = el('div', { class: 'd-left' }, bar, this.stage, this.transport.root);
-    const scroll = el('div', { class: 'scroll' }, this.note, this.style.root);
+    // The ffmpeg card scrolls with the style: as a fixed block it left the style almost no room.
+    const scroll = el('div', { class: 'scroll' }, this.ffmpegCard.root, this.note, this.style.root);
     const side = el(
       'aside',
       { class: 'c-side', 'aria-label': t('st.title') },
       scroll,
-      this.ffmpegCard.root,
       this.exportPanel.root,
     );
     this.root.append(left, side, this.live);
