@@ -8,6 +8,8 @@
     "allow-settings-get",
     "allow-report-stats",
     "allow-pointer-sample",
-    "allow-own-open"
+    "allow-own-open",
+    "allow-sound-claim",
+    "allow-sound-release"
   ]
 }

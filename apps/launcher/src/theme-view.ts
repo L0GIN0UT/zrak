@@ -25,8 +25,9 @@ import {
   type CanvasOrigin,
   type InputGate,
 } from './input';
-import { pointerSample, ownOpen, type InputSample } from './ipc';
-import { isOwnId, ownStyleSettings } from './model/own';
+import { pointerSample, ownOpen, soundClaim, soundRelease, type InputSample } from './ipc';
+import { audibleGain, isOwnId, ownStyleSettings } from './model/own';
+import { onOwnSound, soundOwnerOf } from './own-sound';
 import { densityCols, type ReactionLink, type SourceValues } from './model/reactions';
 import {
   OwnReactions,
@@ -61,6 +62,11 @@ interface OwnRun {
   baseCols: number;
   frame: { width: number; height: number };
   gridStep: number;
+  /** The file has an audio track and this page may play it (never in a shared player). */
+  canSound: boolean;
+  /** The entry's switch and volume (percent); they change live. */
+  sound: boolean;
+  volume: number;
 }
 /** A code theme on the renderer: its sandbox, what it declared, and the ramp it was told about. */
 interface CodeRun {
@@ -116,7 +122,14 @@ export interface ThemeViewOptions {
   onSceneFailure?: ((id: string, failure: SceneFailure) => void) | undefined;
   /** Offers «Удалить» in the failure message (the library); absent = restart only. */
   onSceneRemove?: ((id: string) => void) | undefined;
+  /**
+   * This view may play the sound of an own video (when its switch is on and the shell names this
+   * view the owner). Peeks and stills leave it off: they are always silent.
+   */
+  sound?: boolean | undefined;
 }
+
+let nextSoundView = 0;
 
 /** Which GPU the webview got (hybrid graphics): read once from a throwaway context. */
 export function gpuName(): string {
@@ -173,6 +186,12 @@ export class ThemeView {
   /** The view is one zone of a wallpaper: the pointer is made relative to it, every click counts. */
   private zone = false;
   private maxPixels = MAX_RENDER_PIXELS;
+  /** Sound: this view's number for the shell, the entry it asked for, its holder id and the listener. */
+  private readonly soundView = ++nextSoundView;
+  private soundEntry: string | null = null;
+  private soundHolder: string | null = null;
+  private soundSeq = 0;
+  private soundOff: (() => void) | null = null;
 
   /** Frames drawn since the first one (stats). */
   frames = 0;
@@ -190,6 +209,17 @@ export class ThemeView {
 
   constructor(private readonly opts: ThemeViewOptions) {
     this.fpsCap = opts.maxFps;
+    if (opts.sound) {
+      this.soundOff = onOwnSound((e) => {
+        const own = this.own;
+        if (!own || e.entry !== own.id) return;
+        if (e.type === 'own-sound') {
+          own.sound = e.sound;
+          own.volume = e.volume;
+        }
+        this.applySound();
+      });
+    }
     this.poll = new PollLoop(async () => {
       const renderer = this.renderer;
       const canvas = this.canvas;
@@ -400,6 +430,9 @@ export class ThemeView {
           baseCols: cfg.cols,
           frame,
           gridStep: 0,
+          canSound: opened.info.kind === 'video' && opened.info.hasAudio,
+          sound: opened.style.sound,
+          volume: opened.style.volume,
         };
         player.onFrame(() => {
           run.dirty = true;
@@ -413,6 +446,8 @@ export class ThemeView {
         this.own.baseCols = cfg.cols;
         this.own.frame = frame;
         this.own.gridStep = 0;
+        this.own.sound = opened.style.sound;
+        this.own.volume = opened.style.volume;
       }
       this.entry = null;
       this.runner = null;
@@ -557,6 +592,7 @@ export class ThemeView {
     const own = this.own;
     if (!own) return;
     this.own = null;
+    this.releaseSound();
     own.player.dispose();
     renderer.setSource(null);
     renderer.setEffects(DEFAULT_EFFECTS);
@@ -569,11 +605,63 @@ export class ThemeView {
     const p = this.own?.player;
     if (!p || p.kind !== 'video') return;
     if (this.running) {
-      p.muted = true;
+      p.muted = true; // silent until the shell names this view the owner (see `applySound`)
       p.play().catch((err: unknown) => {
         if (!(err instanceof DOMException && err.name === 'AbortError')) this.fail(err);
       });
     } else p.pause();
+    this.applySound();
+  }
+
+  /**
+   * The video's own sound: only while the view runs, the entry's switch is on, the file has sound
+   * and the shell named this view the one owner; at the entry's volume. Everything else is silent.
+   */
+  private applySound(): void {
+    const own = this.own;
+    const p = own?.player;
+    if (!own || !p || p.kind !== 'video') return;
+    const wants = this.opts.sound === true && own.canSound && own.sound && this.running;
+    if (wants) this.claimSound(own.id);
+    else this.releaseSound();
+    const gain = audibleGain(
+      wants,
+      own.volume,
+      this.running,
+      this.soundHolder,
+      soundOwnerOf(own.id),
+    );
+    if (gain === null) {
+      p.muted = true;
+    } else {
+      p.volume = gain;
+      p.muted = false;
+    }
+  }
+
+  private claimSound(entry: string): void {
+    if (this.soundEntry === entry) return;
+    this.releaseSound();
+    this.soundEntry = entry;
+    const seq = ++this.soundSeq;
+    soundClaim(this.soundView, entry).then(
+      (holder) => {
+        if (seq !== this.soundSeq || this.disposed) return;
+        this.soundHolder = holder;
+        this.applySound();
+      },
+      () => {
+        if (seq === this.soundSeq) this.soundEntry = null; // no claim: stays silent
+      },
+    );
+  }
+
+  private releaseSound(): void {
+    if (this.soundEntry === null) return;
+    this.soundEntry = null;
+    this.soundHolder = null;
+    this.soundSeq++;
+    soundRelease(this.soundView).catch(() => undefined);
   }
 
   /** One frame of an own picture: upload, reactions, look, shift. */
@@ -818,6 +906,9 @@ export class ThemeView {
     this.setActive(false);
     this.disposed = true;
     this.leaveCode();
+    this.soundOff?.();
+    this.soundOff = null;
+    this.releaseSound();
     this.own?.player.dispose();
     this.own = null;
     this.resizeObserver?.disconnect();

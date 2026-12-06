@@ -57,6 +57,7 @@ import {
 import { SettingsSync } from './model/settings-sync';
 import type { ThemeItem } from './model/library';
 import { withOwn, type OwnStyle, type OwnView } from './model/own';
+import { routeOwnSound } from './own-sound';
 import { parseSummary } from './model/setup';
 import type { ReactionLink } from './model/reactions';
 import { parseBackendError } from './convert/spec';
@@ -373,6 +374,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
               missing: i.own.missing,
               style: i.own.style,
               links: i.own.links,
+              hasAudio: i.own.hasAudio,
               ...(i.own.code ? { code: i.own.code } : {}),
             },
           ]
@@ -442,6 +444,8 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       })
       .catch(ownFailed);
   };
+  const LINKS_SAVE_MS = 300;
+  const styleSaves = new Map<string, number>();
   const setOwnStyle = (id: string, patch: Partial<OwnStyle>): void => {
     const list = ownViews().map((v) =>
       v.id === id ? { ...v, style: { ...v.style, ...patch } } : v,
@@ -449,10 +453,32 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     const next = list.find((v) => v.id === id);
     if (!next) return;
     dispatch({ type: 'own', own: list });
-    ownStyleSet(id, next.style).catch(fail);
+    const keys = Object.keys(patch);
+    if (keys.includes('sound') || keys.includes('volume')) {
+      // The launcher's own preview follows at once; the shell tells the other windows after saving.
+      routeOwnSound({
+        type: 'own-sound',
+        entry: id,
+        sound: next.style.sound,
+        volume: next.style.volume,
+      });
+    }
+    window.clearTimeout(styleSaves.get(id));
+    if (keys.length === 1 && keys[0] === 'volume') {
+      // A slider drag: the file is written once it has settled.
+      styleSaves.set(
+        id,
+        window.setTimeout(() => {
+          styleSaves.delete(id);
+          ownStyleSet(id, next.style).catch(fail);
+        }, LINKS_SAVE_MS),
+      );
+    } else {
+      styleSaves.delete(id);
+      ownStyleSet(id, next.style).catch(fail);
+    }
   };
   // The list changes the picture at once; the file is written once a slider drag has settled.
-  const LINKS_SAVE_MS = 300;
   const linkSaves = new Map<string, number>();
   const setOwnLinks = (id: string, links: ReactionLink[]): void => {
     const list = ownViews().map((v) => (v.id === id ? { ...v, links } : v));

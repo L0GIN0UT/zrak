@@ -10,6 +10,8 @@ export interface TransportActions {
   seek(t: number): void;
   setLoop(on: boolean): void;
   setSound(on: boolean): void;
+  /** The preview volume in percent (0..100); the export is not affected. */
+  setVolume(percent: number): void;
   /** Moves a trim edge (already snapped to a frame). */
   trim(edge: 'start' | 'end', t: number): void;
   resetTrim(): void;
@@ -25,6 +27,8 @@ export interface TransportModel {
   fps: number;
   loop: boolean;
   sound: boolean;
+  /** Preview volume in percent, 0..100. */
+  volume: number;
   hasAudio: boolean;
   trimStart: number;
   trimEnd: number;
@@ -81,6 +85,16 @@ export class Transport {
     class: 'btn icon',
     'aria-pressed': 'false',
   });
+  /** The preview volume: shown only for a file with sound. */
+  private readonly vol = el('input', {
+    type: 'range',
+    class: 'vol',
+    min: 0,
+    max: 100,
+    step: 1,
+    'aria-label': t('tr.volume'),
+    title: t('tr.volume'),
+  });
   private m: TransportModel | null = null;
   private scrubbing = false;
 
@@ -100,6 +114,10 @@ export class Transport {
     this.soundBtn.addEventListener('click', () => {
       if (this.soundBtn.getAttribute('aria-disabled') === 'true') return;
       a.setSound(this.soundBtn.getAttribute('aria-pressed') !== 'true');
+    });
+    this.vol.addEventListener('input', () => {
+      this.vol.style.setProperty('--fill', `${this.vol.value}%`);
+      a.setVolume(Number(this.vol.value));
     });
     this.trimReset.append(icon('refresh'), t('tr.trimReset'));
     this.trimReset.addEventListener('click', () => a.resetTrim());
@@ -123,6 +141,7 @@ export class Transport {
         this.total,
         this.loopBtn,
         this.soundBtn,
+        this.vol,
       ),
     );
     this.root.append(this.controls, this.line);
@@ -227,6 +246,11 @@ export class Transport {
     setAttr(this.soundBtn, 'aria-pressed', m.hasAudio && m.sound);
     setAttr(this.soundBtn, 'aria-disabled', !m.hasAudio);
     this.soundBtn.replaceChildren(icon(m.hasAudio && m.sound ? 'sound' : 'mute'));
+    // The volume slides in only for a file with sound; it stays reachable while sound is switched off.
+    this.vol.toggleAttribute('data-on', m.hasAudio);
+    this.vol.inert = !m.hasAudio;
+    if (document.activeElement !== this.vol) this.vol.value = String(m.volume);
+    this.vol.style.setProperty('--fill', `${m.volume}%`);
     // trim strip
     this.sel.style.left = this.pct(m.trimStart, m.duration);
     this.sel.style.right = `calc(100% - ${this.pct(m.trimEnd, m.duration)})`;

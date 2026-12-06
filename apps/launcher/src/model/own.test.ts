@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_OWN_STYLE,
   OWN_REACTS,
+  audibleGain,
+  canHaveSound,
+  clampVolume,
   isOwnId,
+  lookKey,
+  volumeGain,
   normalizeOwnStyle,
   ownItem,
   parseOwnList,
@@ -49,7 +54,68 @@ describe('own entries', () => {
       charset: 'symbols',
       weight: 600,
       fit: 'contain',
+      sound: false,
+      volume: 50,
     });
+  });
+
+  it('sound is off at half volume by default and bad values are normalised', () => {
+    expect(DEFAULT_OWN_STYLE.sound).toBe(false);
+    expect(DEFAULT_OWN_STYLE.volume).toBe(50);
+    // An entry saved before the fields existed.
+    expect(normalizeOwnStyle({ palette: 'mono' })).toMatchObject({ sound: false, volume: 50 });
+    expect(normalizeOwnStyle({ sound: true, volume: 80 })).toMatchObject({
+      sound: true,
+      volume: 80,
+    });
+    expect(normalizeOwnStyle({ sound: 'yes' }).sound).toBe(false);
+    expect(normalizeOwnStyle({ volume: 300 }).volume).toBe(100);
+    expect(normalizeOwnStyle({ volume: -5 }).volume).toBe(0);
+    expect(normalizeOwnStyle({ volume: 33.6 }).volume).toBe(34);
+    expect(normalizeOwnStyle({ volume: Number.NaN }).volume).toBe(50);
+    expect(normalizeOwnStyle({ volume: '70' }).volume).toBe(50);
+    expect(clampVolume(undefined)).toBe(50);
+    expect(volumeGain(100)).toBe(1);
+    expect(volumeGain(25)).toBe(0.25);
+    expect(volumeGain(1e9)).toBe(1);
+  });
+
+  it('the sound switch and volume do not restart a card', () => {
+    const loud = { ...DEFAULT_OWN_STYLE, sound: true, volume: 90 };
+    expect(lookKey(loud)).toBe(lookKey(DEFAULT_OWN_STYLE));
+    expect(lookKey({ ...loud, fit: 'contain' })).not.toBe(lookKey(DEFAULT_OWN_STYLE));
+  });
+
+  it('sound controls show only for a video that really has an audio track', () => {
+    const [video, silent, gone, code, photo] = parseOwnList([
+      raw('own-a', { hasAudio: true }),
+      raw('own-b', { hasAudio: false }),
+      raw('own-c', { hasAudio: true, missing: true }),
+      raw('own-d', { hasAudio: true, code: { reacts: [], cols: 90, rows: 40 } }),
+      raw('own-e'), // flag unknown or absent (a photo, or not probed yet)
+    ]);
+    expect(canHaveSound(video!)).toBe(true);
+    expect(canHaveSound(silent!)).toBe(false);
+    expect(canHaveSound(gone!)).toBe(false);
+    expect(canHaveSound(code!)).toBe(false);
+    expect(canHaveSound(photo!)).toBe(false);
+    expect(ownItem(video!).own?.hasAudio).toBe(true);
+    expect(ownItem(silent!).own?.hasAudio).toBe(false);
+    expect(ownItem(code!).own?.hasAudio).toBe(false);
+  });
+
+  it('exactly one view is audible: the owner the shell names, at the entry volume, while running', () => {
+    expect(audibleGain(true, 40, true, 'wall-1#1', 'wall-1#1')).toBe(0.4);
+    // Another view owns the entry's sound.
+    expect(audibleGain(true, 40, true, 'main#1', 'wall-1#1')).toBeNull();
+    // Nobody owns it yet, or this view has no claim yet.
+    expect(audibleGain(true, 40, true, 'main#1', null)).toBeNull();
+    expect(audibleGain(true, 40, true, null, 'main#1')).toBeNull();
+    // Switch off, or paused / covered / hidden.
+    expect(audibleGain(false, 40, true, 'main#1', 'main#1')).toBeNull();
+    expect(audibleGain(true, 40, false, 'main#1', 'main#1')).toBeNull();
+    // Volume 0 is silent but still "owned".
+    expect(audibleGain(true, 0, true, 'main#1', 'main#1')).toBe(0);
   });
 
   it('a list round-trips through the shell shape and drops malformed entries', () => {

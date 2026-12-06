@@ -127,6 +127,7 @@ export class ZoneWall {
         live: true,
         fullWindow: true,
         driven: true,
+        sound: true,
         onError: (err) => this.o.onError(err, slot.themeId),
       });
       slot.view.setZone(this.cfg.preset !== 'one');

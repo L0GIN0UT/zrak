@@ -4,6 +4,7 @@
  * and pushes it to the parts; the parts hold no state of their own beyond what the DOM needs.
  */
 import { t, type CopyKey } from '../../copy';
+import { DEFAULT_OWN_VOLUME, clampVolume } from '../../model/own';
 import type {
   ConverterBackend,
   ExportErrorCode,
@@ -204,6 +205,8 @@ export class ConverterView {
   private choice: ExportChoice | null = null;
   private loop = true;
   private sound = false;
+  /** Preview volume in percent; kept for the session, never part of an export. */
+  private volume = DEFAULT_OWN_VOLUME;
   private clock = 0;
   private output: { token: string; name: string; folder: string } | null = null;
   private slowTimer = 0;
@@ -256,8 +259,13 @@ export class ConverterView {
       },
       setSound: (on) => {
         this.sound = on;
+        this.preview.setVolume(this.volume); // the level first, then the sound
         this.preview.setMuted(!on);
         this.renderTransport();
+      },
+      setVolume: (percent) => {
+        this.volume = clampVolume(percent);
+        this.preview.setVolume(this.volume);
       },
       trim: (edge, time) => this.moveTrim(edge, time),
       resetTrim: () => this.resetTrim(),
@@ -590,6 +598,7 @@ export class ConverterView {
     this.noPreview = unavailable;
     this.clock = 0;
     this.preview.setPlayer(player);
+    this.preview.setVolume(this.volume);
     this.preview.setMuted(!this.sound);
     this.apply({ type: 'open-ok' });
     this.syncPreview();
@@ -989,6 +998,7 @@ export class ConverterView {
         fps: f.fps,
         loop: this.loop,
         sound: this.sound,
+        volume: this.volume,
         hasAudio: f.hasAudio,
         trimStart: c.startSec,
         trimEnd: c.endSec,
@@ -1009,6 +1019,7 @@ export class ConverterView {
       fps: 1,
       loop: this.loop,
       sound: false,
+      volume: this.volume,
       hasAudio: false,
       trimStart: 0,
       trimEnd: 0,

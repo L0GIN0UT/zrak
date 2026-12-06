@@ -9,6 +9,7 @@ import {
   type OwnView,
 } from './model/own';
 import { defaultLinks, normalizeLinks, type ReactionLink } from './model/reactions';
+import { routeOwnSound } from './own-sound';
 import { parseSummary, type SetupKind, type SetupSummary, type ShareInfo } from './model/setup';
 import type { ZoneConfig } from './model/zones';
 
@@ -311,7 +312,9 @@ export type ShellEvent =
   | { type: 'monitor-lost'; themeId: string; monitor: number | null }
   | { type: 'notice'; text: string }
   | { type: 'setup-staged'; summary: unknown }
-  | { type: 'setup-failed'; message: string };
+  | { type: 'setup-failed'; message: string }
+  | { type: 'sound-owner'; entry: string; owner: string | null }
+  | { type: 'own-sound'; entry: string; sound: boolean; volume: number };
 
 export const bootstrap = (): Promise<Bootstrap> => invoke<Bootstrap>('bootstrap');
 export const settingsGet = (): Promise<Settings> => invoke<Settings>('settings_get');
@@ -360,6 +363,7 @@ export function onShellEvent(handler: (event: ShellEvent) => void): void {
     if (typeof raw !== 'object' || raw === null) return;
     const type = (raw as { type?: unknown }).type;
     if (typeof type !== 'string') return;
+    routeOwnSound(raw); // the views of own videos listen to the sound events themselves
     handler(raw as ShellEvent);
   };
 }
@@ -499,6 +503,15 @@ export const ownUndoRemove = async (): Promise<OwnView[]> =>
   parseOwnList(await invoke('own_undo_remove'));
 export const ownStyleSet = (id: string, style: OwnStyle): Promise<void> =>
   invoke<undefined>('own_style_set', { id, style });
+
+/**
+ * A view asks to play the sound of an entry; answers its holder id. Which holder is audible comes
+ * as a `sound-owner` event. Only one view of an entry plays at a time.
+ */
+export const soundClaim = (view: number, entry: string): Promise<string> =>
+  invoke<string>('sound_claim', { view, entry });
+export const soundRelease = (view: number): Promise<void> =>
+  invoke<undefined>('sound_release', { view });
 
 export const ownLinksSet = (id: string, links: readonly ReactionLink[]): Promise<void> =>
   invoke<undefined>('own_links_set', { id, links });

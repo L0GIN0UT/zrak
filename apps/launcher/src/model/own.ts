@@ -32,7 +32,13 @@ export interface OwnStyle {
   charset: CharsetName;
   weight: Weight;
   fit: Fit;
+  /** Play the video's own sound (video entries only; off by default). */
+  sound: boolean;
+  /** Sound volume in percent, an integer 0..100. */
+  volume: number;
 }
+
+export const DEFAULT_OWN_VOLUME = 50;
 
 export const DEFAULT_OWN_STYLE: OwnStyle = Object.freeze({
   palette: 'crimson',
@@ -40,7 +46,39 @@ export const DEFAULT_OWN_STYLE: OwnStyle = Object.freeze({
   charset: 'symbols',
   weight: 500,
   fit: 'cover',
+  sound: false,
+  volume: DEFAULT_OWN_VOLUME,
 });
+
+/** A volume in percent from anything: clamped to 0..100, whole, the default when not a number. */
+export function clampVolume(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v)
+    ? Math.round(Math.min(100, Math.max(0, v)))
+    : DEFAULT_OWN_VOLUME;
+}
+
+/** The element volume (0..1) a percent stands for. */
+export const volumeGain = (percent: number): number => clampVolume(percent) / 100;
+
+/**
+ * The element volume (0..1) a view plays at, or `null` when it must stay silent: the switch is
+ * off, the view is not running (paused, hidden, covered) or another view owns the entry's sound.
+ * The shell names the one owner (`sound_claim`); a view that is not it never plays.
+ */
+export function audibleGain(
+  sound: boolean,
+  volume: number,
+  running: boolean,
+  holder: string | null,
+  owner: string | null,
+): number | null {
+  return sound && running && holder !== null && holder === owner ? volumeGain(volume) : null;
+}
+
+/** The sound controls of an entry show only for a video that really has an audio track. */
+export function canHaveSound(v: Pick<OwnView, 'hasAudio' | 'missing' | 'code'>): boolean {
+  return v.hasAudio && !v.missing && v.code === undefined;
+}
 
 /** The three density steps (columns on a 16:9 grid), the same numbers as the converter. */
 export const OWN_DENSITY: Readonly<Record<'low' | 'medium' | 'high', number>> = {
@@ -56,6 +94,8 @@ export interface OwnView {
   /** The file is gone (moved, deleted, drive missing). */
   missing: boolean;
   style: OwnStyle;
+  /** The file has an audio track (false while the shell does not know yet). */
+  hasAudio: boolean;
   /** The links «event -> parameter»; an entry never edited has the default list. */
   links: ReactionLink[];
   /** Set for a code theme: what its manifest declares. */
@@ -135,6 +175,8 @@ export function normalizeOwnStyle(raw: unknown): OwnStyle {
     charset: CHARSET_IDS.find((c) => c === raw['charset']) ?? d.charset,
     weight: WEIGHTS.find((w) => w === raw['weight']) ?? d.weight,
     fit: raw['fit'] === 'contain' ? 'contain' : 'cover',
+    sound: raw['sound'] === true,
+    volume: clampVolume(raw['volume']),
   };
 }
 
@@ -153,6 +195,7 @@ export function parseOwnList(raw: unknown): OwnView[] {
       name,
       missing: r['missing'] === true,
       style: normalizeOwnStyle(r['style']),
+      hasAudio: r['hasAudio'] === true,
       // An entry saved before the links existed keeps what it did: the default list is that mapping.
       links: normalizeLinks(r['links']) ?? defaultLinks(),
       ...(parseCodeMeta(r['code']) ? { code: parseCodeMeta(r['code']) as CodeMeta } : {}),
@@ -181,7 +224,13 @@ export function ownItem(v: OwnView): ThemeItem {
       name: v.name,
       reacts: v.code.reacts,
       grid: { cols: v.code.cols, rows: v.code.rows },
-      own: { missing: v.missing, style: v.style, links: v.links, code: v.code },
+      own: {
+        missing: v.missing,
+        style: v.style,
+        links: v.links,
+        code: v.code,
+        hasAudio: false,
+      },
     };
   }
   const g = gridFor(v.style.cols, FRAME_16_9, OWN_CELL_ASPECT);
@@ -190,7 +239,12 @@ export function ownItem(v: OwnView): ThemeItem {
     name: v.name,
     reacts: reactsOf(v.links),
     grid: { cols: g.width, rows: g.height },
-    own: { missing: v.missing, style: v.style, links: v.links },
+    own: {
+      missing: v.missing,
+      style: v.style,
+      links: v.links,
+      hasAudio: canHaveSound(v),
+    },
   };
 }
 
@@ -199,7 +253,14 @@ export function withOwn(items: readonly ThemeItem[], own: readonly OwnView[]): T
   return [...items.filter((i) => i.own === undefined), ...own.map(ownItem)];
 }
 
-/** `a` and `b` describe the same look (a change of any field restarts the preview). */
+/** A string that changes exactly when the look does (the sound switch and volume are not in it). */
+export const lookKey = (style: OwnStyle): string =>
+  JSON.stringify({ ...style, sound: false, volume: DEFAULT_OWN_VOLUME });
+
+/**
+ * `a` and `b` describe the same look (a change of any field restarts the preview). The sound
+ * switch and volume are not part of the look: they change live, the video keeps playing.
+ */
 export function sameOwnStyle(a: OwnStyle, b: OwnStyle): boolean {
   return (
     a.palette === b.palette &&

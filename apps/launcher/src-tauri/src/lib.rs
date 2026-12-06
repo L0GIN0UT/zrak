@@ -134,6 +134,7 @@ pub fn run() {
         .manage(ffmpeg_download::Download::default())
         .manage(media::Library::default())
         .manage(own::OwnState::default())
+        .manage(own::SoundClaims::default())
         .manage(setup::SetupState::default())
         .manage(export::ExportState::default())
         .manage(updater::Found::default())
@@ -200,6 +201,8 @@ pub fn run() {
         own::own_style_set,
         own::own_links_set,
         own::own_open,
+        own::sound_claim,
+        own::sound_release,
         setup::setup_share_info,
         setup::setup_export,
         setup::setup_import_confirm,
@@ -291,6 +294,8 @@ pub fn run() {
         own::own_style_set,
         own::own_links_set,
         own::own_open,
+        own::sound_claim,
+        own::sound_release,
         setup::setup_share_info,
         setup::setup_export,
         setup::setup_import_confirm,

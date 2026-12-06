@@ -71,6 +71,7 @@ export async function startThemeWindow(
         host,
         live: true,
         fullWindow: true,
+        sound: true,
         debugMarker: info.debugMarker,
         onError,
         onSceneFailure: (_id, failure) => {

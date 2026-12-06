@@ -300,6 +300,7 @@ fn remember_wallpapers(app: &AppHandle) {
 pub fn stop_run(app: &AppHandle, run: &Run) {
     app.state::<Runs>().remove(&run.label);
     app.state::<StatsStore>().remove(&run.label);
+    crate::own::sound_release_window(app, &run.label);
     wallpaper::clear(&run.wp);
     if let Some(window) = app.get_webview_window(&run.label) {
         let _ = window.hide();
@@ -530,6 +531,7 @@ pub fn stop_all_wallpapers(app: &AppHandle) -> Snapshot {
 /// A theme window went away on its own (the user closed it).
 pub fn window_gone(app: &AppHandle, label: &str) {
     let runs = app.state::<Runs>();
+    crate::own::sound_release_window(app, label);
     if let Some(run) = runs.by_label(label) {
         // A vanished wallpaper window stays registered: recovery recreates it.
         if run.kind == RunKind::Window {

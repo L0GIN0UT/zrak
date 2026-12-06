@@ -705,6 +705,27 @@ body[data-drawer='closed'] .split > .side.leaving {
 .own-look .h3row {
   margin-top: var(--sp-3);
 }
+.own-look .own-sound {
+  margin-top: var(--sp-3);
+}
+
+/* ---- converter transport: the preview volume slides in beside the sound button ----------------- */
+.scrub input.vol[type='range'] {
+  flex: none;
+  width: 0;
+  min-width: 0;
+  margin-left: calc(-1 * var(--sp-3));
+  opacity: 0;
+  transition:
+    width var(--t-base) var(--ease-out),
+    margin-left var(--t-base) var(--ease-out),
+    opacity var(--t-base) var(--ease-out);
+}
+.scrub input.vol[type='range'][data-on] {
+  width: 76px;
+  margin-left: 0;
+  opacity: 1;
+}
 
 /* ---- reaction links of an own card: nothing wider than the drawer ------------------------------ */
 .own-links {

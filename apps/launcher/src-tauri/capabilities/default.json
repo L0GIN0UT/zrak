@@ -44,6 +44,8 @@
     "allow-own-style-set",
     "allow-own-links-set",
     "allow-own-open",
+    "allow-sound-claim",
+    "allow-sound-release",
     "allow-setup-share-info",
     "allow-setup-export",
     "allow-setup-import-confirm",

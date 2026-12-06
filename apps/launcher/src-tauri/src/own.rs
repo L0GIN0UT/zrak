@@ -36,7 +36,13 @@ pub struct OwnStyle {
     pub charset: String,
     pub weight: u32,
     pub fit: String,
+    /// Play the video's own sound (off by default).
+    pub sound: bool,
+    /// Sound volume in percent, 0..=100.
+    pub volume: u32,
 }
+
+pub const VOLUME_MAX: u32 = 100;
 
 impl Default for OwnStyle {
     fn default() -> Self {
@@ -46,6 +52,8 @@ impl Default for OwnStyle {
             charset: "symbols".into(),
             weight: 500,
             fit: "cover".into(),
+            sound: false,
+            volume: 50,
         }
     }
 }
@@ -56,6 +64,7 @@ impl OwnStyle {
             && CHARSETS.contains(&self.charset.as_str())
             && FITS.contains(&self.fit.as_str())
             && COLS.contains(&self.cols)
+            && self.volume <= VOLUME_MAX
             && [400, 500, 600, 700].contains(&self.weight);
         if ok {
             Ok(())
@@ -175,6 +184,10 @@ pub struct OwnEntry {
     /// Set for a code theme: `path` is then the stored `.js` (in the app's own folder), not media.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<CodeMeta>,
+    /// Whether the file has an audio track: probed once (on import / relink / the first list after
+    /// an upgrade), `None` = not known yet. A relink resets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<bool>,
 }
 
 impl OwnEntry {
@@ -250,6 +263,8 @@ pub struct OwnView {
     pub links: Option<Vec<serde_json::Value>>,
     /// Set for a code theme (its declared reactions and grid).
     pub code: Option<CodeMeta>,
+    /// The file has an audio track (`false` while unknown, for a photo and for a code theme).
+    pub has_audio: bool,
 }
 
 pub(crate) fn view_of(e: &OwnEntry) -> OwnView {
@@ -260,6 +275,7 @@ pub(crate) fn view_of(e: &OwnEntry) -> OwnView {
         style: e.style.clone(),
         links: e.links.clone(),
         code: e.code.clone(),
+        has_audio: e.code.is_none() && e.audio == Some(true),
     }
 }
 
@@ -299,13 +315,38 @@ pub struct OwnOpen {
     pub links: Option<Vec<serde_json::Value>>,
 }
 
+/// The list; an entry whose audio track is not known yet (saved before the flag existed, or made by
+/// a setup import) is probed once here and the answer kept in the settings.
 #[tauri::command]
-pub fn own_list(store: State<'_, SettingsStore>) -> Vec<OwnView> {
-    views(&store)
+pub async fn own_list(app: AppHandle) -> Vec<OwnView> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<SettingsStore>();
+        let unknown: Vec<(String, String)> = store
+            .get()
+            .own
+            .iter()
+            .filter(|e| e.audio.is_none() && e.code.is_none() && Path::new(&e.path).is_file())
+            .map(|e| (e.id.clone(), e.path.clone()))
+            .collect();
+        for (id, path) in unknown {
+            let Ok((_, _, audio)) = probe_pick(&app, Path::new(&path)) else {
+                continue; // no ffprobe or an unreadable file: stays unknown, no sound controls
+            };
+            let _ = store.update(|s| {
+                if let Some(e) = s.own.iter_mut().find(|e| e.id == id && e.path == path) {
+                    e.audio = Some(audio);
+                }
+            });
+        }
+        views(&store)
+    })
+    .await
+    .unwrap_or_default()
 }
 
-/// Checks that the picked file is media and gives its canonical path and a name for the card.
-pub(crate) fn probe_pick(app: &AppHandle, picked: &Path) -> CmdResult<(PathBuf, String)> {
+/// Checks that the picked file is media and gives its canonical path, a name for the card and
+/// whether it has an audio track.
+pub(crate) fn probe_pick(app: &AppHandle, picked: &Path) -> CmdResult<(PathBuf, String, bool)> {
     let info = media::register_path(app, picked)?;
     let library = app.state::<Library>();
     let path = library.source(&info.token).map(|e| e.path.clone());
@@ -316,7 +357,7 @@ pub(crate) fn probe_pick(app: &AppHandle, picked: &Path) -> CmdResult<(PathBuf, 
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let name: String = stem.chars().take(MAX_NAME_CHARS).collect();
-    Ok((path, name))
+    Ok((path, name, info.has_audio))
 }
 
 /// What the picker produced: an entry, or a setup file waiting for the user's confirmation.
@@ -350,7 +391,7 @@ pub async fn own_add(
                 .map(|summary| Some(OwnAdded::Staged { summary }))
                 .map_err(|e| format!("setup-{e}"));
         }
-        let (path, name) = probe_pick(&app, &picked)?;
+        let (path, name, audio) = probe_pick(&app, &picked)?;
         let path = path.to_string_lossy().into_owned();
         let store = app.state::<SettingsStore>();
         if let Some(found) = store.get().own.iter().find(|e| e.path == path) {
@@ -365,6 +406,7 @@ pub async fn own_add(
             style: OwnStyle::default(),
             links: None,
             code: None,
+            audio: Some(audio),
         };
         let view = view_of(&entry);
         store.update(|s| s.own.push(entry))?;
@@ -399,11 +441,12 @@ pub async fn own_relink(
         let Some(picked) = media::pick_source_path(&window, &labels, &[]) else {
             return Ok(None);
         };
-        let (path, _) = probe_pick(&app, &picked)?;
+        let (path, _, audio) = probe_pick(&app, &picked)?;
         let path = path.to_string_lossy().into_owned();
         let next = store.update(|s| {
             if let Some(e) = s.own.iter_mut().find(|e| e.id == id) {
                 e.path = path;
+                e.audio = Some(audio);
             }
         })?;
         app.state::<OwnState>().forget(&app.state::<Library>(), &id);
@@ -451,17 +494,128 @@ pub fn own_undo_remove(
 
 #[tauri::command]
 pub fn own_style_set(
+    app: AppHandle,
     store: State<'_, SettingsStore>,
     id: String,
     style: OwnStyle,
 ) -> CmdResult<()> {
     style.validate()?;
+    let (sound, volume) = (style.sound, style.volume);
     store.update(|s| {
         if let Some(e) = s.own.iter_mut().find(|e| e.id == id) {
             e.style = style;
         }
     })?;
+    // Running views change their sound at once, without restarting the video.
+    crate::lifecycle::emit_all(
+        &app,
+        &serde_json::json!({ "type": "own-sound", "entry": id, "sound": sound, "volume": volume }),
+    );
     Ok(())
+}
+
+/// Which view plays an entry's own sound. Every view that wants to play claims the entry; exactly
+/// one claim is audible: the first claim made by a theme window or wallpaper, else the first claim
+/// of the launcher window (its preview gives way to anything that runs). A holder is
+/// `<window label>#<view number>`.
+#[derive(Default)]
+pub struct SoundClaims {
+    list: Mutex<Vec<(String, String)>>,
+}
+
+const LAUNCHER_LABEL: &str = "main";
+
+/// The audible holder among `holders` (in claim order): the first one outside the launcher
+/// window, else the first one.
+pub fn pick_sound_owner(holders: &[&str]) -> Option<String> {
+    let outside = |h: &&str| h.split('#').next() != Some(LAUNCHER_LABEL);
+    holders
+        .iter()
+        .find(|h| outside(h))
+        .or_else(|| holders.first())
+        .map(|h| (*h).to_owned())
+}
+
+impl SoundClaims {
+    fn owner_of(list: &[(String, String)], entry: &str) -> Option<String> {
+        let holders: Vec<&str> = list
+            .iter()
+            .filter(|(e, _)| e == entry)
+            .map(|(_, h)| h.as_str())
+            .collect();
+        pick_sound_owner(&holders)
+    }
+
+    /// Adds a claim (once); returns the entry's owner afterwards.
+    pub fn claim(&self, entry: &str, holder: &str) -> Option<String> {
+        let mut list = lock(&self.list);
+        if !list.iter().any(|(e, h)| e == entry && h == holder) {
+            list.push((entry.to_owned(), holder.to_owned()));
+        }
+        Self::owner_of(&list, entry)
+    }
+
+    /// Drops the claims matching `matches`; returns the entries that lost one.
+    fn drop_where(&self, matches: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut list = lock(&self.list);
+        let mut touched: Vec<String> = Vec::new();
+        list.retain(|(e, h)| {
+            let hit = matches(h);
+            if hit && !touched.contains(e) {
+                touched.push(e.clone());
+            }
+            !hit
+        });
+        touched
+    }
+
+    pub fn owner(&self, entry: &str) -> Option<String> {
+        Self::owner_of(&lock(&self.list), entry)
+    }
+}
+
+fn tell_sound_owner(app: &AppHandle, entry: &str) {
+    let owner = app.state::<SoundClaims>().owner(entry);
+    crate::lifecycle::emit_all(
+        app,
+        &serde_json::json!({ "type": "sound-owner", "entry": entry, "owner": owner }),
+    );
+}
+
+/// A window is gone (stopped or closed): its claims go with it and another view may take over.
+pub fn sound_release_window(app: &AppHandle, label: &str) {
+    let prefix = format!("{label}#");
+    let touched = app
+        .state::<SoundClaims>()
+        .drop_where(|h| h.starts_with(&prefix));
+    for entry in touched {
+        tell_sound_owner(app, &entry);
+    }
+}
+
+/// The page's view `view` wants to play the sound of `entry`. Answers its holder id; the owner
+/// follows as a `sound-owner` event (to every page).
+#[tauri::command]
+pub fn sound_claim(window: WebviewWindow, view: u32, entry: String) -> CmdResult<String> {
+    if !entry.starts_with(ID_PREFIX) || !crate::cli::valid_theme_id(&entry) {
+        return Err("not an own theme".into());
+    }
+    let app = window.app_handle();
+    let holder = format!("{}#{view}", window.label());
+    app.state::<SoundClaims>().claim(&entry, &holder);
+    tell_sound_owner(app, &entry);
+    Ok(holder)
+}
+
+/// The view stops playing (switch off, entry changed, view closed).
+#[tauri::command]
+pub fn sound_release(window: WebviewWindow, view: u32) {
+    let app = window.app_handle();
+    let holder = format!("{}#{view}", window.label());
+    let touched = app.state::<SoundClaims>().drop_where(|h| h == holder);
+    for entry in touched {
+        tell_sound_owner(app, &entry);
+    }
 }
 
 /// Saves the links of an entry (the page's list, checked here field by field).
@@ -599,7 +753,45 @@ mod tests {
             style: OwnStyle::default(),
             links: None,
             code: None,
+            audio: None,
         }
+    }
+
+    #[test]
+    fn exactly_one_view_is_audible_and_windows_beat_the_launcher() {
+        assert_eq!(pick_sound_owner(&[]), None);
+        assert_eq!(pick_sound_owner(&["main#1"]).as_deref(), Some("main#1"));
+        assert_eq!(
+            pick_sound_owner(&["main#1", "wall-2#1", "win-3#1"]).as_deref(),
+            Some("wall-2#1")
+        );
+        let claims = SoundClaims::default();
+        assert_eq!(claims.claim("own-a", "main#1").as_deref(), Some("main#1"));
+        assert_eq!(
+            claims.claim("own-a", "wall-1#1").as_deref(),
+            Some("wall-1#1")
+        );
+        assert_eq!(
+            claims.claim("own-a", "wall-1#2").as_deref(),
+            Some("wall-1#1")
+        );
+        // Another entry has its own owner.
+        assert_eq!(claims.owner("own-b"), None);
+        let touched = claims.drop_where(|h| h.starts_with("wall-1#"));
+        assert_eq!(touched, ["own-a"]);
+        assert_eq!(claims.owner("own-a").as_deref(), Some("main#1"));
+    }
+
+    #[test]
+    fn the_look_keeps_sound_off_and_half_volume_by_default() {
+        let old: Result<OwnStyle, _> = serde_json::from_str(r#"{"palette":"mono"}"#);
+        let old = old.unwrap_or_default();
+        assert!(!old.sound && old.volume == 50 && old.validate().is_ok());
+        let loud = OwnStyle {
+            volume: 101,
+            ..OwnStyle::default()
+        };
+        assert!(loud.validate().is_err());
     }
 
     fn link(id: &str, source: &str, target: &str) -> serde_json::Value {

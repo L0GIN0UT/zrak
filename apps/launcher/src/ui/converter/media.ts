@@ -17,6 +17,8 @@ export interface Player {
   readonly time: number;
   readonly playing: boolean;
   muted: boolean;
+  /** Playback volume, 0..1 (a picture has none). */
+  volume: number;
   /** Start again at the end (a video; a picture has nothing to loop). */
   loop?: boolean;
   seek(t: number): Promise<void>;
@@ -90,6 +92,12 @@ class VideoPlayer implements Player {
   }
   set muted(v: boolean) {
     this.video.muted = v;
+  }
+  get volume(): number {
+    return this.video.volume;
+  }
+  set volume(v: number) {
+    this.video.volume = Math.min(1, Math.max(0, v));
   }
   get loop(): boolean {
     return this.video.loop;
@@ -165,6 +173,7 @@ class ImagePlayer implements Player {
   readonly time = 0;
   readonly playing = false;
   muted = true;
+  volume = 0;
 
   constructor(
     private readonly bitmap: ImageBitmap,

@@ -216,6 +216,7 @@ pub fn prepare(
         style,
         links,
         code,
+        audio: None,
     };
     let (kind, theme_id, own_entry) = match found.setup.body {
         Body::Builtin { theme_id } => ("builtin", theme_id, None),

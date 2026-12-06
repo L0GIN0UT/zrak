@@ -4,6 +4,7 @@
  * while the video plays, and not at all while the converter is hidden.
  */
 import { createRenderer, loadFont, type Renderer } from '@asci/engine';
+import { volumeGain } from '../../model/own';
 import type { Player } from './media';
 import type { RenderConfig } from './style-model';
 
@@ -268,6 +269,11 @@ export class Preview {
 
   setMuted(muted: boolean): void {
     if (this.player) this.player.muted = muted;
+  }
+
+  /** Preview volume in percent; set before the sound is switched on so it never starts louder. */
+  setVolume(percent: number): void {
+    if (this.player) this.player.volume = volumeGain(percent);
   }
 
   /** Stops drawing and pauses playback while the converter is not on screen. */

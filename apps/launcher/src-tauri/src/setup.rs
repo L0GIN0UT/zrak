@@ -298,6 +298,12 @@ fn style_from(v: Option<&Value>) -> CmdResult<OwnStyle> {
     if let Some(w) = num("weight") {
         s.weight = u32::try_from(w.ok_or_else(wrong)?).map_err(|_| wrong())?;
     }
+    if let Some(v) = o.get("sound") {
+        s.sound = v.as_bool().ok_or_else(wrong)?;
+    }
+    if let Some(v) = num("volume") {
+        s.volume = u32::try_from(v.ok_or_else(wrong)?).map_err(|_| wrong())?;
+    }
     s.validate().map_err(|_| wrong())?;
     Ok(s)
 }
@@ -711,6 +717,7 @@ pub async fn setup_import_confirm(app: AppHandle, token: String) -> CmdResult<Im
                     style: OwnStyle::default(),
                     links: None,
                     code: Some(meta),
+                    audio: None,
                 };
                 let view = own::view_of(&entry);
                 return match app.state::<SettingsStore>().update(|s| s.own.push(entry)) {
@@ -732,7 +739,7 @@ pub async fn setup_import_confirm(app: AppHandle, token: String) -> CmdResult<Im
             setups_dir(&app)?.join(format!("{}.{}", &media::new_token()[..16], sniffed.ext));
         std::fs::write(&target, &bytes[range]).map_err(|e| bad("write-failed", e))?;
         let finish = || -> CmdResult<OwnView> {
-            let (real, _) = own::probe_pick(&app, &target)
+            let (real, _, audio) = own::probe_pick(&app, &target)
                 .map_err(|_| bad("bad-media", "the app cannot read this picture or video"))?;
             let entry = OwnEntry {
                 id: format!("{}{}", own::ID_PREFIX, &media::new_token()[..12]),
@@ -741,6 +748,7 @@ pub async fn setup_import_confirm(app: AppHandle, token: String) -> CmdResult<Im
                 style,
                 links,
                 code: None,
+                audio: Some(audio),
             };
             let view = own::view_of(&entry);
             app.state::<SettingsStore>().update(|s| s.own.push(entry))?;
@@ -1007,6 +1015,7 @@ mod tests {
                 "amount": 0.5, "smooth": 0.3, "enabled": true
             })]),
             code: None,
+            audio: None,
         }
     }
 

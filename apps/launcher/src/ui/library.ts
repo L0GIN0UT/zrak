@@ -8,7 +8,7 @@ import {
   type ThemeReactionId,
 } from '../copy';
 import { declaredReactions, searchVisible, type Move, type ThemeItem } from '../model/library';
-import { OWN_DENSITY, type OwnStyle } from '../model/own';
+import { OWN_DENSITY, clampVolume, lookKey, type OwnStyle } from '../model/own';
 import type { ReactionLink } from '../model/reactions';
 import { saverFps } from '../model/power';
 import { themeRunState } from '../model/run-state';
@@ -281,6 +281,17 @@ export class LibraryView {
   private lookCharset!: Segmented<OwnStyle['charset']>;
   private lookWeight!: Segmented<OwnStyle['weight']>;
   private lookFit!: Segmented<OwnStyle['fit']>;
+  /** The sound of an own video: a switch and, while it is on, a volume (only for a file with sound). */
+  private readonly soundSwitch = switchButton(t('own.sound'), false);
+  private readonly volRange = el('input', { id: 'own-vol', type: 'range', min: '0', max: '100' });
+  private readonly volNumber = el('input', {
+    type: 'number',
+    min: '0',
+    max: '100',
+    'aria-label': t('own.volume.number'),
+  });
+  private readonly volWrap = el('div', { class: 'collapse' });
+  private readonly soundBox = el('div', { class: 'own-sound' });
   private readonly linksEd = new LinksEditor({
     change: (links) => {
       const id = this.state?.selectedId;
@@ -789,6 +800,33 @@ export class LibraryView {
       row(t('st.charset'), this.lookCharset.root),
       row(t('st.weight'), this.lookWeight.root),
       row(t('own.fit'), this.lookFit.root),
+      this.soundBox,
+    );
+    this.soundSwitch.addEventListener('click', () =>
+      change({ sound: this.soundSwitch.getAttribute('aria-checked') !== 'true' }),
+    );
+    this.volRange.addEventListener('input', () => change({ volume: Number(this.volRange.value) }));
+    this.volNumber.addEventListener('input', () => {
+      if (this.volNumber.value !== '')
+        change({ volume: clampVolume(Number(this.volNumber.value)) });
+    });
+    const volRow = el(
+      'div',
+      { class: 'param indent' },
+      el('label', { for: 'own-vol' }, t('own.volume')),
+      this.volRange,
+      this.volNumber,
+    );
+    this.volWrap.append(el('div', { class: 'collapse-in' }, volRow));
+    this.soundBox.append(
+      el(
+        'div',
+        { class: 'row' },
+        icon('sound'),
+        el('div', { class: 'lbl' }, el('span', {}, t('own.sound'))),
+        this.soundSwitch,
+      ),
+      this.volWrap,
     );
   }
 
@@ -808,6 +846,14 @@ export class LibraryView {
     this.lookCharset.set(st.charset);
     this.lookWeight.set(st.weight);
     this.lookFit.set(st.fit);
+    // Only a video that really has sound offers it; the volume folds away while the switch is off.
+    this.soundBox.hidden = !own.hasAudio;
+    this.soundSwitch.setAttribute('aria-checked', String(st.sound));
+    if (document.activeElement !== this.volRange) this.volRange.value = String(st.volume);
+    if (document.activeElement !== this.volNumber) this.volNumber.value = String(st.volume);
+    this.volRange.style.setProperty('--fill', `${st.volume}%`);
+    this.volWrap.toggleAttribute('data-open', st.sound);
+    this.volWrap.inert = !st.sound;
   }
 
   // ---- thumbnails -----------------------------------------------------------------------------
@@ -821,7 +867,7 @@ export class LibraryView {
     for (const item of items) {
       // A code theme is never run just for a thumbnail: it gets the neutral placeholder.
       if (item.own?.code) continue;
-      const key = item.own ? `${item.own.missing}|${JSON.stringify(item.own.style)}` : 'static';
+      const key = item.own ? `${item.own.missing}|${lookKey(item.own.style)}` : 'static';
       if (this.thumbKeys.get(item.id) === key) continue;
       this.thumbKeys.set(item.id, key);
       this.thumbQueue = this.thumbQueue.filter((q) => q.id !== item.id);
@@ -1511,6 +1557,7 @@ export class LibraryView {
       this.preview = new ThemeView({
         host: this.previewHost,
         live: true,
+        sound: true,
         onError: (err) => this.actions.themeError(err),
         onSceneRemove: (id) => this.actions.removeOwn(id),
       });
@@ -1520,8 +1567,7 @@ export class LibraryView {
     if (!view) return;
     if (!prev || prev.settings !== s.settings) view.setGate(gateFromSettings(s.settings));
     // An own card restarts when its look changes; the player stays (see `ThemeView.setOwn`).
-    const key =
-      item && !missing ? `${item.id}|${item.own ? JSON.stringify(item.own.style) : ''}` : null;
+    const key = item && !missing ? `${item.id}|${item.own ? lookKey(item.own.style) : ''}` : null;
     if (item && key !== null && this.previewKey !== key) {
       const id = item.id;
       this.previewKey = key;

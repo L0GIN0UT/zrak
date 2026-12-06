@@ -684,6 +684,7 @@ mod tests {
             },
             links: None,
             code: None,
+            audio: None,
         };
         assert!(store.update(|s| s.own.push(entry.clone())).is_ok());
         let text = std::fs::read_to_string(&path).unwrap_or_default();

@@ -49,6 +49,9 @@ const APP_COMMANDS: &[&str] = &[
     "own_style_set",
     "own_links_set",
     "own_open",
+    // Which view plays an entry's own sound (one at a time).
+    "sound_claim",
+    "sound_release",
     // Sharing a setup as a file or a page, and importing one: the page holds tokens, never paths.
     "setup_share_info",
     "setup_export",

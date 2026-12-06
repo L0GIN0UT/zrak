@@ -64,13 +64,22 @@ export function installMock(): void {
     zones: mockZones(q.get('zones')),
   };
   // Own photos and videos (development only): a generated picture stands in for the file.
-  const ownStyle = { palette: 'crimson', cols: 168, charset: 'symbols', weight: 500, fit: 'cover' };
+  const ownStyle = {
+    palette: 'crimson',
+    cols: 168,
+    charset: 'symbols',
+    weight: 500,
+    fit: 'cover',
+    sound: false,
+    volume: 50,
+  };
   let own: {
     id: string;
     name: string;
     missing: boolean;
     style: typeof ownStyle;
     links?: unknown[];
+    hasAudio?: boolean;
   }[] =
     q.get('own') === '1'
       ? [
@@ -79,6 +88,7 @@ export function installMock(): void {
             name: 'Seaside walk',
             missing: false,
             style: { ...ownStyle },
+            hasAudio: true,
           },
           { id: 'own-000000000002', name: 'Old file', missing: true, style: { ...ownStyle } },
         ]
@@ -259,6 +269,12 @@ export function installMock(): void {
         own = own.map((e) => (e.id === id ? { ...e, links } : e));
         return undefined;
       }
+      case 'sound_claim': {
+        const { view } = args as { view: number };
+        return `main#${view}`;
+      }
+      case 'sound_release':
+        return undefined;
       case 'own_open': {
         const { id } = args as { id: string };
         const e = own.find((x) => x.id === id);
@@ -273,7 +289,7 @@ export function installMock(): void {
             fps: 30,
             frames: 450,
             durationSec: 15,
-            hasAudio: false,
+            hasAudio: e.hasAudio === true,
             previewUrl: 'dev:video?w=1920&h=1080&dur=15&fps=30',
           },
           style: e.style,

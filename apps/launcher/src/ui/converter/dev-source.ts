@@ -98,6 +98,7 @@ class DevPlayer implements Player {
   private raf = 0;
   private cb: (() => void) | null = null;
   muted = true;
+  volume = 0;
 
   constructor(
     readonly kind: 'video' | 'image',
