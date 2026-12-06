@@ -530,17 +530,15 @@ body[data-drawer='closed'] .split > .side.leaving {
 .nm-row strong {
   flex: 1 1 auto;
   /* The name keeps a few characters even next to a long state tag (either language). */
-  min-width: 6ch;
+  min-width: 3ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .nm-row .tag.run {
   margin-left: 0;
-  /* The tag gives way first (large shrink factor): the name is what tells themes apart. */
-  flex: 0 100 auto;
-  min-width: 30px;
-  overflow: hidden;
+  /* The state tag is always whole; a long name is cut with an ellipsis instead. */
+  flex: none;
   height: 18px;
 }
 .nm-row .tag.run .tt {
