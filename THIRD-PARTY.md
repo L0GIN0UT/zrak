@@ -31,9 +31,13 @@ SOFTWARE.
 
 ## Not distributed with Zrak
 
-- **ffmpeg** and **ffprobe** are programs the user installs separately; they are not included
-  in the installer or the portable archive. Their license (LGPL or GPL, depending on the build)
-  applies to the copy you install.
+- **ffmpeg** and **ffprobe** are not included in the installer or the portable archive. If you
+  press "Download ffmpeg" in the converter, Zrak fetches one pinned build (ffmpeg 9.1, "essentials",
+  built by gyan.dev, file from github.com/GyanD/codexffmpeg) after you agree, checks its SHA-256 and
+  keeps it in its own data folder. That build is licensed under the GNU GPL v3 (it includes
+  libx264); its license text and source are on https://www.gyan.dev/ffmpeg/builds/ and
+  https://ffmpeg.org/. You can also point Zrak at an ffmpeg you installed yourself; that copy
+  keeps its own license (LGPL or GPL, depending on the build).
 - **Microsoft Edge WebView2 Runtime** draws the window. It is part of Windows 10/11 or is
   downloaded by the installer from Microsoft when missing; Microsoft’s terms apply to it.
 
@@ -179,7 +183,7 @@ Candidates seen and not used: Limerick3D "Bust of a Singing Woman" (CC0, previou
 | @fontsource/jetbrains-mono | 5.3.0 | OFL-1.1 | https://fontsource.org/fonts/jetbrains-mono | Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono) JetBrainsMono-Italic[wght].ttf: Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono); copyright statement(s).; Copyright Holder. This restriction only applies to the primary font name as; Copyright Holder(s) and the Author(s) or with their explicit written; COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, |
 | @tauri-apps/api | 2.13.0 | Apache-2.0 OR MIT | https://github.com/tauri-apps/tauri#readme | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright (c) 2017 - Present Tauri Apps Contributors |
 
-## Rust crates (239)
+## Rust crates (256)
 
 | Component | Version | License | Source | Copyright |
 |---|---|---|---|---|
@@ -189,6 +193,7 @@ Candidates seen and not used: Limerick3D "Bust of a Singing Woman" (CC0, previou
 | alloc-stdlib | 0.3.0 | BSD-3-Clause | https://github.com/dropbox/rust-alloc-no-stdlib |  |
 | anyhow | 1.0.105 | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works |
 | base64 | 0.23.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2025 Alice Maz, Marshall Pierce |
+| base64ct | 1.8.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com); Copyright (c) 2021-2025 The RustCrypto Project Developers |
 | bit-set | 0.11.1 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2023 The Rust Project Developers |
 | bit-vec | 0.10.2 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2023 The Rust Project Developers |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2014 The Rust Project Developers |
@@ -196,6 +201,7 @@ Candidates seen and not used: Limerick3D "Bust of a Singing Woman" (CC0, previou
 | brotli | 9.1.5 | BSD-3-Clause AND MIT | https://github.com/dropbox/rust-brotli | Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.; Copyright (c) 2016 Dropbox, Inc. |
 | brotli-decompressor | 6.4.2 | BSD-3-Clause/MIT | https://github.com/dropbox/rust-brotli-decompressor | Copyright (c) 2016 Dropbox, Inc. |
 | bs58 | 0.5.1 | MIT/Apache-2.0 | https://github.com/Nullus157/bs58-rs | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2016 The roaring-rs developers. |
+| bumpalo | 3.20.4 | MIT OR Apache-2.0 | https://github.com/fitzgen/bumpalo | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2019 Nick Fitzgerald |
 | bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/Lokathor/bytemuck | (c) You must retain, in the Source form of any Derivative Works that You distribute, all copyright, patent, trademark, and attribution notices from the Source form of the Work, excluding those notices that do not pertain to any part of the Derivative Works; and; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2019 Daniel "Lokathor" Gee. |
 | byteorder | 1.5.1 | Unlicense OR MIT | https://github.com/BurntSushi/byteorder | Copyright (c) 2015 Andrew Gallant |
 | byteorder-lite | 0.1.0 | Unlicense OR MIT | https://github.com/image-rs/byteorder-lite | Copyright (c) 2015 Andrew Gallant |
@@ -207,6 +213,7 @@ Candidates seen and not used: Limerick3D "Bust of a Singing Woman" (CC0, previou
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/cfg-if | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2014 Alex Crichton |
 | chrono | 0.4.45 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono | Copyright (c) 2014, Kang Seonghoon.; copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner] |
 | const-oid | 0.10.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2020-2026 The RustCrypto Project Developers |
+| constant_time_eq | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 | https://codeberg.org/cesarb/constant_time_eq | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works |
 | cookie | 0.18.3 | MIT OR Apache-2.0 | https://github.com/SergioBenitez/cookie-rs | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright 2017 Sergio Benitez; Copyright 2014 Alex Chricton; Copyright (c) 2017 Sergio Benitez; Copyright (c) 2014 Alex Crichton |
 | cpufeatures | 0.3.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2020-2026 The RustCrypto Project Developers |
 | crc32fast | 1.5.6 | MIT OR Apache-2.0 | https://github.com/srijs/rust-crc32fast | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright {yyyy} {name of copyright owner}; Copyright (c) 2018 Sam Rijs, Alex Crichton and contributors |
@@ -219,6 +226,7 @@ Candidates seen and not used: Limerick3D "Bust of a Singing Woman" (CC0, previou
 | darling | 0.24.1 | MIT | https://github.com/TedDriggs/darling | Copyright (c) 2017 Ted Driggs |
 | darling_core | 0.24.1 | MIT | https://github.com/TedDriggs/darling | Copyright (c) 2017 Ted Driggs |
 | darling_macro | 0.24.1 | MIT | https://github.com/TedDriggs/darling | Copyright (c) 2017 Ted Driggs |
+| der | 0.8.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2020-2026 The RustCrypto Project Developers |
 | deranged | 0.5.9 | MIT OR Apache-2.0 | https://github.com/jhpratt/deranged | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright 2024 Jacob Pratt et al.; Copyright (c) 2024 Jacob Pratt et al. |
 | derive_more | 2.1.1 | MIT | https://github.com/JelteF/derive_more | Copyright (c) 2016 Jelte Fennema |
 | derive_more-impl | 2.1.1 | MIT | https://github.com/JelteF/derive_more | Copyright (c) 2016 Jelte Fennema |
@@ -249,6 +257,7 @@ Candidates seen and not used: Limerick3D "Bust of a Singing Woman" (CC0, previou
 | hex | 0.4.3 | MIT OR Apache-2.0 | https://github.com/KokaKiwi/rust-hex | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright {yyyy} {name of copyright owner}; Copyright (c) 2013-2014 The Rust Project Developers.; Copyright (c) 2015-2020 The rust-hex Developers |
 | html5ever | 0.40.1 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2014 The html5ever Project Developers |
 | http | 1.6.0 | MIT OR Apache-2.0 | https://github.com/hyperium/http | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright 2017 http-rs authors; Copyright (c) 2017 http-rs authors |
+| httparse | 1.10.1 | MIT OR Apache-2.0 | https://github.com/seanmonstar/httparse | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2015-2025 Sean McArthur |
 | hybrid-array | 0.4.15 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hybrid-array | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2022-2026 The RustCrypto Project Developers |
 | ico | 0.6.0 | MIT | https://github.com/mdsteele/rust-ico | Copyright (c) 2018 Matthew D. Steele |
 | icu_collections | 2.4.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x | COPYRIGHT AND PERMISSION NOTICE; Copyright © 2020-2024 Unicode, Inc. |
@@ -289,6 +298,7 @@ Candidates seen and not used: Limerick3D "Bust of a Singing Woman" (CC0, previou
 | mio | 1.2.5 | MIT | https://github.com/tokio-rs/mio | Copyright (c) 2014 Carl Lerche and other MIO contributors |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 | https://github.com/awxkee/moxcms.git | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright 2024 Radzivon Bartoshyk; Copyright (c) Radzivon Bartoshyk. All rights reserved. |
 | muda | 0.22.1 | Apache-2.0 OR MIT | https://github.com/tauri-apps/muda | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2022-2022 Tauri Programme within The Commons Conservancy |
+| native-tls | 0.2.18 | MIT OR Apache-2.0 | https://github.com/rust-native-tls/rust-native-tls | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright {yyyy} {name of copyright owner}; Copyright (c) 2016 The rust-native-tls Developers |
 | new_debug_unreachable | 1.0.6 | MIT | https://github.com/mbrubeck/rust-debug-unreachable | Copyright (c) 2015 Jonathan Reem |
 | num-conv | 0.2.2 | MIT OR Apache-2.0 | https://github.com/jhpratt/num-conv | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright (c) Jacob Pratt |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 | https://github.com/rust-num/num-traits | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2014 The Rust Project Developers |
@@ -296,6 +306,7 @@ Candidates seen and not used: Limerick3D "Bust of a Singing Woman" (CC0, previou
 | option-ext | 0.2.0 | MPL-2.0 | https://github.com/soc/option-ext.git | (c) under Patent Claims infringed by Covered Software in the absence of |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2016 The Rust Project Developers |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2016 The Rust Project Developers |
+| pem-rfc7468 | 1.0.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2021-2025 The RustCrypto Project Developers |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2013-2025 The rust-url developers |
 | phf | 0.14.0 | MIT | https://github.com/rust-phf/rust-phf | Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi; COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER |
 | phf_generator | 0.14.0 | MIT | https://github.com/rust-phf/rust-phf | Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi; COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER |
@@ -319,7 +330,9 @@ Candidates seen and not used: Limerick3D "Bust of a Singing Woman" (CC0, previou
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2014 The Rust Project Developers |
 | rfd | 0.15.4 | MIT | https://github.com/PolyMeilex/rfd | Copyright (c) 2022 Bartłomiej Maryńczak |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | https://github.com/rust-lang/rustc-hash | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works |
+| rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 | https://github.com/rustls/pki-types | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright 2023 Dirkjan Ochtman; Copyright (c) 2023 Dirkjan Ochtman <dirkjan@ochtman.nl> |
 | same-file | 1.0.6 | Unlicense/MIT | https://github.com/BurntSushi/same-file | Copyright (c) 2017 Andrew Gallant |
+| schannel | 0.1.30 | MIT | https://github.com/steffengy/schannel-rs | Copyright (c) 2015 steffengy |
 | schemars | 0.8.22 | MIT | https://github.com/GREsau/schemars | Copyright (c) 2019 Graham Esau |
 | schemars | 0.9.0 | MIT | https://github.com/GREsau/schemars | Copyright (c) 2019 Graham Esau |
 | schemars | 1.2.3 | MIT | https://github.com/GREsau/schemars | Copyright (c) 2019 Graham Esau |
@@ -375,14 +388,18 @@ Candidates seen and not used: Limerick3D "Bust of a Singing Woman" (CC0, previou
 | tracing | 0.1.44 | MIT | https://github.com/tokio-rs/tracing | Copyright (c) 2019 Tokio Contributors |
 | tracing-core | 0.1.36 | MIT | https://github.com/tokio-rs/tracing | Copyright (c) 2019 Tokio Contributors |
 | tray-icon | 0.27.0 | MIT OR Apache-2.0 | https://github.com/tauri-apps/tray-icon | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2022-2022 Tauri Programme within The Commons Conservancy |
+| typed-path | 0.13.0 | MIT OR Apache-2.0 | https://github.com/chipsenkbeil/typed-path | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works |
 | typeid | 1.0.3 | MIT OR Apache-2.0 | https://github.com/dtolnay/typeid | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | https://github.com/paholg/typenum | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright 2014 Paho Lurie-Gregg; Copyright (c) 2014 Paho Lurie-Gregg |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; COPYRIGHT AND PERMISSION NOTICE; Copyright © 1991-2023 Unicode, Inc. |
 | unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-segmentation | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2015 The Rust Project Developers |
+| ureq | 3.6.0 | MIT OR Apache-2.0 | https://github.com/algesten/ureq | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2019 Martin Algesten |
+| ureq-proto | 0.7.2 | MIT OR Apache-2.0 | https://github.com/algesten/ureq-proto | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright 2022 Martin Algesten |
 | url | 2.5.9 | MIT OR Apache-2.0 | https://github.com/servo/rust-url | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2013-2025 The rust-url developers |
 | urlpattern | 0.6.0 | MIT | https://github.com/denoland/rust-urlpattern | Copyright (c) 2021 the Deno authors |
 | utf_types | 1.0.0 | Apache-2.0 OR MIT | https://github.com/hsivonen/utf_types | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright Mozilla Foundation |
 | utf8_iter | 1.1.0 | Apache-2.0 OR MIT | https://github.com/hsivonen/utf8_iter | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright Mozilla Foundation |
+| utf8-zero | 0.8.1 | MIT OR Apache-2.0 | https://github.com/algesten/utf8-zero | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works |
 | uuid | 1.29.3 | Apache-2.0 OR MIT | https://github.com/uuid-rs/uuid | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2014 The Rust Project Developers; Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon |
 | walkdir | 2.5.1 | Unlicense/MIT | https://github.com/BurntSushi/walkdir | Copyright (c) 2015 Andrew Gallant |
 | web_atoms | 0.3.0 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2014 The html5ever Project Developers |
@@ -417,18 +434,22 @@ Candidates seen and not used: Limerick3D "Bust of a Singing Woman" (CC0, previou
 | yoke-derive | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x | COPYRIGHT AND PERMISSION NOTICE; Copyright © 2020-2024 Unicode, Inc. |
 | zerofrom | 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x | COPYRIGHT AND PERMISSION NOTICE; Copyright © 2020-2024 Unicode, Inc. |
 | zerofrom-derive | 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x | COPYRIGHT AND PERMISSION NOTICE; Copyright © 2020-2024 Unicode, Inc. |
+| zeroize | 1.9.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2018-2026 The RustCrypto Project Developers |
+| zeroize_derive | 1.5.0 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright [yyyy] [name of copyright owner]; Copyright (c) 2019-2026 The RustCrypto Project Developers |
 | zerotrie | 0.2.5 | Unicode-3.0 | https://github.com/unicode-org/icu4x | COPYRIGHT AND PERMISSION NOTICE; Copyright © 2020-2024 Unicode, Inc. |
 | zerovec | 0.11.9 | Unicode-3.0 | https://github.com/unicode-org/icu4x | COPYRIGHT AND PERMISSION NOTICE; Copyright © 2020-2024 Unicode, Inc. |
 | zerovec-derive | 0.11.7 | Unicode-3.0 | https://github.com/unicode-org/icu4x | COPYRIGHT AND PERMISSION NOTICE; Copyright © 2020-2024 Unicode, Inc. |
+| zip | 9.9.0 | MIT | https://github.com/zip-rs/zip2 | Copyright (c) 2014 Mathijs van de Nes |
 | zlib-rs | 0.6.9 | Zlib | https://github.com/trifectatechfoundation/zlib-rs | (C) 2024 Trifecta Tech Foundation |
 | zmij | 1.0.23 | MIT | https://github.com/dtolnay/zmij |  |
+| zopfli | 0.8.4 | Apache-2.0 | https://github.com/zopfli-rs/zopfli | copyright notice that is included in or attached to the work; copyright license to reproduce, prepare Derivative Works of,; (c) You must retain, in the Source form of any Derivative Works; Copyright 2011 Google Inc. |
 
 ## License texts
 
 Each distinct text once, with the components that use it. Copyright lines of each component are
 in the tables above.
 
-### Text 1: adler2 2.0.1, anyhow 1.0.105, bit-set 0.11.1, bit-vec 0.10.2, bitflags 2.13.2, block-buffer 0.12.1, bytes 1.12.2, camino 1.2.6, cargo-platform 0.3.3, cargo_metadata 0.23.1, cfg-if 1.0.5, const-oid 0.10.3 and 80 more
+### Text 1: adler2 2.0.1, anyhow 1.0.105, base64ct 1.8.3, bit-set 0.11.1, bit-vec 0.10.2, bitflags 2.13.2, block-buffer 0.12.1, bumpalo 3.20.4, bytes 1.12.2, camino 1.2.6, cargo-platform 0.3.3, cargo_metadata 0.23.1 and 89 more
 
 ```
 Permission is hereby granted, free of charge, to any
@@ -456,7 +477,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 2: base64 0.23.1, bitflags 2.13.2, bs58 0.5.1, camino 1.2.6, cfg-if 1.0.5, cookie 0.18.3, crossbeam-channel 0.5.17, crossbeam-utils 0.8.23, displaydoc 0.2.7, equivalent 1.0.3, fastrand 2.5.0, flate2 1.1.11 and 44 more
+### Text 2: base64 0.23.1, bitflags 2.13.2, bs58 0.5.1, bumpalo 3.20.4, camino 1.2.6, cfg-if 1.0.5, cookie 0.18.3, crossbeam-channel 0.5.17, crossbeam-utils 0.8.23, displaydoc 0.2.7, equivalent 1.0.3, fastrand 2.5.0 and 47 more
 
 ```
 Apache License
@@ -657,7 +678,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 3: @tauri-apps/api 2.13.0, cfb 0.14.0, crc32fast 1.5.6, darling 0.24.1, darling_core 0.24.1, darling_macro 0.24.1, ico 0.6.0, ident_case 1.0.1, infer 0.22.0, json-patch 5.0.0, jsonptr 0.8.2, miniz_oxide 0.8.9 and 24 more
+### Text 3: @tauri-apps/api 2.13.0, cfb 0.14.0, crc32fast 1.5.6, darling 0.24.1, darling_core 0.24.1, darling_macro 0.24.1, ico 0.6.0, ident_case 1.0.1, infer 0.22.0, json-patch 5.0.0, jsonptr 0.8.2, miniz_oxide 0.8.9 and 25 more
 
 ```
 MIT License
@@ -681,7 +702,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 4: deranged 0.5.9, moxcms 0.8.1, powerfmt 0.2.1, pxfm 0.1.30, serialize-to-javascript 0.1.2, serialize-to-javascript-impl 0.1.2, siphasher 1.0.4, tinyvec 1.13.3, utf8_iter 1.1.0, utf_types 1.0.0, web-time 1.1.0, windows 0.62.2 and 17 more
+### Text 4: deranged 0.5.9, moxcms 0.8.1, powerfmt 0.2.1, pxfm 0.1.30, serialize-to-javascript 0.1.2, serialize-to-javascript-impl 0.1.2, siphasher 1.0.4, tinyvec 1.13.3, ureq 3.6.0, ureq-proto 0.7.2, utf8_iter 1.1.0, utf_types 1.0.0 and 22 more
 
 ```
 Apache License
@@ -882,7 +903,7 @@ Apache License
    limitations under the License.
 ```
 
-### Text 5: anyhow 1.0.105, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.11, itoa 1.0.19, libc 0.2.191, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 2.1.3, semver 1.0.28 and 13 more
+### Text 5: anyhow 1.0.105, constant_time_eq 0.6.2, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.11, itoa 1.0.19, libc 0.2.191, proc-macro2 1.0.107, quote 1.0.47, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 2.1.3 and 16 more
 
 ```
 Apache License
@@ -1309,7 +1330,29 @@ Apache License
    END OF TERMS AND CONDITIONS
 ```
 
-### Text 9: aho-corasick 1.1.5, base64 0.23.1, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 0.2.46, jiff 1.1.0, jiff-core 0.1.8, jiff-core 1.1.0, jiff-tzdb 0.1.10, jiff-tzdb 1.0.0, jiff-tzdb-platform 0.1.3, jiff-tzdb-platform 1.0.0 and 4 more
+### Text 9: deranged 0.5.9, dirs 7.0.0, dirs-sys 0.5.0, hex 0.4.3, native-tls 0.2.18, num-conv 0.2.2, plist 1.10.5, powerfmt 0.2.1, serde_spanned 1.1.3, siphasher 1.0.4, time 0.3.55, time-core 0.1.9 and 5 more
+
+```
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### Text 10: aho-corasick 1.1.5, base64 0.23.1, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 0.2.46, jiff 1.1.0, jiff-core 0.1.8, jiff-core 1.1.0, jiff-tzdb 0.1.10, jiff-tzdb 1.0.0, jiff-tzdb-platform 0.1.3, jiff-tzdb-platform 1.0.0 and 4 more
 
 ```
 The MIT License (MIT)
@@ -1331,28 +1374,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-```
-
-### Text 10: deranged 0.5.9, dirs 7.0.0, dirs-sys 0.5.0, hex 0.4.3, num-conv 0.2.2, plist 1.10.5, powerfmt 0.2.1, serde_spanned 1.1.3, siphasher 1.0.4, time 0.3.55, time-core 0.1.9, time-macros 0.2.32 and 4 more
-
-```
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 ```
 
 ### Text 11: aho-corasick 1.1.5, byteorder 1.5.1, byteorder-lite 0.1.0, jiff 0.2.46, jiff 1.1.0, jiff-core 0.1.8, jiff-core 1.1.0, jiff-tzdb 0.1.10, jiff-tzdb 1.0.0, jiff-tzdb-platform 0.1.3, jiff-tzdb-platform 1.0.0, memchr 2.8.3 and 3 more
@@ -1392,7 +1413,7 @@ This project is dual-licensed under the Unlicense and MIT licenses.
 You may use this code under the terms of either license.
 ```
 
-### Text 13: crc32fast 1.5.6, ctor 1.0.14, dpi 0.1.2, hex 0.4.3, json-patch 5.0.0, serde_spanned 1.1.3, softbuffer 0.4.8, tao 0.38.0, toml 1.2.3+spec-1.1.0, toml_datetime 1.1.3+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0, toml_writer 1.2.0+spec-1.1.0
+### Text 13: crc32fast 1.5.6, ctor 1.0.14, dpi 0.1.2, hex 0.4.3, json-patch 5.0.0, native-tls 0.2.18, serde_spanned 1.1.3, softbuffer 0.4.8, tao 0.38.0, toml 1.2.3+spec-1.1.0, toml_datetime 1.1.3+spec-1.1.0, toml_parser 1.1.7+spec-1.1.0 and 1 more
 
 ```
 Apache License
@@ -1593,7 +1614,7 @@ Apache License
    limitations under the License.
 ```
 
-### Text 14: block-buffer 0.12.1, const-oid 0.10.3, cpufeatures 0.3.1, crypto-common 0.2.2, digest 0.11.3, hybrid-array 0.4.15, sha2 0.11.3
+### Text 14: base64ct 1.8.3, block-buffer 0.12.1, const-oid 0.10.3, cpufeatures 0.3.1, crypto-common 0.2.2, der 0.8.3, digest 0.11.3, hybrid-array 0.4.15, pem-rfc7468 1.0.0, sha2 0.11.3
 
 ```
 Apache License
@@ -1808,7 +1829,17 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 16: derive_more 2.1.1, derive_more-impl 2.1.1, strsim 0.11.1, typenum 1.20.1
+### Text 16: ctor 1.0.14, schannel 0.1.30, synstructure 0.14.0, tinyvec 1.13.3, ureq-proto 0.7.2
+
+```
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### Text 17: derive_more 2.1.1, derive_more-impl 2.1.1, strsim 0.11.1, typenum 1.20.1, zip 9.9.0
 
 ```
 The MIT License (MIT)
@@ -1832,7 +1863,29 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 17: phf 0.14.0, phf_generator 0.14.0, phf_macros 0.14.0, phf_shared 0.14.0
+### Text 18: httparse 1.10.1, keyboard-types 0.8.3, mime 0.3.18, mio 1.2.5
+
+```
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+### Text 19: phf 0.14.0, phf_generator 0.14.0, phf_macros 0.14.0, phf_shared 0.14.0
 
 ```
 The MIT License (MIT)
@@ -1854,7 +1907,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 18: alloc-no-stdlib 3.0.0, brotli 9.1.5, brotli-decompressor 6.4.2
+### Text 20: alloc-no-stdlib 3.0.0, brotli 9.1.5, brotli-decompressor 6.4.2
 
 ```
 All rights reserved.
@@ -1870,7 +1923,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 19: cssparser 0.38.0, cssparser-macros 0.7.1, dtoa-short 0.3.5
+### Text 21: cssparser 0.38.0, cssparser-macros 0.7.1, dtoa-short 0.3.5
 
 ```
 Mozilla Public License Version 2.0
@@ -2245,38 +2298,6 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
-```
-
-### Text 20: ctor 1.0.14, synstructure 0.14.0, tinyvec 1.13.3
-
-```
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-```
-
-### Text 21: keyboard-types 0.8.3, mime 0.3.18, mio 1.2.5
-
-```
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
 ```
 
 ### Text 22: adler2 2.0.1, cargo-platform 0.3.3
@@ -2681,7 +2702,133 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 24: crossbeam-channel 0.5.17, crossbeam-utils 0.8.23
+### Text 24: constant_time_eq 0.6.2, dunce 1.0.5
+
+```
+Creative Commons Legal Code
+
+CC0 1.0 Universal
+
+    CREATIVE COMMONS CORPORATION IS NOT A LAW FIRM AND DOES NOT PROVIDE
+    LEGAL SERVICES. DISTRIBUTION OF THIS DOCUMENT DOES NOT CREATE AN
+    ATTORNEY-CLIENT RELATIONSHIP. CREATIVE COMMONS PROVIDES THIS
+    INFORMATION ON AN "AS-IS" BASIS. CREATIVE COMMONS MAKES NO WARRANTIES
+    REGARDING THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS
+    PROVIDED HEREUNDER, AND DISCLAIMS LIABILITY FOR DAMAGES RESULTING FROM
+    THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS PROVIDED
+    HEREUNDER.
+
+Statement of Purpose
+
+The laws of most jurisdictions throughout the world automatically confer
+exclusive Copyright and Related Rights (defined below) upon the creator
+and subsequent owner(s) (each and all, an "owner") of an original work of
+authorship and/or a database (each, a "Work").
+
+Certain owners wish to permanently relinquish those rights to a Work for
+the purpose of contributing to a commons of creative, cultural and
+scientific works ("Commons") that the public can reliably and without fear
+of later claims of infringement build upon, modify, incorporate in other
+works, reuse and redistribute as freely as possible in any form whatsoever
+and for any purposes, including without limitation commercial purposes.
+These owners may contribute to the Commons to promote the ideal of a free
+culture and the further production of creative, cultural and scientific
+works, or to gain reputation or greater distribution for their Work in
+part through the use and efforts of others.
+
+For these and/or other purposes and motivations, and without any
+expectation of additional consideration or compensation, the person
+associating CC0 with a Work (the "Affirmer"), to the extent that he or she
+is an owner of Copyright and Related Rights in the Work, voluntarily
+elects to apply CC0 to the Work and publicly distribute the Work under its
+terms, with knowledge of his or her Copyright and Related Rights in the
+Work and the meaning and intended legal effect of CC0 on those rights.
+
+1. Copyright and Related Rights. A Work made available under CC0 may be
+protected by copyright and related or neighboring rights ("Copyright and
+Related Rights"). Copyright and Related Rights include, but are not
+limited to, the following:
+
+  i. the right to reproduce, adapt, distribute, perform, display,
+     communicate, and translate a Work;
+ ii. moral rights retained by the original author(s) and/or performer(s);
+iii. publicity and privacy rights pertaining to a person's image or
+     likeness depicted in a Work;
+ iv. rights protecting against unfair competition in regards to a Work,
+     subject to the limitations in paragraph 4(a), below;
+  v. rights protecting the extraction, dissemination, use and reuse of data
+     in a Work;
+ vi. database rights (such as those arising under Directive 96/9/EC of the
+     European Parliament and of the Council of 11 March 1996 on the legal
+     protection of databases, and under any national implementation
+     thereof, including any amended or successor version of such
+     directive); and
+vii. other similar, equivalent or corresponding rights throughout the
+     world based on applicable law or treaty, and any national
+     implementations thereof.
+
+2. Waiver. To the greatest extent permitted by, but not in contravention
+of, applicable law, Affirmer hereby overtly, fully, permanently,
+irrevocably and unconditionally waives, abandons, and surrenders all of
+Affirmer's Copyright and Related Rights and associated claims and causes
+of action, whether now known or unknown (including existing as well as
+future claims and causes of action), in the Work (i) in all territories
+worldwide, (ii) for the maximum duration provided by applicable law or
+treaty (including future time extensions), (iii) in any current or future
+medium and for any number of copies, and (iv) for any purpose whatsoever,
+including without limitation commercial, advertising or promotional
+purposes (the "Waiver"). Affirmer makes the Waiver for the benefit of each
+member of the public at large and to the detriment of Affirmer's heirs and
+successors, fully intending that such Waiver shall not be subject to
+revocation, rescission, cancellation, termination, or any other legal or
+equitable action to disrupt the quiet enjoyment of the Work by the public
+as contemplated by Affirmer's express Statement of Purpose.
+
+3. Public License Fallback. Should any part of the Waiver for any reason
+be judged legally invalid or ineffective under applicable law, then the
+Waiver shall be preserved to the maximum extent permitted taking into
+account Affirmer's express Statement of Purpose. In addition, to the
+extent the Waiver is so judged Affirmer hereby grants to each affected
+person a royalty-free, non transferable, non sublicensable, non exclusive,
+irrevocable and unconditional license to exercise Affirmer's Copyright and
+Related Rights in the Work (i) in all territories worldwide, (ii) for the
+maximum duration provided by applicable law or treaty (including future
+time extensions), (iii) in any current or future medium and for any number
+of copies, and (iv) for any purpose whatsoever, including without
+limitation commercial, advertising or promotional purposes (the
+"License"). The License shall be deemed effective as of the date CC0 was
+applied by Affirmer to the Work. Should any part of the License for any
+reason be judged legally invalid or ineffective under applicable law, such
+partial invalidity or ineffectiveness shall not invalidate the remainder
+of the License, and in such case Affirmer hereby affirms that he or she
+will not (i) exercise any of his or her remaining Copyright and Related
+Rights in the Work or (ii) assert any associated claims and causes of
+action with respect to the Work, in either case contrary to Affirmer's
+express Statement of Purpose.
+
+4. Limitations and Disclaimers.
+
+ a. No trademark or patent rights held by Affirmer are waived, abandoned,
+    surrendered, licensed or otherwise affected by this document.
+ b. Affirmer offers the Work as-is and makes no representations or
+    warranties of any kind concerning the Work, express, implied,
+    statutory or otherwise, including without limitation warranties of
+    title, merchantability, fitness for a particular purpose, non
+    infringement, or the absence of latent or other defects, accuracy, or
+    the present or absence of errors, whether or not discoverable, all to
+    the greatest extent permissible under applicable law.
+ c. Affirmer disclaims responsibility for clearing rights of other persons
+    that may apply to the Work or any use thereof, including without
+    limitation any person's Copyright and Related Rights in the Work.
+    Further, Affirmer disclaims responsibility for obtaining any necessary
+    consents, permissions or other rights required for any use of the
+    Work.
+ d. Affirmer understands and acknowledges that Creative Commons is not a
+    party to this document and has no duty or obligation with respect to
+    this CC0 or use of the Work.
+```
+
+### Text 25: crossbeam-channel 0.5.17, crossbeam-utils 0.8.23
 
 ```
 The MIT License (MIT)
@@ -2711,7 +2858,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 25: dirs 7.0.0, dirs-sys 0.5.0
+### Text 26: dirs 7.0.0, dirs-sys 0.5.0
 
 ```
 Apache License
@@ -2887,7 +3034,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    of your accepting any such warranty or additional liability.
 ```
 
-### Text 26: fdeflate 0.3.7, image 0.25.10
+### Text 27: fdeflate 0.3.7, image 0.25.10
 
 ```
 MIT License
@@ -2917,7 +3064,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 27: getrandom 0.3.4, getrandom 0.4.3
+### Text 28: getrandom 0.3.4, getrandom 0.4.3
 
 ```
 Apache License
@@ -3118,7 +3265,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 28: moxcms 0.8.1, pxfm 0.1.30
+### Text 29: moxcms 0.8.1, pxfm 0.1.30
 
 ```
 Redistribution and use in source and binary forms, with or without modification,
@@ -3147,7 +3294,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Text 29: @fontsource/jetbrains-mono 5.3.0
+### Text 30: @fontsource/jetbrains-mono 5.3.0
 
 ```
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
@@ -3238,7 +3385,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
-### Text 30: adler2 2.0.1
+### Text 31: adler2 2.0.1
 
 ```
 Permission to use, copy, modify, and/or distribute this software for
@@ -3253,7 +3400,7 @@ AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### Text 31: brotli 9.1.5
+### Text 32: brotli 9.1.5
 
 ```
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -3275,7 +3422,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 32: bs58 0.5.1
+### Text 33: bs58 0.5.1
 
 ```
 MIT License
@@ -3299,7 +3446,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 33: bytemuck 1.25.2
+### Text 34: bytemuck 1.25.2
 
 ```
 Apache License
@@ -3362,7 +3509,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 34: bytemuck 1.25.2
+### Text 35: bytemuck 1.25.2
 
 ```
 MIT License
@@ -3374,7 +3521,7 @@ The above copyright notice and this permission notice (including the next paragr
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 35: chrono 0.4.45
+### Text 36: chrono 0.4.45
 
 ```
 Rust-chrono is dual-licensed under The MIT License [1] and
@@ -3609,7 +3756,26 @@ limitations under the License.
 ~~~~
 ```
 
-### Text 36: crossbeam-channel 0.5.17
+### Text 37: constant_time_eq 0.6.2
+
+```
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### Text 38: crossbeam-channel 0.5.17
 
 ```
 ===============================================================================
@@ -4196,7 +4362,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 37: dom_query 0.30.0
+### Text 39: dom_query 0.30.0
 
 ```
 MIT License
@@ -4226,7 +4392,7 @@ derived from the "nipper" project (https://github.com/importcjj/nipper),
 developed by Chen Jiaju, licensed under the MIT License and the Apache License 2.0 (dual licensed).
 ```
 
-### Text 38: dpi 0.1.2
+### Text 40: dpi 0.1.2
 
 ```
 rust-lang/libm as a whole is available for use under the MIT license:
@@ -4271,133 +4437,7 @@ have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
 ```
 
-### Text 39: dunce 1.0.5
-
-```
-Creative Commons Legal Code
-
-CC0 1.0 Universal
-
-    CREATIVE COMMONS CORPORATION IS NOT A LAW FIRM AND DOES NOT PROVIDE
-    LEGAL SERVICES. DISTRIBUTION OF THIS DOCUMENT DOES NOT CREATE AN
-    ATTORNEY-CLIENT RELATIONSHIP. CREATIVE COMMONS PROVIDES THIS
-    INFORMATION ON AN "AS-IS" BASIS. CREATIVE COMMONS MAKES NO WARRANTIES
-    REGARDING THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS
-    PROVIDED HEREUNDER, AND DISCLAIMS LIABILITY FOR DAMAGES RESULTING FROM
-    THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS PROVIDED
-    HEREUNDER.
-
-Statement of Purpose
-
-The laws of most jurisdictions throughout the world automatically confer
-exclusive Copyright and Related Rights (defined below) upon the creator
-and subsequent owner(s) (each and all, an "owner") of an original work of
-authorship and/or a database (each, a "Work").
-
-Certain owners wish to permanently relinquish those rights to a Work for
-the purpose of contributing to a commons of creative, cultural and
-scientific works ("Commons") that the public can reliably and without fear
-of later claims of infringement build upon, modify, incorporate in other
-works, reuse and redistribute as freely as possible in any form whatsoever
-and for any purposes, including without limitation commercial purposes.
-These owners may contribute to the Commons to promote the ideal of a free
-culture and the further production of creative, cultural and scientific
-works, or to gain reputation or greater distribution for their Work in
-part through the use and efforts of others.
-
-For these and/or other purposes and motivations, and without any
-expectation of additional consideration or compensation, the person
-associating CC0 with a Work (the "Affirmer"), to the extent that he or she
-is an owner of Copyright and Related Rights in the Work, voluntarily
-elects to apply CC0 to the Work and publicly distribute the Work under its
-terms, with knowledge of his or her Copyright and Related Rights in the
-Work and the meaning and intended legal effect of CC0 on those rights.
-
-1. Copyright and Related Rights. A Work made available under CC0 may be
-protected by copyright and related or neighboring rights ("Copyright and
-Related Rights"). Copyright and Related Rights include, but are not
-limited to, the following:
-
-  i. the right to reproduce, adapt, distribute, perform, display,
-     communicate, and translate a Work;
- ii. moral rights retained by the original author(s) and/or performer(s);
-iii. publicity and privacy rights pertaining to a person's image or
-     likeness depicted in a Work;
- iv. rights protecting against unfair competition in regards to a Work,
-     subject to the limitations in paragraph 4(a), below;
-  v. rights protecting the extraction, dissemination, use and reuse of data
-     in a Work;
- vi. database rights (such as those arising under Directive 96/9/EC of the
-     European Parliament and of the Council of 11 March 1996 on the legal
-     protection of databases, and under any national implementation
-     thereof, including any amended or successor version of such
-     directive); and
-vii. other similar, equivalent or corresponding rights throughout the
-     world based on applicable law or treaty, and any national
-     implementations thereof.
-
-2. Waiver. To the greatest extent permitted by, but not in contravention
-of, applicable law, Affirmer hereby overtly, fully, permanently,
-irrevocably and unconditionally waives, abandons, and surrenders all of
-Affirmer's Copyright and Related Rights and associated claims and causes
-of action, whether now known or unknown (including existing as well as
-future claims and causes of action), in the Work (i) in all territories
-worldwide, (ii) for the maximum duration provided by applicable law or
-treaty (including future time extensions), (iii) in any current or future
-medium and for any number of copies, and (iv) for any purpose whatsoever,
-including without limitation commercial, advertising or promotional
-purposes (the "Waiver"). Affirmer makes the Waiver for the benefit of each
-member of the public at large and to the detriment of Affirmer's heirs and
-successors, fully intending that such Waiver shall not be subject to
-revocation, rescission, cancellation, termination, or any other legal or
-equitable action to disrupt the quiet enjoyment of the Work by the public
-as contemplated by Affirmer's express Statement of Purpose.
-
-3. Public License Fallback. Should any part of the Waiver for any reason
-be judged legally invalid or ineffective under applicable law, then the
-Waiver shall be preserved to the maximum extent permitted taking into
-account Affirmer's express Statement of Purpose. In addition, to the
-extent the Waiver is so judged Affirmer hereby grants to each affected
-person a royalty-free, non transferable, non sublicensable, non exclusive,
-irrevocable and unconditional license to exercise Affirmer's Copyright and
-Related Rights in the Work (i) in all territories worldwide, (ii) for the
-maximum duration provided by applicable law or treaty (including future
-time extensions), (iii) in any current or future medium and for any number
-of copies, and (iv) for any purpose whatsoever, including without
-limitation commercial, advertising or promotional purposes (the
-"License"). The License shall be deemed effective as of the date CC0 was
-applied by Affirmer to the Work. Should any part of the License for any
-reason be judged legally invalid or ineffective under applicable law, such
-partial invalidity or ineffectiveness shall not invalidate the remainder
-of the License, and in such case Affirmer hereby affirms that he or she
-will not (i) exercise any of his or her remaining Copyright and Related
-Rights in the Work or (ii) assert any associated claims and causes of
-action with respect to the Work, in either case contrary to Affirmer's
-express Statement of Purpose.
-
-4. Limitations and Disclaimers.
-
- a. No trademark or patent rights held by Affirmer are waived, abandoned,
-    surrendered, licensed or otherwise affected by this document.
- b. Affirmer offers the Work as-is and makes no representations or
-    warranties of any kind concerning the Work, express, implied,
-    statutory or otherwise, including without limitation warranties of
-    title, merchantability, fitness for a particular purpose, non
-    infringement, or the absence of latent or other defects, accuracy, or
-    the present or absence of errors, whether or not discoverable, all to
-    the greatest extent permissible under applicable law.
- c. Affirmer disclaims responsibility for clearing rights of other persons
-    that may apply to the Work or any use thereof, including without
-    limitation any person's Copyright and Related Rights in the Work.
-    Further, Affirmer disclaims responsibility for obtaining any necessary
-    consents, permissions or other rights required for any use of the
-    Work.
- d. Affirmer understands and acknowledges that Creative Commons is not a
-    party to this document and has no duty or obligation with respect to
-    this CC0 or use of the Work.
-```
-
-### Text 40: foldhash 0.2.0
+### Text 41: foldhash 0.2.0
 
 ```
 This software is provided 'as-is', without any express or implied warranty. In
@@ -4419,7 +4459,7 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Text 41: jsonptr 0.8.2
+### Text 42: jsonptr 0.8.2
 
 ```
 Apache License
@@ -4620,7 +4660,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Text 42: muda 0.22.1
+### Text 43: muda 0.22.1
 
 ```
 SPDXVersion: SPDX-2.1
@@ -4644,7 +4684,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/muda.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Text 43: option-ext 0.2.0
+### Text 44: option-ext 0.2.0
 
 ```
 Mozilla Public License Version 2.0
@@ -5021,7 +5061,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-### Text 44: quick-xml 0.42.0
+### Text 45: quick-xml 0.42.0
 
 ```
 The MIT License (MIT)
@@ -5045,7 +5085,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Text 45: siphasher 1.0.4
+### Text 46: siphasher 1.0.4
 
 ```
 Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
@@ -5054,7 +5094,7 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 option.
 ```
 
-### Text 46: softbuffer 0.4.8
+### Text 47: softbuffer 0.4.8
 
 ```
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -5076,7 +5116,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Text 47: tao 0.38.0
+### Text 48: tao 0.38.0
 
 ```
 SPDXVersion: SPDX-2.1
@@ -5099,7 +5139,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tao.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Text 48: tray-icon 0.27.0
+### Text 49: tray-icon 0.27.0
 
 ```
 SPDXVersion: SPDX-2.1
@@ -5123,13 +5163,13 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tray-icon.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Text 49: typenum 1.20.1
+### Text 50: typenum 1.20.1
 
 ```
 MIT OR Apache-2.0
 ```
 
-### Text 50: unicode-ident 1.0.27
+### Text 51: unicode-ident 1.0.27
 
 ```
 UNICODE LICENSE V3
@@ -5169,7 +5209,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-### Text 51: window-vibrancy 0.8.1
+### Text 52: window-vibrancy 0.8.1
 
 ```
 SPDXVersion: SPDX-2.1
@@ -5193,7 +5233,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/window-vibrancy.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Text 52: winnow 1.0.5
+### Text 53: winnow 1.0.5
 
 ```
 Permission is hereby granted, free of charge, to any person obtaining
@@ -5216,7 +5256,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Text 53: wry 0.58.2
+### Text 54: wry 0.58.2
 
 ```
 SPDXVersion: SPDX-2.1
@@ -5241,7 +5281,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 ```
 
-### Text 54: zlib-rs 0.6.9
+### Text 55: zlib-rs 0.6.9
 
 ```
 This software is provided 'as-is', without any express or implied

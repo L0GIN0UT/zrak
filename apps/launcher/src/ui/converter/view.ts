@@ -10,6 +10,8 @@ import type {
   ExportFormat,
   ExportProgress,
   ExportOutcome,
+  FfmpegDownloadInfo,
+  FfmpegDownloadStatus,
   SourceInfo,
 } from '../../convert/backend';
 import {
@@ -50,7 +52,7 @@ import {
   type PhaseEvent,
 } from './phase';
 import { ExportPanel, type ChoiceItem, type IdleModel, type WarnModel } from './export-panel';
-import { FfmpegCard } from './ffmpeg-card';
+import { FfmpegCard, downloadProblem } from './ffmpeg-card';
 import {
   DEFAULT_STYLE_SETTINGS,
   renderConfig,
@@ -221,6 +223,11 @@ export class ConverterView {
   private ffmpegOk = true;
   private ffmpegBusy = false;
   private ffmpegProblem = '';
+  /** The build the card offers to download (null: this app cannot download it). */
+  private ffmpegOffer: FfmpegDownloadInfo | null = null;
+  /** The running download, polled while it lasts. */
+  private ffmpegDownload: FfmpegDownloadStatus | null = null;
+  private ffmpegPoll: number | undefined;
 
   constructor(
     private readonly backend: ConverterBackend,
@@ -276,11 +283,14 @@ export class ConverterView {
     this.ffmpegCard = new FfmpegCard({
       recheck: () => void this.checkFfmpeg(true),
       pick: () => void this.pickFfmpeg(),
+      download: () => void this.downloadFfmpeg(),
+      cancelDownload: () => void this.cancelFfmpegDownload(),
     });
     this.build();
     this.backend.onDrop((info) => this.accept(info));
     this.render();
     void this.checkFfmpeg(false);
+    void this.loadFfmpegOffer();
     // Coming back from installing ffmpeg: look again without being asked.
     window.addEventListener('focus', () => {
       if (!this.ffmpegOk && !this.ffmpegBusy) void this.checkFfmpeg(false);
@@ -451,6 +461,79 @@ export class ConverterView {
         : t('ff.err.other');
     } finally {
       this.ffmpegBusy = false;
+      this.render();
+    }
+  }
+
+  /** What the card may offer to download; without an answer the card shows only the manual way. */
+  private async loadFfmpegOffer(): Promise<void> {
+    try {
+      this.ffmpegOffer = (await this.backend.ffmpegDownloadInfo?.()) ?? null;
+    } catch {
+      this.ffmpegOffer = null;
+    }
+    this.render();
+    // A download that survived a page reload (it runs in Rust) is picked up again.
+    void this.pollFfmpegDownload(true);
+  }
+
+  /** The person clicked "Download ffmpeg": Rust fetches the pinned build; this side only polls. */
+  private async downloadFfmpeg(): Promise<void> {
+    if (!this.backend.ffmpegDownloadStart || this.ffmpegDownload || this.ffmpegBusy) return;
+    this.ffmpegProblem = '';
+    this.ffmpegDownload = { phase: 'downloading', downloaded: 0, total: 0, error: null };
+    this.render();
+    try {
+      await this.backend.ffmpegDownloadStart();
+    } catch (err) {
+      if (parseBackendError(err).code !== 'busy') {
+        this.ffmpegDownload = null;
+        this.ffmpegProblem = downloadProblem(null);
+        this.render();
+        return;
+      }
+    }
+    void this.pollFfmpegDownload(false);
+  }
+
+  private async cancelFfmpegDownload(): Promise<void> {
+    try {
+      await this.backend.ffmpegDownloadCancel?.();
+    } catch (err) {
+      console.warn('ffmpeg download cancel failed', err);
+    }
+  }
+
+  /** Reads the progress every 300 ms until the download is done or has failed. */
+  private async pollFfmpegDownload(onlyIfRunning: boolean): Promise<void> {
+    window.clearTimeout(this.ffmpegPoll);
+    let status: FfmpegDownloadStatus;
+    try {
+      status = (await this.backend.ffmpegDownloadStatus?.()) ?? {
+        phase: 'idle',
+        downloaded: 0,
+        total: 0,
+        error: null,
+      };
+    } catch {
+      this.ffmpegDownload = null;
+      this.ffmpegProblem = downloadProblem(null);
+      this.render();
+      return;
+    }
+    const running = ['downloading', 'verifying', 'unpacking', 'checking'].includes(status.phase);
+    if (running) {
+      this.ffmpegDownload = status;
+      this.render();
+      this.ffmpegPoll = window.setTimeout(() => void this.pollFfmpegDownload(false), 300);
+      return;
+    }
+    if (onlyIfRunning) return;
+    this.ffmpegDownload = null;
+    if (status.phase === 'done') {
+      await this.checkFfmpeg(false);
+    } else {
+      this.ffmpegProblem = downloadProblem(status.error);
       this.render();
     }
   }
@@ -1162,6 +1245,8 @@ export class ConverterView {
       missing: !this.ffmpegOk,
       busy: this.ffmpegBusy,
       problem: this.ffmpegProblem,
+      offer: this.ffmpegOffer,
+      download: this.ffmpegDownload,
     });
     this.exportPanel.setMode(
       p.kind === 'exporting' ? 'exporting' : p.kind === 'done' ? 'done' : 'idle',

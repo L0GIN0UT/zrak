@@ -122,9 +122,13 @@ out.push(
 out.push('## Zrak', '', '```', own, '```', '');
 out.push('## Not distributed with Zrak', '');
 out.push(
-  '- **ffmpeg** and **ffprobe** are programs the user installs separately; they are not included',
-  '  in the installer or the portable archive. Their license (LGPL or GPL, depending on the build)',
-  '  applies to the copy you install.',
+  '- **ffmpeg** and **ffprobe** are not included in the installer or the portable archive. If you',
+  '  press "Download ffmpeg" in the converter, Zrak fetches one pinned build (ffmpeg 9.1, "essentials",',
+  '  built by gyan.dev, file from github.com/GyanD/codexffmpeg) after you agree, checks its SHA-256 and',
+  '  keeps it in its own data folder. That build is licensed under the GNU GPL v3 (it includes',
+  '  libx264); its license text and source are on https://www.gyan.dev/ffmpeg/builds/ and',
+  '  https://ffmpeg.org/. You can also point Zrak at an ffmpeg you installed yourself; that copy',
+  '  keeps its own license (LGPL or GPL, depending on the build).',
   '- **Microsoft Edge WebView2 Runtime** draws the window. It is part of Windows 10/11 or is',
   '  downloaded by the installer from Microsoft when missing; Microsoft’s terms apply to it.',
   '',

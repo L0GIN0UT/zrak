@@ -10,6 +10,8 @@ import type {
   ExportOutcome,
   ExportProgress,
   ExportSpec,
+  FfmpegDownloadInfo,
+  FfmpegDownloadStatus,
   FfmpegStatus,
   FrameRenderer,
   SourceInfo,
@@ -86,6 +88,26 @@ export class TauriBackend implements ConverterBackend {
     } catch (e) {
       throw parseBackendError(e);
     }
+  }
+
+  ffmpegDownloadInfo(): Promise<FfmpegDownloadInfo> {
+    return invokeApp<FfmpegDownloadInfo>('ffmpeg_download_info');
+  }
+
+  async ffmpegDownloadStart(): Promise<void> {
+    try {
+      await invokeApp<void>('ffmpeg_download_start');
+    } catch (e) {
+      throw parseBackendError(e);
+    }
+  }
+
+  ffmpegDownloadStatus(): Promise<FfmpegDownloadStatus> {
+    return invokeApp<FfmpegDownloadStatus>('ffmpeg_download_status');
+  }
+
+  async ffmpegDownloadCancel(): Promise<void> {
+    await invokeApp<void>('ffmpeg_download_cancel');
   }
 
   async pickSource(): Promise<SourceInfo | null> {

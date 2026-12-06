@@ -1,0 +1,98 @@
+name: Release
+
+# Pushing a tag such as v0.2.0 builds the installer and creates a DRAFT release; nothing is public
+# until the draft is published by hand. The version comes from the tag (scripts/set-version.mjs).
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      # Signing of the update artefacts. Both secrets are set once in the repository settings.
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      # Where latest.json tells installed copies to download the installer from.
+      ZRAK_UPDATE_BASE_URL: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy rustfmt
+          rustup default stable
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/launcher/src-tauri/target
+          key: cargo-release-${{ runner.os }}-${{ hashFiles('apps/launcher/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            cargo-release-${{ runner.os }}-
+            cargo-${{ runner.os }}-
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Version from the tag
+        run: node scripts/set-version.mjs "$env:TAG"
+
+      - name: Release notes
+        shell: bash
+        run: |
+          notes="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="${TAG}" --jq .body)" || notes="Zrak ${TAG#v}"
+          {
+            echo "ZRAK_RELEASE_NOTES<<ZRAK_NOTES_END"
+            echo "$notes"
+            echo "ZRAK_NOTES_END"
+          } >> "$GITHUB_ENV"
+
+      - name: Warn when the build will not be signed
+        if: env.TAURI_SIGNING_PRIVATE_KEY == ''
+        shell: bash
+        run: |
+          echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set, so the installer is built without update signing and there is no latest.json."
+
+      # Checks (lint, typecheck, test, build, Rust lint and tests), the signed installer, the portable
+      # archive, SHA256SUMS.txt and latest.json.
+      - name: Checks and build
+        id: release
+        run: pnpm release
+
+      - name: Draft release
+        shell: bash
+        env:
+          RELEASE_DIR: ${{ steps.release.outputs.dir }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          dir="$(cygpath -u "$RELEASE_DIR")"
+          files=("$dir"/Zrak_"${VERSION}"_x64-setup.exe "$dir"/Zrak-"${VERSION}"-portable-x64.zip "$dir"/SHA256SUMS.txt)
+          for extra in latest.json "Zrak_${VERSION}_x64-setup.exe.sig"; do
+            if [ -f "$dir/$extra" ]; then files+=("$dir/$extra"); fi
+          done
+          flags=(--draft --generate-notes --title "Zrak ${VERSION}" --verify-tag)
+          case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$TAG" "${files[@]}" "${flags[@]}"

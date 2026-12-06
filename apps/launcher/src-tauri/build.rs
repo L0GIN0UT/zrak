@@ -61,6 +61,11 @@ const APP_COMMANDS: &[&str] = &[
     // ffmpeg is the user's own install: found on PATH or pointed at through a Rust-owned dialog.
     "ffmpeg_detect",
     "ffmpeg_pick_path",
+    // Downloading ffmpeg after the user agreed: Rust does the transfer, the page polls and cancels.
+    "ffmpeg_download_info",
+    "ffmpeg_download_start",
+    "ffmpeg_download_status",
+    "ffmpeg_download_cancel",
     // Updates (inert until a release has an endpoint and a key), and Settings -> About.
     "updater_status",
     "updater_check",

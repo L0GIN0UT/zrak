@@ -559,11 +559,34 @@ export const ffmpegPickPath = (labels: {
   programs: string;
 }): Promise<FfmpegInfo | null> => invoke<FfmpegInfo | null>('ffmpeg_pick_path', { labels });
 
+/** What the consent line before "Download ffmpeg" says (one pinned build, see ffmpeg_download.rs). */
+export interface FfmpegDownloadInfo {
+  host: string;
+  version: string;
+  bytes: number;
+  unpackedBytes: number;
+}
+
+export interface FfmpegDownloadStatus {
+  phase: 'idle' | 'downloading' | 'verifying' | 'unpacking' | 'checking' | 'done' | 'failed';
+  downloaded: number;
+  /** 0 when the host did not announce a size. */
+  total: number;
+  /** With `failed`: cancelled, network, too-big, hash, archive, disk, not-ffmpeg. */
+  error: string | null;
+}
+
 export interface UpdaterInfo {
-  /** `inert`: this release has no update source yet. */
-  state: 'inert' | 'idle' | 'latest' | 'available' | 'failed';
+  /** `inert`: this release has no update source yet. `exporting`: nothing is checked during an export. */
+  state: 'inert' | 'idle' | 'latest' | 'available' | 'failed' | 'exporting';
   current: string;
   available: string | null;
+  /** Release notes of `available`, plain text. */
+  notes?: string | null;
+  /** The installer is being downloaded or run. */
+  installing?: boolean;
+  downloaded?: number;
+  total?: number;
 }
 
 export const updaterStatus = (): Promise<UpdaterInfo> => invoke<UpdaterInfo>('updater_status');

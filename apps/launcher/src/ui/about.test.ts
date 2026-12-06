@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLanguage } from '../copy';
 import type { UpdaterInfo } from '../ipc';
-import { updateView } from './about';
+import { installText, updateView } from './about';
 
 const idle = { checking: false, installing: false, failure: null } as const;
 const info = (state: UpdaterInfo['state'], available: string | null = null): UpdaterInfo => ({
@@ -42,5 +42,28 @@ describe('the update line', () => {
 
   it('stays quiet before the shell has answered', () => {
     expect(updateView(null, idle)).toEqual({ kind: 'text', text: '' });
+  });
+});
+
+describe('notes, progress and exports', () => {
+  it('says updates wait while an export runs', () => {
+    expect(updateView(info('exporting'), idle).text).toMatch(/экспорт/);
+    expect(updateView(info('available', '0.2.0'), { ...idle, failure: 'export' }).text).toMatch(
+      /после него/,
+    );
+  });
+
+  it('turns the download counters into a line, and Installing before the first byte', () => {
+    const at = (downloaded: number, total: number): UpdaterInfo => ({
+      ...info('available', '0.2.0'),
+      downloaded,
+      total,
+    });
+    expect(installText(null)).toBe('Устанавливаем…');
+    expect(installText(at(0, 0))).toBe('Устанавливаем…');
+    expect(installText(at(12_000_000, 48_000_000))).toMatch(/12.*из.*48/);
+    expect(installText(at(7_000_000, 0))).toMatch(/7/);
+    expect(installText(at(48_000_000, 48_000_000))).toBe('Устанавливаем…');
+    expect(updateView(at(12_000_000, 48_000_000), { ...idle, installing: true }).kind).toBe('busy');
   });
 });

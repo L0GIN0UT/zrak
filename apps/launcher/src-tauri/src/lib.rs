@@ -17,6 +17,7 @@ mod export;
 #[cfg(feature = "spike")]
 mod export_spike;
 mod ffmpeg;
+mod ffmpeg_download;
 mod ffmpeg_setup;
 mod imagehead;
 mod keys;
@@ -129,6 +130,7 @@ pub fn run() {
         .manage(loopback::Loopback::new(!cli.no_audio))
         .manage(sysload::SysLoad::new(!cli.no_load))
         .manage(ffmpeg)
+        .manage(ffmpeg_download::Download::default())
         .manage(media::Library::default())
         .manage(own::OwnState::default())
         .manage(setup::SetupState::default())
@@ -203,6 +205,10 @@ pub fn run() {
         setup::setup_import_cancel,
         ffmpeg_setup::ffmpeg_detect,
         ffmpeg_setup::ffmpeg_pick_path,
+        ffmpeg_download::ffmpeg_download_info,
+        ffmpeg_download::ffmpeg_download_start,
+        ffmpeg_download::ffmpeg_download_status,
+        ffmpeg_download::ffmpeg_download_cancel,
         updater::updater_status,
         updater::updater_check,
         updater::updater_install,
@@ -289,6 +295,10 @@ pub fn run() {
         setup::setup_import_cancel,
         ffmpeg_setup::ffmpeg_detect,
         ffmpeg_setup::ffmpeg_pick_path,
+        ffmpeg_download::ffmpeg_download_info,
+        ffmpeg_download::ffmpeg_download_start,
+        ffmpeg_download::ffmpeg_download_status,
+        ffmpeg_download::ffmpeg_download_cancel,
         updater::updater_status,
         updater::updater_check,
         updater::updater_install,
@@ -364,6 +374,9 @@ pub fn run() {
             app.state::<Switches>().apply(&settings);
             locale::apply(settings.language.as_deref());
             app.manage(store);
+            if !selftest && !is_player {
+                ffmpeg_download::sweep(&handle);
+            }
             // The window is created hidden (see tauri.conf.json): a wallpaper start never shows
             // the launcher, and a normal start shows it after the first frame so that no blank
             // frame flashes.
@@ -420,6 +433,13 @@ pub fn run() {
                 }
             }
             if autostart && !wallpaper_start {
+                lifecycle::restore_wallpapers(handle.clone(), settings.last_wallpapers.clone());
+            } else if !wallpaper_start
+                && !selftest
+                && !is_player
+                && updater::take_resume_marker(&handle)
+            {
+                // An update restarted the app while wallpapers were running: bring them back.
                 lifecycle::restore_wallpapers(handle.clone(), settings.last_wallpapers.clone());
             }
             if let Some(secs) = duration {

@@ -101,6 +101,20 @@ export interface FfmpegStatus {
   version: string | null;
 }
 
+export interface FfmpegDownloadInfo {
+  host: string;
+  version: string;
+  bytes: number;
+  unpackedBytes: number;
+}
+
+export interface FfmpegDownloadStatus {
+  phase: 'idle' | 'downloading' | 'verifying' | 'unpacking' | 'checking' | 'done' | 'failed';
+  downloaded: number;
+  total: number;
+  error: string | null;
+}
+
 export interface ConverterBackend {
   /**
    * Looks for ffmpeg + ffprobe (PATH, or the file the user chose). Optional: a backend without it
@@ -112,6 +126,14 @@ export interface ConverterBackend {
    * (`not-ffmpeg`, `no-ffprobe`, `unreadable`) for a file that does not work.
    */
   ffmpegPick?(): Promise<FfmpegStatus | null>;
+  /**
+   * Downloading ffmpeg after the user agreed (Rust does the transfer: pinned URL and hash).
+   * Optional: a backend without it shows only the pick-a-path way.
+   */
+  ffmpegDownloadInfo?(): Promise<FfmpegDownloadInfo>;
+  ffmpegDownloadStart?(): Promise<void>;
+  ffmpegDownloadStatus?(): Promise<FfmpegDownloadStatus>;
+  ffmpegDownloadCancel?(): Promise<void>;
   /** Native open dialog owned by Rust; null when the user cancels. Rejects with a message for a bad file. */
   pickSource(): Promise<SourceInfo | null>;
   /** A file was dropped on the window. Returns the unsubscribe function. */
@@ -182,5 +204,22 @@ function lazyBackend(load: () => Promise<ConverterBackend>): ConverterBackend {
     release: async (token) => (await get()).release(token),
     ffmpegStatus: async () => (await get()).ffmpegStatus?.() ?? { available: true, version: null },
     ffmpegPick: async () => (await get()).ffmpegPick?.() ?? null,
+    // A backend without the download rejects: the card then offers only the pick-a-path way.
+    ffmpegDownloadInfo: async () => {
+      const b = await get();
+      if (!b.ffmpegDownloadInfo) throw new Error('download is not supported here');
+      return b.ffmpegDownloadInfo();
+    },
+    ffmpegDownloadStart: async () => {
+      const b = await get();
+      if (!b.ffmpegDownloadStart) throw new Error('download is not supported here');
+      return b.ffmpegDownloadStart();
+    },
+    ffmpegDownloadStatus: async () => {
+      const b = await get();
+      if (!b.ffmpegDownloadStatus) throw new Error('download is not supported here');
+      return b.ffmpegDownloadStatus();
+    },
+    ffmpegDownloadCancel: async () => (await get()).ffmpegDownloadCancel?.(),
   };
 }

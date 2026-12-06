@@ -78,7 +78,8 @@ export function portableReadme(version) {
     'before deleting the program.',
     '',
     'Needs the Microsoft Edge WebView2 Runtime (part of Windows 10/11).',
-    'Exporting needs ffmpeg and ffprobe, which are not included: see Settings or the converter.',
+    'Exporting needs ffmpeg and ffprobe, which are not included: the converter can download them',
+    'after you agree (kept in the data folder above), or you can point it at your own copy.',
     '',
     'THIRD-PARTY.md lists the components used and their licenses. LICENSE is the MIT license of',
     `${PRODUCT} itself.`,
@@ -89,4 +90,42 @@ export function portableReadme(version) {
 /** Human size: 12.3 MB. */
 export function megabytes(bytes) {
   return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+/**
+ * The version a git tag names: `v1.2.3` or `1.2.3` (a pre-release suffix such as `-rc.1` is kept).
+ * Returns null when the text is not a semantic version, so a stray tag never reaches a build.
+ */
+export function versionFromTag(tag) {
+  const m = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec((tag ?? '').trim());
+  return m ? m[1] : null;
+}
+
+/** `package.json` text with its top-level "version" replaced (everything else is left as is). */
+export function withPackageVersion(json, version) {
+  return json.replace(/^(\s*"version"\s*:\s*)"[^"]*"/m, `$1"${version}"`);
+}
+
+/** Cargo.toml text with the `version` of its `[package]` table replaced. */
+export function withCargoVersion(toml, version) {
+  return toml.replace(
+    /^(\[package\]\s*$[\s\S]*?^version\s*=\s*)"[^"]*"/m,
+    (_, head) => `${head}"${version}"`,
+  );
+}
+
+/** Cargo.lock text with the version of the `name` package entry replaced. */
+export function withLockVersion(lock, name, version) {
+  // Line by line: a `name = "<name>"` line is followed by its `version = "..."` line.
+  const lines = lock.split('\n');
+  const at = lines.findIndex((l) => l.trimEnd() === `name = "${name}"`);
+  if (at < 0 || !/^version = "[^"]*"/.test(lines[at + 1] ?? '')) return lock;
+  const eol = lines[at + 1].endsWith('\r') ? '\r' : '';
+  lines[at + 1] = `version = "${version}"${eol}`;
+  return lines.join('\n');
+}
+
+/** Whether a version is a pre-release (`0.2.0-rc.1`): the GitHub release is marked accordingly. */
+export function isPrerelease(version) {
+  return version.includes('-');
 }

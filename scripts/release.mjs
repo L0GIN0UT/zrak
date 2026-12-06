@@ -8,15 +8,17 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { EOL, homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -93,7 +95,8 @@ console.log(`${PRODUCT} ${version}`);
 
 // --- checks -------------------------------------------------------------------------------------
 if (!process.argv.includes('--skip-checks')) {
-  for (const script of ['lint', 'typecheck', 'test', 'lint:app', 'test:app']) {
+  // `build` comes before the Rust checks: Tauri embeds the built page (apps/launcher/dist).
+  for (const script of ['lint', 'typecheck', 'test', 'build', 'lint:app', 'test:app']) {
     step(`check: ${script}`);
     run('pnpm', [script]);
   }
@@ -104,13 +107,24 @@ step('THIRD-PARTY.md');
 run(process.execPath, [join(root, 'scripts/third-party.mjs')]);
 
 // The updater is compiled in only when the config names a key and an endpoint (docs/release.md);
-// then the installer must be signed too.
+// then the installer must be signed too. `createUpdaterArtifacts` is not in tauri.conf.json (the
+// Tauri CLI would then demand the private key for every build, even a local one): it is added here,
+// through a config override, only for a signed build.
 const updater = tauriConf.plugins?.updater;
-const updaterOn = Boolean(updater?.pubkey) && (updater?.endpoints?.length ?? 0) > 0;
+const updaterOn = Boolean(updater?.pubkey?.trim()) && (updater?.endpoints?.length ?? 0) > 0;
 if (updaterOn && !process.env.TAURI_SIGNING_PRIVATE_KEY) {
   fail('the updater is configured: set TAURI_SIGNING_PRIVATE_KEY (see docs/release.md).');
 }
+if (!updaterOn) {
+  console.log(
+    'Unsigned build: plugins.updater.pubkey is empty, so the updater is not compiled in and no latest.json is made (docs/release.md).',
+  );
+}
 step(`release build and NSIS installer${updaterOn ? ' (with the updater)' : ''}`);
+const overridePath = join(mkdtempSync(join(tmpdir(), 'zrak-release-')), 'updater.conf.json');
+if (updaterOn) {
+  writeFileSync(overridePath, JSON.stringify({ bundle: { createUpdaterArtifacts: true } }));
+}
 run('pnpm', [
   '--filter',
   '@asci/launcher',
@@ -118,7 +132,7 @@ run('pnpm', [
   'build',
   '--bundles',
   'nsis',
-  ...(updaterOn ? ['--features', 'updater'] : []),
+  ...(updaterOn ? ['--features', 'updater', '--config', overridePath] : []),
 ]);
 
 // --- artefacts ----------------------------------------------------------------------------------
@@ -164,6 +178,7 @@ const files = [installer, zip];
 // --- update manifest (only when the updater is switched on and the build was signed) ------------
 const sigFile = `${builtInstaller}.sig`;
 const base = process.env.ZRAK_UPDATE_BASE_URL;
+if (updaterOn && !existsSync(sigFile)) fail(`the signature was not produced: ${sigFile}`);
 if (existsSync(sigFile) && base) {
   const manifest = latestJson({
     version,
@@ -175,15 +190,17 @@ if (existsSync(sigFile) && base) {
   const latest = join(out, 'latest.json');
   writeFileSync(latest, `${JSON.stringify(manifest, null, 2)}\n`);
   copyFileSync(sigFile, join(out, names.signature));
-  files.push(latest);
+  files.push(latest, join(out, names.signature));
 } else {
   console.log(
-    'latest.json skipped: needs a signed build (createUpdaterArtifacts + TAURI_SIGNING_PRIVATE_KEY) and ZRAK_UPDATE_BASE_URL (docs/release.md).',
+    updaterOn
+      ? 'latest.json skipped: set ZRAK_UPDATE_BASE_URL to the folder the installer will be downloaded from (docs/release.md).'
+      : 'latest.json skipped: this build is unsigned (no updater key), so there is nothing to announce.',
   );
 }
 
 const sums = files
-  .filter((f) => !f.endsWith('latest.json'))
+  .filter((f) => !f.endsWith('latest.json') && !f.endsWith('.sig'))
   .map((f) => sumLine(sha256(f), f.split(/[\\/]/).pop()));
 writeFileSync(join(out, 'SHA256SUMS.txt'), `${sums.join('\n')}\n`);
 
@@ -193,4 +210,8 @@ for (const file of files) {
   console.log(`${file}\n  ${megabytes(size)} (${size} bytes)\n  SHA-256 ${sha256(file)}`);
 }
 console.log(`\nSums file: ${join(out, 'SHA256SUMS.txt')}`);
+// A CI step reads these to find what to attach to the release.
+if (process.env.GITHUB_OUTPUT) {
+  appendFileSync(process.env.GITHUB_OUTPUT, [`dir=${out}`, `version=${version}`, ''].join(EOL));
+}
 console.log('Nothing was uploaded, tagged or published.');

@@ -26,6 +26,12 @@ webview2-com = "0.39"
 tauri-plugin-updater = { version = "2", optional = true }
 # Native open / save dialogs owned by Rust: the page only ever receives tokens, never a path.
 rfd = { version = "0.15", default-features = false }
+# ffmpeg download (consent-gated, one pinned URL): blocking HTTPS client over the system's own TLS
+# (SChannel, no extra TLS stack), SHA-256 (already in the tree through tauri-codegen) and a zip
+# reader (stored + deflate only).
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+sha2 = "0.11"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # OS random numbers for unguessable source / output tokens.
 getrandom = "0.3"
 # Same major as the version tao/wry/tauri already pull in, so there is one copy in the tree.

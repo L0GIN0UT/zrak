@@ -6,6 +6,7 @@
 import { t } from '../copy';
 import type { AboutInfo, UpdaterInfo } from '../ipc';
 import { el, setAttr, setText } from './dom';
+import { formatBytes } from './converter/format';
 import { icon } from './icons';
 
 /** What these two blocks need from the shell. */
@@ -19,13 +20,28 @@ export interface AboutHost {
 type UpdateView =
   { kind: 'text'; text: string } | { kind: 'busy'; text: string } | { kind: 'offer'; text: string };
 
+/** The download line while an update comes in; "Installing…" before the first byte. Pure. */
+export function installText(info: UpdaterInfo | null): string {
+  const done = info?.downloaded ?? 0;
+  const total = info?.total ?? 0;
+  if (total > 0 && done >= total) return t('up.installing');
+  if (total > 0) return t('up.progress', { done: formatBytes(done), total: formatBytes(total) });
+  if (done > 0) return t('up.progressUnknown', { done: formatBytes(done) });
+  return t('up.installing');
+}
+
 /** The line under the update switch, and what its buttons can do right now. Pure. */
 export function updateView(
   info: UpdaterInfo | null,
-  state: { checking: boolean; installing: boolean; failure: 'check' | 'install' | null },
+  state: {
+    checking: boolean;
+    installing: boolean;
+    failure: 'check' | 'install' | 'export' | null;
+  },
 ): UpdateView {
-  if (state.installing) return { kind: 'busy', text: t('up.installing') };
+  if (state.installing) return { kind: 'busy', text: installText(info) };
   if (state.checking) return { kind: 'busy', text: t('up.checking') };
+  if (state.failure === 'export') return { kind: 'text', text: t('up.exportRunning') };
   if (state.failure === 'install') return { kind: 'text', text: t('up.installFailed') };
   if (state.failure === 'check' || info?.state === 'failed') {
     return { kind: 'text', text: t('up.failed') };
@@ -35,6 +51,8 @@ export function updateView(
       return { kind: 'offer', text: t('up.available', { version: info.available ?? '' }) };
     case 'latest':
       return { kind: 'text', text: t('up.latest') };
+    case 'exporting':
+      return { kind: 'text', text: t('up.busyExport') };
     case 'inert':
       return { kind: 'text', text: t('up.inert') };
     default:
@@ -46,12 +64,14 @@ export function updateView(
 export class UpdatesRow {
   readonly root = el('div', { class: 'row' });
   private readonly status = el('small', { role: 'status' });
+  private readonly notes = el('small', { class: 'up-notes selectable', hidden: true });
   private readonly checkBtn = el('button', { type: 'button', class: 'btn small' });
   private readonly installBtn = el('button', { type: 'button', class: 'btn small primary' });
   private info: UpdaterInfo | null = null;
   private checking = false;
   private installing = false;
-  private failure: 'check' | 'install' | null = null;
+  private failure: 'check' | 'install' | 'export' | null = null;
+  private poll: number | undefined;
 
   constructor(private readonly host: AboutHost) {
     this.checkBtn.append(icon('refresh'), t('up.now'));
@@ -61,7 +81,7 @@ export class UpdatesRow {
     this.installBtn.addEventListener('click', () => void this.install());
     this.root.append(
       icon('refresh'),
-      el('div', { class: 'lbl' }, el('span', {}, t('set.updates')), this.status),
+      el('div', { class: 'lbl' }, el('span', {}, t('set.updates')), this.status, this.notes),
       el('div', { class: 'btns' }, this.checkBtn, this.installBtn),
     );
     this.render();
@@ -97,14 +117,31 @@ export class UpdatesRow {
     this.installing = true;
     this.failure = null;
     this.render();
+    this.startPolling();
     try {
       await this.host.updaterInstall();
-    } catch {
-      this.failure = 'install';
+    } catch (e) {
+      this.failure = String(e).includes('export-running') ? 'export' : 'install';
     } finally {
+      window.clearInterval(this.poll);
       this.installing = false;
       this.render();
     }
+  }
+
+  /** Rust downloads the installer; this side reads how far it got (no events are exposed). */
+  private startPolling(): void {
+    window.clearInterval(this.poll);
+    this.poll = window.setInterval(() => {
+      void this.host
+        .updaterStatus()
+        .then((info) => {
+          if (!this.installing) return;
+          this.info = info;
+          this.render();
+        })
+        .catch(() => undefined);
+    }, 400);
   }
 
   private render(): void {
@@ -114,6 +151,9 @@ export class UpdatesRow {
       failure: this.failure,
     });
     setText(this.status, view.text);
+    const notes = view.kind === 'offer' ? (this.info?.notes ?? '') : '';
+    this.notes.hidden = notes === '';
+    setText(this.notes, notes === '' ? '' : `${t('up.notes')}: ${notes}`);
     const busy = view.kind === 'busy';
     // Nothing to check while the release has no update source: the button would only repeat the line.
     this.checkBtn.hidden = this.info?.state === 'inert';
@@ -143,6 +183,17 @@ export class AboutSection {
       this.row('panel', t('about.version'), this.version),
       this.row('shield', t('about.license'), el('span', {}, t('about.licenseValue'))),
       this.row('folder', t('about.repo'), this.repo),
+      el(
+        'div',
+        { class: 'row' },
+        icon('download'),
+        el(
+          'div',
+          { class: 'lbl' },
+          el('span', {}, t('about.ffmpeg')),
+          el('small', {}, t('about.ffmpegValue')),
+        ),
+      ),
       el(
         'div',
         { class: 'row' },
