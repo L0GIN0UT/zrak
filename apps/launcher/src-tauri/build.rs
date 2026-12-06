@@ -71,6 +71,8 @@ const APP_COMMANDS: &[&str] = &[
     "updater_check",
     "updater_install",
     "about_info",
+    // Settings -> About: the text of the state report (geometry and numbers only).
+    "state_report",
 ];
 
 /// What only a spike build adds: diagnostics, the transport spike and the converter check (which

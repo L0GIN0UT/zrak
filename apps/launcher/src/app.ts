@@ -4,6 +4,7 @@ import {
   bootstrap,
   autostartGet,
   aboutInfo,
+  stateReport,
   updaterCheck,
   updaterInstall,
   updaterStatus,
@@ -544,6 +545,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   const settings = new SettingsView({
     host: {
       about: aboutInfo,
+      stateReport,
       updaterStatus,
       updaterCheck,
       updaterInstall,
@@ -850,6 +852,8 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       rows: grid?.rows ?? 0,
       devicePixelRatio,
       gpu,
+      innerWidth: Math.round(window.innerWidth),
+      innerHeight: Math.round(window.innerHeight),
       firstFrameEpochMs: view?.firstFrameEpochMs ?? null,
     }).catch((err: unknown) => console.error(err));
   }, REPORT_EVERY_MS);

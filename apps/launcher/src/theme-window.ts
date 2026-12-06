@@ -116,8 +116,14 @@ export async function startThemeWindow(
     console.error(err);
     showNotice(t('own.loadFailed')); // the file is gone or unreadable: say so, keep the window
   }
+  // Whatever the canvas does not reach (letterbox, the last fractional pixel) shows the theme's own
+  // background colour, on the page itself and on its root, never the system wallpaper.
   const def = THEMES[choice.id]?.theme;
-  if (!wall && def?.background) document.body.style.background = `rgb(${def.background.join(' ')})`;
+  if (def?.background) {
+    const colour = `rgb(${def.background.join(' ')})`;
+    document.body.style.background = colour;
+    document.documentElement.style.background = colour;
+  }
 
   installPause((paused) => target.setPaused(paused));
   target.setActive(true);
@@ -145,6 +151,8 @@ export async function startThemeWindow(
       rows: grid?.rows ?? 0,
       devicePixelRatio,
       gpu,
+      innerWidth: Math.round(window.innerWidth),
+      innerHeight: Math.round(window.innerHeight),
       firstFrameEpochMs: view.firstFrameEpochMs,
     }).catch((err: unknown) => console.error(err));
   }, REPORT_EVERY_MS);

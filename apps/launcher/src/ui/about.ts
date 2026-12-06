@@ -12,6 +12,7 @@ import { icon } from './icons';
 /** What these two blocks need from the shell. */
 export interface AboutHost {
   about(): Promise<AboutInfo>;
+  stateReport(): Promise<string>;
   updaterStatus(): Promise<UpdaterInfo>;
   updaterCheck(): Promise<UpdaterInfo>;
   updaterInstall(): Promise<void>;
@@ -164,6 +165,68 @@ export class UpdatesRow {
   }
 }
 
+/**
+ * "Copy state report": the text the shell builds about displays and wallpaper windows goes to the
+ * clipboard when the button is pressed. Nothing is stored or sent from here.
+ */
+export class ReportRow {
+  readonly root = el('div', { class: 'row' });
+  private readonly button = el('button', { type: 'button', class: 'btn small' });
+  private readonly status = el('small', { role: 'status' });
+  private timer: number | undefined;
+  private busy = false;
+
+  constructor(private readonly host: Pick<AboutHost, 'stateReport'>) {
+    this.button.textContent = t('about.report.copy');
+    this.button.addEventListener('click', () => void this.copy());
+    this.root.append(
+      icon('file'),
+      el(
+        'div',
+        { class: 'lbl' },
+        el('span', {}, t('about.report')),
+        el('small', {}, t('about.report.note')),
+        this.status,
+      ),
+      this.button,
+    );
+  }
+
+  private async copy(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.button.disabled = true;
+    let key: 'about.report.copied' | 'about.report.failed' = 'about.report.copied';
+    try {
+      await writeClipboard(await this.host.stateReport());
+    } catch {
+      key = 'about.report.failed';
+    }
+    setText(this.status, t(key));
+    window.clearTimeout(this.timer);
+    this.timer = window.setTimeout(() => setText(this.status, ''), 2400);
+    this.busy = false;
+    this.button.disabled = false;
+  }
+}
+
+/** Puts text on the clipboard; falls back to a selected hidden field where the API is refused. */
+export async function writeClipboard(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    /* refused: try the old way below */
+  }
+  const field = el('textarea', { class: 'clip-field', 'aria-hidden': 'true', tabindex: -1 });
+  field.value = text;
+  document.body.append(field);
+  field.select();
+  const ok = document.execCommand('copy');
+  field.remove();
+  if (!ok) throw new Error('clipboard unavailable');
+}
+
 /** The About section: version, licence, source address, and the third-party notices on demand. */
 export class AboutSection {
   readonly root = el('section', { 'aria-labelledby': 's-about' });
@@ -183,6 +246,7 @@ export class AboutSection {
       this.row('panel', t('about.version'), this.version),
       this.row('shield', t('about.license'), el('span', {}, t('about.licenseValue'))),
       this.row('folder', t('about.repo'), this.repo),
+      new ReportRow(host).root,
       el(
         'div',
         { class: 'row' },

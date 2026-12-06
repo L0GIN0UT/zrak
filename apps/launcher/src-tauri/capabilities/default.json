@@ -5,6 +5,7 @@
   "windows": ["main"],
   "permissions": [
     "allow-launch-info",
+    "allow-state-report",
     "allow-bootstrap",
     "allow-settings-get",
     "allow-settings-save",

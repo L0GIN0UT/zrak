@@ -23,7 +23,18 @@ button.tab:focus-visible {
 #theme-host {
   display: none;
 }
+/* The picture must reach the last physical pixel: no margin, no scrollbars, and a background that is
+   the theme's own colour (set from the page) behind the canvas, never transparent. */
+html:has(body.theme-page) {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #000;
+}
 body.theme-page {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
   background: #000;
 }
 body.theme-page #app {
@@ -33,6 +44,16 @@ body.theme-page #theme-host {
   display: block;
   position: fixed;
   inset: 0;
+}
+/* The hidden field of the clipboard fallback. */
+.clip-field {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 #notice {
   position: fixed;

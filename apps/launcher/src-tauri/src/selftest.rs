@@ -362,6 +362,55 @@ fn wallpaper_mode(app: &AppHandle) -> (Value, Value) {
     (wallpaper_report, pointer_report)
 }
 
+/// Puts a wallpaper on every monitor in turn and reads back where its window really is: the
+/// rectangle must be the monitor's, and the client area and the webview must fill it. The numbers
+/// come from the same code as the state report the user can copy. Also shows, per monitor, whether
+/// the cover rule says a window hides it (and which rule).
+fn placement_check(app: &AppHandle) -> Value {
+    let mut rows = Vec::new();
+    let mut all_ok = true;
+    for m in wallpaper::monitors() {
+        if let Err(e) = runs::start_wallpaper(app, THEME, m.index, "selftest") {
+            all_ok = false;
+            rows.push(json!({ "monitor": m.index, "ok": false, "error": e }));
+            continue;
+        }
+        sleep(ms(1200));
+        let report = crate::report::collect(app);
+        let facts = report
+            .wallpapers
+            .iter()
+            .find(|w| w.monitor == Some(m.index));
+        let size = [m.rect[2] - m.rect[0], m.rect[3] - m.rect[1]];
+        let ok = facts.is_some_and(|w| {
+            w.window_rect == Some(m.rect)
+                && w.client_size == Some(size)
+                && w.webview_bounds
+                    .is_none_or(|b| [b[2] - b[0], b[3] - b[1]] == size)
+        });
+        all_ok &= ok;
+        rows.push(json!({
+            "monitor": m.index, "ok": ok, "monitorRect": m.rect, "monitorSize": size,
+            "windowRect": facts.and_then(|w| w.window_rect),
+            "clientSize": facts.and_then(|w| w.client_size),
+            "webviewBounds": facts.and_then(|w| w.webview_bounds),
+            "placementCalls": facts.and_then(|w| w.placement_attempts),
+            "canvasPx": facts.and_then(|w| w.canvas_px),
+            "devicePixelRatio": facts.and_then(|w| w.device_pixel_ratio),
+            "windowDpiAwareness": facts.map(|w| w.window_dpi_awareness),
+            "parentDpiAwareness": facts.map(|w| w.parent_dpi_awareness),
+            "coveredBy": wallpaper::query_covered(m.rect).map(wallpaper::HiddenBy::as_str),
+            "report": crate::report::render(&report),
+        }));
+        let _ = runs::stop_all_wallpapers(app);
+        sleep(ms(300));
+    }
+    json!({
+        "ok": all_ok && !rows.is_empty(), "monitors": rows,
+        "processDpiAwareness": crate::report::collect(app).process_dpi_awareness,
+    })
+}
+
 /// Waits until the tray menu lists `n` wallpaper themes.
 fn tray_wait(n: usize) -> bool {
     wait_for_flag(Duration::from_secs(3), || tray::listed_wallpapers() == n)
@@ -592,6 +641,7 @@ fn run_all(app: &AppHandle) -> Value {
     let pause = pause_resume(app);
     let theme_win = theme_window(app);
     let (wallpaper, pointer) = wallpaper_mode(app);
+    let placement = placement_check(app);
     let audio = audio_samples(app);
     let spectrum = audio_loopback(app);
     let input = input_plumbing(app);
@@ -601,7 +651,8 @@ fn run_all(app: &AppHandle) -> Value {
     let ipc = ipc_probe(app);
     let ff_ok = cancel["ok"] == json!(true) && full["ok"] == json!(true);
     let ok = [
-        &window, &pause, &theme_win, &wallpaper, &pointer, &audio, &spectrum, &input, &load, &ipc,
+        &window, &pause, &theme_win, &wallpaper, &placement, &pointer, &audio, &spectrum, &input,
+        &load, &ipc,
     ]
     .iter()
     .all(|v| v["ok"] == json!(true))
@@ -609,7 +660,7 @@ fn run_all(app: &AppHandle) -> Value {
     json!({
         "ok": ok,
         "totalSeconds": round1(started.elapsed().as_secs_f64()),
-        "windowMode": window, "renderPause": pause, "themeWindow": theme_win, "wallpaperMode": wallpaper, "pointer": pointer,
+        "windowMode": window, "renderPause": pause, "themeWindow": theme_win, "wallpaperMode": wallpaper, "placement": placement, "pointer": pointer,
         "audioMeter": audio, "audioSpectrum": spectrum, "inputPlumbing": input, "sysLoad": load, "ffmpeg": { "ok": ff_ok, "cancel": cancel, "fullEncode": full },
         "ipcProbe": ipc,
     })

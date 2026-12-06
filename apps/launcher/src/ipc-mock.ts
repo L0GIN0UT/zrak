@@ -280,6 +280,8 @@ export function installMock(): void {
           links: e.links ?? null,
         };
       }
+      case 'state_report':
+        return 'Zrak state report\nversion: 0.1.0 (mock)\n';
       case 'about_info':
         return {
           version: '0.1.0',

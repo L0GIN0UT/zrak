@@ -418,6 +418,13 @@ pub(crate) fn start_wallpaper_locked(
         .title("Zrak")
         .inner_size(800.0, 450.0)
         .decorations(false)
+        // No frame shadow (it is a margin the picture does not cover), no transparency, and black
+        // until the page paints: whatever the picture does not reach must not show the wallpaper
+        // underneath.
+        .shadow(false)
+        .transparent(false)
+        .resizable(false)
+        .background_color(tauri::window::Color(0, 0, 0, 255))
         .skip_taskbar(true)
         .focused(false)
         .visible(false)
@@ -438,6 +445,7 @@ pub(crate) fn start_wallpaper_locked(
     if let Err(e) = attached {
         return abort(app, e);
     }
+    wallpaper::sync_webview(&window);
     lifecycle::wait_first_frame(app, &label);
     if let Err(e) = on_main(app, move || wallpaper::show(hwnd_from(raw))).and_then(|r| r) {
         return abort(app, e);

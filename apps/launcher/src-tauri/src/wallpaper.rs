@@ -18,14 +18,19 @@ use serde::Serialize;
 use std::sync::Mutex;
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{
-    GetLastError, SetLastError, HWND, LPARAM, POINT, RECT, WIN32_ERROR, WPARAM,
+    GetLastError, SetLastError, COLORREF, HWND, LPARAM, POINT, RECT, WIN32_ERROR, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MapWindowPoints, MonitorFromPoint, MonitorFromWindow,
-    HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
+    HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_SWITCHDESKTOP,
+};
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::HiDpi::{
+    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -33,13 +38,16 @@ use windows::Win32::UI::Shell::{
 #[cfg(feature = "spike")]
 use windows::Win32::UI::WindowsAndMessaging::EnumChildWindows;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GetAncestor, GetClassNameW, GetDesktopWindow,
-    GetForegroundWindow, GetParent, GetShellWindow, GetWindowLongPtrW, GetWindowRect, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, SendMessageTimeoutW, SetForegroundWindow, SetParent,
-    SetWindowLongPtrW, SetWindowPos, GA_PARENT, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, SMTO_NORMAL,
-    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, WINDOW_LONG_PTR_INDEX, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    EnumWindows, FindWindowExW, FindWindowW, GetAncestor, GetClassNameW, GetClientRect,
+    GetDesktopWindow, GetForegroundWindow, GetLayeredWindowAttributes, GetParent, GetShellWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, SendMessageTimeoutW, SetForegroundWindow, SetParent, SetWindowLongPtrW,
+    SetWindowPos, GA_PARENT, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
+    LWA_ALPHA, LWA_COLORKEY, SET_WINDOW_POS_FLAGS, SMTO_NORMAL, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOW_LONG_PTR_INDEX,
+    WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE,
+    WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::util::{lock, CmdResult};
@@ -87,9 +95,15 @@ impl Styles {
             | WS_SYSMENU.0
             | WS_MINIMIZEBOX.0
             | WS_MAXIMIZEBOX.0;
+        // Edges of any kind would eat pixels at the border of the picture.
+        let edges = WS_EX_APPWINDOW.0
+            | WS_EX_CLIENTEDGE.0
+            | WS_EX_DLGMODALFRAME.0
+            | WS_EX_STATICEDGE.0
+            | WS_EX_WINDOWEDGE.0;
         Self {
             style: (self.style & !drop) | WS_CHILD.0,
-            ex_style: (self.ex_style & !WS_EX_APPWINDOW.0) | WS_EX_TOOLWINDOW.0,
+            ex_style: (self.ex_style & !edges) | WS_EX_TOOLWINDOW.0,
         }
     }
 }
@@ -320,6 +334,195 @@ fn window_rect(hwnd: HWND) -> CmdResult<RECT> {
     Ok(r)
 }
 
+/// Makes the calling thread per-monitor-v2 DPI aware for as long as it lives, so that every
+/// rectangle read or written meanwhile (monitors, window rectangles, `SetWindowPos`) is in the same
+/// physical pixels whatever the process default is. Restores the previous state on drop.
+pub struct PhysicalScope(Option<DPI_AWARENESS_CONTEXT>);
+
+impl PhysicalScope {
+    pub fn enter() -> Self {
+        // SAFETY: plain call; on failure it returns a null context, which is not restored.
+        let old =
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        Self((!old.0.is_null()).then_some(old))
+    }
+}
+
+impl Drop for PhysicalScope {
+    fn drop(&mut self) {
+        if let Some(old) = self.0 {
+            // SAFETY: `old` is the context this thread had before `enter`.
+            let _ = unsafe { SetThreadDpiAwarenessContext(old) };
+        }
+    }
+}
+
+/// Where a wallpaper window was asked to be and where it really is (screen coordinates, physical
+/// pixels). The mismatch, if any, is what the state report shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Placement {
+    pub requested: [i32; 4],
+    pub actual: [i32; 4],
+    /// Width and height of the client area.
+    pub client: [i32; 2],
+    /// `SetWindowPos` calls the placement needed (2 = the first one was corrected).
+    pub attempts: u32,
+    /// Corrections made later, when the window was found off its monitor.
+    pub fixups: u32,
+    #[serde(skip)]
+    stuck: u32,
+}
+
+/// Corrections in a row after which a window that keeps coming out wrong is left alone.
+const MAX_STUCK: u32 = 6;
+
+static PLACEMENTS: Mutex<Vec<(isize, Placement)>> = Mutex::new(Vec::new());
+
+fn record(hwnd: HWND, f: impl FnOnce(Option<Placement>) -> Placement) {
+    let mut all = lock(&PLACEMENTS);
+    all.retain(|(h, _)| is_window(handle(*h)));
+    let key = raw(hwnd);
+    if let Some(slot) = all.iter_mut().find(|(h, _)| *h == key) {
+        slot.1 = f(Some(slot.1));
+    } else {
+        all.push((key, f(None)));
+    }
+}
+
+/// The last placement of a wallpaper window.
+pub fn placement_of(hwnd: HWND) -> Option<Placement> {
+    let key = raw(hwnd);
+    lock(&PLACEMENTS)
+        .iter()
+        .find(|(h, _)| *h == key)
+        .map(|(_, p)| *p)
+}
+
+fn client_size(hwnd: HWND) -> [i32; 2] {
+    let mut r = RECT::default();
+    // SAFETY: `r` is a valid out parameter.
+    if unsafe { GetClientRect(hwnd, &raw mut r) }.is_ok() {
+        [r.right - r.left, r.bottom - r.top]
+    } else {
+        [0, 0]
+    }
+}
+
+/// New `[x, y, width, height]` for a child window that was sent `sent` and came out on screen at
+/// `actual` instead of `target`. Scales by how far screen pixels and window units differ (they do
+/// when the parent lives in another DPI context), so it works at a scale other than 1. Pure.
+fn corrected(sent: [i32; 4], actual: [i32; 4], target: [i32; 4]) -> [i32; 4] {
+    let (aw, ah) = (actual[2] - actual[0], actual[3] - actual[1]);
+    if aw <= 0 || ah <= 0 || sent[2] <= 0 || sent[3] <= 0 {
+        return sent;
+    }
+    let kx = f64::from(sent[2]) / f64::from(aw);
+    let ky = f64::from(sent[3]) / f64::from(ah);
+    #[allow(clippy::cast_possible_truncation)]
+    let scale = |v: i32, k: f64| (f64::from(v) * k).round() as i32;
+    [
+        sent[0] + scale(target[0] - actual[0], kx),
+        sent[1] + scale(target[1] - actual[1], ky),
+        sent[2] + scale((target[2] - target[0]) - aw, kx),
+        sent[3] + scale((target[3] - target[1]) - ah, ky),
+    ]
+}
+
+fn fresh_placement(monitor: [i32; 4], actual: [i32; 4]) -> Placement {
+    Placement {
+        requested: monitor,
+        actual,
+        client: [0, 0],
+        attempts: 0,
+        fixups: 0,
+        stuck: 0,
+    }
+}
+
+/// Whether a shown wallpaper window is off its monitor and still worth correcting.
+pub fn placement_off(hwnd: HWND, monitor: [i32; 4]) -> bool {
+    let _dpi = PhysicalScope::enter();
+    // SAFETY: plain call; an invalid handle yields false.
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        return false;
+    }
+    let Ok(now) = window_rect(hwnd) else {
+        return false;
+    };
+    let actual = rect_arr(&now);
+    let off = actual != monitor;
+    let mut stuck = false;
+    record(hwnd, |old| {
+        let mut p = old.unwrap_or_else(|| fresh_placement(monitor, actual));
+        p.actual = actual;
+        p.requested = monitor;
+        if !off {
+            p.stuck = 0;
+        }
+        stuck = p.stuck >= MAX_STUCK;
+        p
+    });
+    off && !stuck
+}
+
+/// Puts a wallpaper window back on `monitor` (main thread).
+pub fn refit(hwnd: HWND, monitor: [i32; 4]) -> CmdResult<()> {
+    // SAFETY: plain call; a window without a parent yields an error.
+    let parent =
+        unsafe { GetParent(hwnd) }.map_err(|_| "the wallpaper has no parent".to_owned())?;
+    let rect = RECT {
+        left: monitor[0],
+        top: monitor[1],
+        right: monitor[2],
+        bottom: monitor[3],
+    };
+    let result = Win32.place_wallpaper(hwnd, parent, rect, false);
+    record(hwnd, |old| {
+        let mut p = old.unwrap_or_else(|| fresh_placement(monitor, monitor));
+        p.fixups += 1;
+        p.stuck += 1;
+        p
+    });
+    result
+}
+
+/// Makes the webview fill the whole client area of its host window. The webview normally follows
+/// the host by itself; after a programmatic move into the desktop layer this makes sure. Fire and
+/// forget: the work runs on the UI thread.
+pub fn sync_webview(window: &tauri::WebviewWindow) {
+    let Ok(hwnd) = window.hwnd() else { return };
+    let key = raw(hwnd);
+    let _ = window.with_webview(move |pv| {
+        let mut r = RECT::default();
+        // SAFETY: `r` is a valid out parameter; the controller is a live COM object used on its UI
+        // thread (this closure runs there).
+        unsafe {
+            if GetClientRect(handle(key), &raw mut r).is_ok() && r.right > 0 && r.bottom > 0 {
+                let controller = pv.controller();
+                let _ = controller.SetBounds(r);
+                let _ = controller.NotifyParentWindowPositionChanged();
+            }
+        }
+    });
+}
+
+/// The webview's bounds inside its host window, `[left, top, right, bottom]` (None: unknown).
+pub fn webview_bounds(window: &tauri::WebviewWindow) -> Option<[i32; 4]> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    window
+        .with_webview(move |pv| {
+            let mut b = RECT::default();
+            // SAFETY: `b` is a valid out parameter; the controller is a live COM object used on
+            // its UI thread.
+            if unsafe { pv.controller().Bounds(&raw mut b) }.is_ok() {
+                let _ = tx.send(rect_arr(&b));
+            }
+        })
+        .ok()?;
+    rx.recv_timeout(std::time::Duration::from_millis(800)).ok()
+}
+
 pub fn is_window(hwnd: HWND) -> bool {
     // SAFETY: plain call; any handle value is acceptable and an invalid one yields false.
     unsafe { IsWindow(Some(hwnd)) }.as_bool()
@@ -371,43 +574,138 @@ fn layout_target(progman: HWND) -> (HWND, Layout) {
     pick_target(progman, None, sibling)
 }
 
-/// What the foreground window looks like, reduced to the facts the pause rule needs. Nothing about
-/// which application it is.
+/// One top-level window, reduced to the facts the cover rule needs: where it is and what kind of
+/// window it is. Never its title, never which program it belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Foreground {
-    /// The desktop, the shell or the taskbar itself: clicking the desktop makes one of them the
-    /// foreground window, and none of them hides it.
-    pub is_shell: bool,
-    pub is_own: bool,
+pub struct TopWindow {
+    /// Screen rectangle `[left, top, right, bottom]`, physical pixels.
+    pub rect: [i32; 4],
     pub visible: bool,
+    pub minimized: bool,
+    /// Hidden by DWM (another virtual desktop, a suspended app): visible by style, not on screen.
+    pub cloaked: bool,
+    /// The desktop, the shell or the taskbar.
+    pub is_shell: bool,
+    /// A window of this very program (the launcher, a wallpaper).
+    pub is_own: bool,
     pub maximized: bool,
-    /// Sits on the monitor the wallpaper is shown on.
-    pub on_wallpaper_monitor: bool,
+    /// `WS_EX_TOOLWINDOW`.
+    pub tool: bool,
+    /// `WS_EX_TRANSPARENT`: mouse clicks fall through it, the mark of an overlay.
+    pub click_through: bool,
+    /// `WS_EX_NOACTIVATE`: never takes the focus; overlays and on-screen helpers.
+    pub no_activate: bool,
+    /// Layered with a colour key or (almost) zero opacity, or per-pixel alpha: you see through it.
+    pub see_through: bool,
 }
 
-/// Everything that can hide the desktop, as read from the system.
+/// Why a monitor counts as covered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoverRule {
+    /// A maximised window of another program fills the monitor (the taskbar may stay visible).
+    Maximized,
+    /// A window without a frame fills the whole monitor (a game, a video, a slideshow).
+    FullScreen,
+}
+
+impl CoverRule {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Maximized => "maximised window",
+            Self::FullScreen => "full-screen window",
+        }
+    }
+}
+
+/// Why nobody can see a wallpaper right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HiddenBy {
+    SessionLocked,
+    DisplayOff,
+    Covered(CoverRule),
+}
+
+impl HiddenBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SessionLocked => "session locked",
+            Self::DisplayOff => "display off",
+            Self::Covered(rule) => rule.as_str(),
+        }
+    }
+}
+
+/// A maximised window must fill at least this much of the monitor (the taskbar takes the rest).
+const MAXIMIZED_FILL: f64 = 0.85;
+/// A window that is not maximised must fill at least this much to count as full-screen.
+const FULLSCREEN_FILL: f64 = 0.97;
+/// Windows covering less than this share of the monitor are not even looked at.
+const RELEVANT_FILL: f64 = 0.5;
+
+fn area(r: [i32; 4]) -> i64 {
+    i64::from((r[2] - r[0]).max(0)) * i64::from((r[3] - r[1]).max(0))
+}
+
+/// The part of `r` that lies on `monitor`.
+fn clip(r: [i32; 4], monitor: [i32; 4]) -> [i32; 4] {
+    [
+        r[0].max(monitor[0]),
+        r[1].max(monitor[1]),
+        r[2].min(monitor[2]),
+        r[3].min(monitor[3]),
+    ]
+}
+
+/// The share (0..=1) of `monitor` that window rectangle `r` covers.
+fn fill_of(r: [i32; 4], monitor: [i32; 4]) -> f64 {
+    let whole = area(monitor);
+    if whole == 0 {
+        return 0.0;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let share = area(clip(r, monitor)) as f64 / whole as f64;
+    share
+}
+
+/// Whether the monitor's picture is hidden by one of `windows` (every top-level window, any order).
+/// Minimised, hidden, cloaked, shell, own and overlay windows never count; of the rest a window
+/// counts when it fills the monitor: maximised (`MAXIMIZED_FILL`) or frameless full-screen
+/// (`FULLSCREEN_FILL`). Windows on other monitors do not reach this monitor's rectangle. Pure.
+pub fn covering_rule(monitor: [i32; 4], windows: &[TopWindow]) -> Option<CoverRule> {
+    windows.iter().find_map(|w| {
+        let overlay = w.tool || w.click_through || w.no_activate || w.see_through;
+        if !w.visible || w.minimized || w.cloaked || w.is_shell || w.is_own || overlay {
+            return None;
+        }
+        let fill = fill_of(w.rect, monitor);
+        if w.maximized && fill >= MAXIMIZED_FILL {
+            Some(CoverRule::Maximized)
+        } else if fill >= FULLSCREEN_FILL {
+            Some(CoverRule::FullScreen)
+        } else {
+            None
+        }
+    })
+}
+
+/// Everything that can hide one wallpaper, as read from the system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DesktopFacts {
-    /// Full-screen game, presentation mode or another "busy" shell state.
-    pub shell_busy: bool,
-    pub foreground: Option<Foreground>,
+    /// The rule that says a window covers this wallpaper's monitor, if any.
+    pub covering: Option<CoverRule>,
     pub session_locked: bool,
     pub display_off: bool,
 }
 
-/// A maximised, visible foreground window of some other application on the wallpaper's monitor.
-fn foreground_covers_desktop(fg: Option<Foreground>) -> bool {
-    fg.is_some_and(|f| {
-        !f.is_shell && !f.is_own && f.visible && f.maximized && f.on_wallpaper_monitor
-    })
-}
-
-/// Whether the wallpaper should stop rendering. Pure: the decision is tested without a desktop.
-pub fn desktop_hidden(facts: &DesktopFacts) -> bool {
-    facts.shell_busy
-        || facts.session_locked
-        || facts.display_off
-        || foreground_covers_desktop(facts.foreground)
+/// Whether, and why, the wallpaper should stop rendering. Pure: tested without a desktop.
+pub fn desktop_hidden(facts: &DesktopFacts) -> Option<HiddenBy> {
+    if facts.session_locked {
+        Some(HiddenBy::SessionLocked)
+    } else if facts.display_off {
+        Some(HiddenBy::DisplayOff)
+    } else {
+        facts.covering.map(HiddenBy::Covered)
+    }
 }
 
 /// Classes of the desktop and the taskbar. Only these are compared against; the class of any other
@@ -419,40 +717,112 @@ fn is_shell_class(class: &str) -> bool {
     )
 }
 
-fn shell_is_busy() -> bool {
+/// What the shell thinks of the user's state, as a name, for the state report only. It is global
+/// (it cannot say which monitor), so it never decides anything.
+pub fn shell_state_name() -> &'static str {
     // SAFETY: no arguments; returns the shell's notification state.
-    let state = unsafe { SHQueryUserNotificationState() };
-    matches!(
-        state,
-        Ok(s) if s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE
-    )
+    match unsafe { SHQueryUserNotificationState() } {
+        Ok(s) if s == QUNS_BUSY => "busy",
+        Ok(s) if s == QUNS_RUNNING_D3D_FULL_SCREEN => "d3d-full-screen",
+        Ok(s) if s == QUNS_PRESENTATION_MODE => "presentation",
+        Ok(_) => "normal",
+        Err(_) => "unknown",
+    }
 }
 
-/// The foreground window's state (never its title or its process).
-fn foreground_facts(own: HWND) -> Option<Foreground> {
-    // SAFETY: plain call; a null result means "no foreground window".
-    let fg = unsafe { GetForegroundWindow() };
-    if fg.is_invalid() {
-        return None;
+/// Enumeration state for [`top_windows`].
+struct Collect {
+    monitor: [i32; 4],
+    own_pid: u32,
+    out: Vec<TopWindow>,
+}
+
+unsafe extern "system" fn collect_top(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: `lparam` is the address of the `Collect` that `top_windows` keeps alive for the whole
+    // (synchronous) EnumWindows call.
+    let c = unsafe { &mut *(lparam.0 as *mut Collect) };
+    // Cheapest checks first: most of the windows are hidden or nowhere near the monitor.
+    // SAFETY: plain calls with a handle that may vanish meanwhile (they then report false / fail).
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        return BOOL(1);
     }
-    // SAFETY: plain calls with a handle that may have vanished meanwhile (they then report false /
-    // a null monitor).
-    let (visible, maximized, monitor) = unsafe {
+    let mut r = RECT::default();
+    // SAFETY: `r` is a valid out parameter.
+    if unsafe { GetWindowRect(hwnd, &raw mut r) }.is_err() {
+        return BOOL(1);
+    }
+    let rect = rect_arr(&r);
+    if fill_of(rect, c.monitor) < RELEVANT_FILL {
+        return BOOL(1);
+    }
+    // SAFETY: plain calls with a valid handle; the cast keeps the 32 style bits.
+    let (style, ex) = unsafe {
         (
-            IsWindowVisible(fg).as_bool(),
-            IsZoomed(fg).as_bool(),
-            MonitorFromWindow(fg, MONITOR_DEFAULTTONULL),
+            GetWindowLongPtrW(hwnd, GWL_STYLE) as u32,
+            GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32,
         )
     };
-    Some(Foreground {
-        is_shell: is_shell_class(&class_of(fg)),
-        is_own: fg == own,
-        visible,
-        maximized,
-        // SAFETY: plain call; the own window may be a desktop child, which has a monitor too.
-        on_wallpaper_monitor: !monitor.is_invalid()
-            && monitor == unsafe { MonitorFromWindow(own, MONITOR_DEFAULTTOPRIMARY) },
-    })
+    let mut cloaked = 0u32;
+    // SAFETY: `cloaked` is a valid 4-byte out parameter, as DWMWA_CLOAKED requires.
+    let _ = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a valid out parameter.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+    let see_through = ex & WS_EX_LAYERED.0 != 0 && layered_see_through(hwnd);
+    c.out.push(TopWindow {
+        rect,
+        visible: true,
+        // SAFETY: plain call; an invalid handle yields false.
+        minimized: unsafe { IsIconic(hwnd) }.as_bool(),
+        cloaked: cloaked != 0,
+        is_shell: is_shell_class(&class_of(hwnd)),
+        is_own: pid == c.own_pid,
+        maximized: style & WS_MAXIMIZE.0 != 0,
+        tool: ex & WS_EX_TOOLWINDOW.0 != 0,
+        click_through: ex & WS_EX_TRANSPARENT.0 != 0,
+        no_activate: ex & WS_EX_NOACTIVATE.0 != 0,
+        see_through,
+    });
+    BOOL(1)
+}
+
+/// A layered window you can see through: a colour key, (almost) no opacity, or per-pixel alpha
+/// (then the attributes cannot be read at all).
+fn layered_see_through(hwnd: HWND) -> bool {
+    let (mut key, mut alpha, mut flags) = (COLORREF(0), 0u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+    // SAFETY: the three out parameters are valid for the call.
+    let read = unsafe {
+        GetLayeredWindowAttributes(
+            hwnd,
+            Some(&raw mut key),
+            Some(&raw mut alpha),
+            Some(&raw mut flags),
+        )
+    };
+    match read {
+        Err(_) => true,
+        Ok(()) => flags.0 & LWA_COLORKEY.0 != 0 || (flags.0 & LWA_ALPHA.0 != 0 && alpha < 16),
+    }
+}
+
+/// The top-level windows that cover at least half of `monitor` (everything else cannot hide it).
+pub fn top_windows(monitor: [i32; 4]) -> Vec<TopWindow> {
+    let mut c = Collect {
+        monitor,
+        // SAFETY: plain call, no arguments.
+        own_pid: unsafe { GetCurrentProcessId() },
+        out: Vec::new(),
+    };
+    // SAFETY: the callback only dereferences `lparam` as the `Collect` that outlives the call.
+    let _ = unsafe { EnumWindows(Some(collect_top), LPARAM(&raw mut c as isize)) };
+    c.out
 }
 
 /// True while the session is locked or another secure desktop (UAC prompt, sign-in screen) has the
@@ -489,11 +859,12 @@ pub fn focus_level() -> f32 {
     focus_value(Some(&class_of(fg)))
 }
 
-/// True when nobody can see the desktop wallpaper of `own` right now.
-pub fn query_covered(own: HWND) -> bool {
+/// Why nobody can see the wallpaper that fills `monitor` (screen rectangle), if that is so. Per
+/// monitor: a full-screen window on another monitor, or none at all, never hides this one.
+pub fn query_covered(monitor: [i32; 4]) -> Option<HiddenBy> {
+    let _dpi = PhysicalScope::enter();
     desktop_hidden(&DesktopFacts {
-        shell_busy: shell_is_busy(),
-        foreground: foreground_facts(own),
+        covering: covering_rule(monitor, &top_windows(monitor)),
         session_locked: session_locked(),
         display_off: crate::shellwatch::display_off(),
     })
@@ -538,7 +909,7 @@ pub fn inspect(hwnd: HWND, attached: bool, layout: Option<Layout>) -> CmdResult<
         rect: rect_arr(&rect),
         monitor_rect: rect_arr(&monitor),
         sized_to_monitor: rect_arr(&rect) == rect_arr(&monitor),
-        desktop_covered: query_covered(hwnd),
+        desktop_covered: query_covered(rect_arr(&monitor)).is_some(),
     })
 }
 
@@ -603,6 +974,13 @@ fn set_both(
         });
     }
     Ok(())
+}
+
+/// `SetWindowPos` for a wallpaper child, at the bottom of its parent's z-order.
+fn set_pos(hwnd: HWND, at: [i32; 4], flags: SET_WINDOW_POS_FLAGS) -> CmdResult<()> {
+    // SAFETY: valid window handle; the flags only move, resize and show.
+    unsafe { SetWindowPos(hwnd, Some(HWND_BOTTOM), at[0], at[1], at[2], at[3], flags) }
+        .map_err(|e| format!("SetWindowPos failed: {e}"))
 }
 
 impl Shell for Win32 {
@@ -688,6 +1066,9 @@ impl Shell for Win32 {
         monitor: RECT,
         show: bool,
     ) -> CmdResult<()> {
+        // Everything below is in physical pixels, whatever the process default is.
+        let _dpi = PhysicalScope::enter();
+        let target = rect_arr(&monitor);
         // Position in the parent's client coordinates.
         let mut origin = [POINT {
             x: monitor.left,
@@ -700,19 +1081,32 @@ impl Shell for Win32 {
         if show {
             flags |= SWP_SHOWWINDOW;
         }
-        // SAFETY: valid window handles; the flags only move, resize and show.
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                Some(HWND_BOTTOM),
-                o.x,
-                o.y,
-                monitor.right - monitor.left,
-                monitor.bottom - monitor.top,
-                flags,
-            )
+        let mut sent = [
+            o.x,
+            o.y,
+            monitor.right - monitor.left,
+            monitor.bottom - monitor.top,
+        ];
+        set_pos(hwnd, sent, flags)?;
+        let mut attempts = 1;
+        let mut actual = window_rect(hwnd).map_or(target, |r| rect_arr(&r));
+        if actual != target {
+            // Came out elsewhere (another DPI context between the parent and us, a frame, a handler
+            // that resized the window): once more, corrected by the difference that was read back.
+            sent = corrected(sent, actual, target);
+            set_pos(hwnd, sent, flags)?;
+            attempts = 2;
+            actual = window_rect(hwnd).map_or(target, |r| rect_arr(&r));
         }
-        .map_err(|e| format!("SetWindowPos failed: {e}"))
+        record(hwnd, |old| Placement {
+            requested: target,
+            actual,
+            client: client_size(hwnd),
+            attempts,
+            fixups: old.map_or(0, |p| p.fixups),
+            stuck: old.map_or(0, |p| p.stuck),
+        });
+        Ok(())
     }
 
     fn place_window(&self, hwnd: HWND, rect: RECT, show: bool) -> CmdResult<()> {
@@ -1137,22 +1531,98 @@ mod tests {
         assert_eq!(pick_target(1, None, None), (1, Layout::ProgmanDirect));
     }
 
-    fn fg(f: impl FnOnce(&mut Foreground)) -> Foreground {
-        let mut v = Foreground {
+    const M1: [i32; 4] = [0, 0, 1920, 1080];
+    /// A portrait monitor to the right of the first one.
+    const M2: [i32; 4] = [1920, -420, 3000, 1500];
+
+    /// A frameless window on `rect` that counts as an ordinary application window.
+    fn top(rect: [i32; 4], f: impl FnOnce(&mut TopWindow)) -> TopWindow {
+        let mut w = TopWindow {
+            rect,
+            visible: true,
+            minimized: false,
+            cloaked: false,
             is_shell: false,
             is_own: false,
-            visible: true,
-            maximized: true,
-            on_wallpaper_monitor: true,
+            maximized: false,
+            tool: false,
+            click_through: false,
+            no_activate: false,
+            see_through: false,
         };
-        f(&mut v);
-        v
+        f(&mut w);
+        w
+    }
+
+    #[test]
+    fn a_maximised_window_covers_its_monitor_and_only_that_one() {
+        // Maximised windows reach a little past the monitor and leave the taskbar free.
+        let on_first = top([-8, -8, 1928, 1032], |w| w.maximized = true);
+        assert_eq!(covering_rule(M1, &[on_first]), Some(CoverRule::Maximized));
+        assert_eq!(
+            covering_rule(M2, &[on_first]),
+            None,
+            "the other monitor is free"
+        );
+    }
+
+    #[test]
+    fn a_borderless_full_screen_window_covers_its_monitor() {
+        let game = top(M2, |_| {});
+        assert_eq!(covering_rule(M2, &[game]), Some(CoverRule::FullScreen));
+        assert_eq!(covering_rule(M1, &[game]), None);
+        // Not quite the whole monitor and not maximised: just a big window.
+        let big = top([0, 0, 1800, 1000], |_| {});
+        assert_eq!(covering_rule(M1, &[big]), None);
+    }
+
+    #[test]
+    fn two_monitors_one_covered() {
+        let all = [
+            top([100, 100, 900, 700], |_| {}), // a small window on the first
+            top(M2, |_| {}),                   // full-screen on the second
+        ];
+        assert_eq!(covering_rule(M1, &all), None);
+        assert_eq!(covering_rule(M2, &all), Some(CoverRule::FullScreen));
+    }
+
+    #[test]
+    fn windows_that_cannot_hide_the_desktop_are_ignored() {
+        let cases: [(&str, TopWindow); 9] = [
+            (
+                "minimised",
+                top(M1, |w| {
+                    w.maximized = true;
+                    w.minimized = true;
+                }),
+            ),
+            ("hidden", top(M1, |w| w.visible = false)),
+            ("cloaked", top(M1, |w| w.cloaked = true)),
+            ("shell", top(M1, |w| w.is_shell = true)),
+            ("own", top(M1, |w| w.is_own = true)),
+            ("tool window", top(M1, |w| w.tool = true)),
+            ("click-through overlay", top(M1, |w| w.click_through = true)),
+            ("no-activate overlay", top(M1, |w| w.no_activate = true)),
+            ("see-through layered", top(M1, |w| w.see_through = true)),
+        ];
+        for (what, w) in cases {
+            assert_eq!(covering_rule(M1, &[w]), None, "{what}");
+        }
+        // ... but an ordinary one behind a pile of overlays still counts.
+        let mut pile: Vec<TopWindow> = cases.iter().map(|(_, w)| *w).collect();
+        pile.push(top(M1, |_| {}));
+        assert_eq!(covering_rule(M1, &pile), Some(CoverRule::FullScreen));
+    }
+
+    #[test]
+    fn an_empty_monitor_rectangle_is_never_covered() {
+        assert_eq!(covering_rule([0, 0, 0, 0], &[top(M1, |_| {})]), None);
+        assert_eq!(covering_rule(M1, &[]), None);
     }
 
     fn quiet() -> DesktopFacts {
         DesktopFacts {
-            shell_busy: false,
-            foreground: Some(fg(|f| f.maximized = false)),
+            covering: None,
             session_locked: false,
             display_off: false,
         }
@@ -1160,55 +1630,62 @@ mod tests {
 
     #[test]
     fn the_desktop_is_visible_when_nothing_hides_it() {
-        assert!(!desktop_hidden(&quiet()));
-        let none = DesktopFacts {
-            foreground: None,
-            ..quiet()
-        };
-        assert!(!desktop_hidden(&none), "no foreground window: visible");
+        assert_eq!(desktop_hidden(&quiet()), None);
     }
 
     #[test]
-    fn a_maximised_foreground_window_on_the_wallpaper_monitor_hides_the_desktop() {
+    fn a_covering_window_a_locked_session_or_a_dark_display_hide_the_desktop() {
         let covered = DesktopFacts {
-            foreground: Some(fg(|_| {})),
+            covering: Some(CoverRule::Maximized),
             ..quiet()
         };
-        assert!(desktop_hidden(&covered));
-        // ... and stops hiding it as soon as that is no longer true.
-        for not_covering in [
-            fg(|f| f.maximized = false),
-            fg(|f| f.on_wallpaper_monitor = false),
-            fg(|f| f.visible = false),
-            fg(|f| f.is_shell = true),
-            fg(|f| f.is_own = true),
-        ] {
-            let facts = DesktopFacts {
-                foreground: Some(not_covering),
-                ..quiet()
-            };
-            assert!(!desktop_hidden(&facts), "{not_covering:?}");
-        }
+        assert_eq!(
+            desktop_hidden(&covered),
+            Some(HiddenBy::Covered(CoverRule::Maximized))
+        );
+        let locked = DesktopFacts {
+            session_locked: true,
+            ..quiet()
+        };
+        assert_eq!(desktop_hidden(&locked), Some(HiddenBy::SessionLocked));
+        let dark = DesktopFacts {
+            display_off: true,
+            ..quiet()
+        };
+        assert_eq!(desktop_hidden(&dark), Some(HiddenBy::DisplayOff));
     }
 
     #[test]
-    fn a_locked_session_a_dark_display_or_a_busy_shell_hide_the_desktop() {
-        for facts in [
-            DesktopFacts {
-                session_locked: true,
-                ..quiet()
-            },
-            DesktopFacts {
-                display_off: true,
-                ..quiet()
-            },
-            DesktopFacts {
-                shell_busy: true,
-                ..quiet()
-            },
-        ] {
-            assert!(desktop_hidden(&facts), "{facts:?}");
+    fn a_correction_lands_the_window_on_the_target() {
+        // Sent 1920x1080 at (0, 0); it came out 8 px short at the right and the bottom, 4 px down.
+        let sent = [0, 0, 1920, 1080];
+        let actual = [0, 4, 1912, 1072];
+        let target = [0, 0, 1920, 1080];
+        assert_eq!(corrected(sent, actual, target), [0, -4, 1928, 1092]);
+        // Window units are 1.25 times the screen pixels (another DPI context between the parent
+        // and the window): the correction is scaled the same way.
+        let sent = [0, 0, 2400, 1350];
+        let actual = [0, 0, 1920, 1080];
+        assert_eq!(
+            corrected(sent, [8, 0, 1928, 1080], [0, 0, 1920, 1080]),
+            [-10, 0, 2400, 1350]
+        );
+        assert_eq!(corrected(sent, actual, actual), sent);
+        // Nothing to go on: unchanged.
+        assert_eq!(corrected(sent, [0, 0, 0, 0], target), sent);
+    }
+
+    #[test]
+    fn wallpaper_styles_drop_every_edge() {
+        let w = Styles {
+            style: WS_POPUP.0,
+            ex_style: WS_EX_CLIENTEDGE.0 | WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0,
         }
+        .for_wallpaper();
+        assert_eq!(
+            w.ex_style & (WS_EX_CLIENTEDGE.0 | WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0),
+            0
+        );
     }
 
     #[test]

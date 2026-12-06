@@ -75,6 +75,70 @@ describe('mapPointer', () => {
   });
 });
 
+describe('mapPointer on any aspect ratio', () => {
+  // A wide picture (cells 6x9, 168x74 grid = 1008x666) on a landscape and on a portrait monitor.
+  const grid = (w: number, h: number): GridRect => {
+    // Integer cells of 0.7 aspect, as the engine lays them out: the largest grid that fits.
+    const cellH = Math.floor(Math.min(h / 74, w / (168 * 0.7)));
+    const cellW = Math.round(cellH * 0.7);
+    return {
+      originX: Math.floor((w - 168 * cellW) / 2),
+      originY: Math.floor((h - 74 * cellH) / 2),
+      width: 168 * cellW,
+      height: 74 * cellH,
+    };
+  };
+  const cl = (w: number, h: number) => ({ x: 0, y: 0, width: w, height: h });
+  const map = (w: number, h: number, x: number, y: number) =>
+    mapPointer({ x, y, client: cl(w, h) }, { width: w, height: h }, grid(w, h));
+
+  it('landscape: the window edge is the plain linear value (nothing is reshaped)', () => {
+    const g = grid(1920, 1080);
+    const half = g.width / 2;
+    expect(map(1920, 1080, 0, 540)?.x).toBeCloseTo((0 - g.originX - half) / half, 9);
+    expect(Math.abs(map(1920, 1080, 0, 540)?.x ?? 9)).toBeLessThan(1.5);
+  });
+
+  it('portrait: the top and the bottom of the window both still move the gaze', () => {
+    const top = map(1080, 1920, 540, 0)?.y ?? 0;
+    const nearTop = map(1080, 1920, 540, 400)?.y ?? 0;
+    const bottom = map(1080, 1920, 540, 1920)?.y ?? 0;
+    expect(top).toBeCloseTo(-1.5, 9); // the window edge lands on the reach of the themes
+    expect(bottom).toBeCloseTo(1.5, 9);
+    expect(nearTop).toBeGreaterThan(top);
+    expect(nearTop).toBeLessThan(-1);
+    // inside the picture the value is exact
+    const g = grid(1080, 1920);
+    expect(map(1080, 1920, 540, 960)?.y).toBeCloseTo(0, 1);
+    expect(map(1080, 1920, 540, g.originY)?.y).toBeCloseTo(-1, 9);
+    // and it keeps growing past the window (another monitor), monotonic
+    expect(map(1080, 1920, 540, -500)?.y ?? 0).toBeLessThan(top);
+  });
+
+  it('portrait: no step at the picture edge (continuous)', () => {
+    const edge = grid(1080, 1920).originY;
+    const a = map(1080, 1920, 540, edge - 0.001)?.y ?? 0;
+    const b = map(1080, 1920, 540, edge + 0.001)?.y ?? 0;
+    expect(Math.abs(a - b)).toBeLessThan(0.001);
+  });
+
+  it('a zone tile (canvas inside the window) follows over its whole height', () => {
+    // A 540x960 tile at (1080, 0) of a 3000x1000-client window; the picture is a wide strip in it.
+    const tile = { left: 1080, top: 0, width: 540, height: 960 };
+    const strip: GridRect = { originX: 0, originY: 300, width: 540, height: 360 };
+    const at2 = (y: number) =>
+      mapPointer(
+        { x: 1350, y, client: { x: 0, y: 0, width: 3000, height: 1000 } },
+        { width: 540, height: 960 },
+        strip,
+        tile,
+      );
+    expect(at2(480)?.y).toBeCloseTo(0, 9);
+    expect(at2(0)?.y).toBeCloseTo(-1.5, 9);
+    expect(at2(960)?.y).toBeCloseTo(1.5, 9);
+  });
+});
+
 describe('ClickCounter', () => {
   it('counts one press per rising edge', () => {
     const c = new ClickCounter();

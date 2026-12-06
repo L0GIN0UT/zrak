@@ -230,7 +230,10 @@ fn recover_one(app: &AppHandle, run: &std::sync::Arc<Run>, force: bool) -> CmdRe
     })
     .and_then(|r| r);
     match result {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            wallpaper::sync_webview(&window);
+            Ok(())
+        }
         Err(e) if e == WINDOW_GONE => recreate(app, run),
         Err(e) => Err(e),
     }
@@ -293,33 +296,43 @@ fn system_pause(away: bool, saver: Saver, is_wallpaper: bool) -> bool {
     away || (is_wallpaper && saver.stopped)
 }
 
-/// Whether nobody can see window `label` right now. `away`: the session is locked or the display
-/// is off.
-fn window_paused(
+/// Why nobody can see window `label` right now (`None`: somebody can). `away`: the session is
+/// locked or the display is off. A wallpaper is covered only by a window on ITS monitor.
+pub fn pause_reason(
     app: &AppHandle,
     label: &str,
     window: &tauri::WebviewWindow,
     away: bool,
     saver: Saver,
-) -> bool {
-    let Ok(hwnd) = window.hwnd() else {
-        return false;
-    };
+) -> Option<&'static str> {
+    let hwnd = window.hwnd().ok()?;
     if !wallpaper::is_window(hwnd) {
-        return false;
+        return None;
     }
-    let wallpaper_run = app
-        .state::<Runs>()
-        .by_label(label)
+    let run = app.state::<Runs>().by_label(label);
+    let wallpaper_run = run
+        .as_ref()
         .is_some_and(|r| r.kind == RunKind::Wallpaper && wallpaper::is_attached(&r.wp));
-    if system_pause(away, saver, wallpaper_run) || wallpaper::is_minimized(hwnd) {
-        return true;
+    if system_pause(away, saver, wallpaper_run) {
+        return Some(if away {
+            "session locked or display off"
+        } else {
+            "battery saver"
+        });
+    }
+    if wallpaper::is_minimized(hwnd) {
+        return Some("window minimised");
     }
     if label == "main" {
-        return LAUNCHER_HIDDEN.load(Ordering::Relaxed);
+        return LAUNCHER_HIDDEN
+            .load(Ordering::Relaxed)
+            .then_some("launcher hidden in the tray");
     }
-    let covers = app.state::<Switches>().pause_covered();
-    wallpaper_run && covers && wallpaper::query_covered(hwnd)
+    if !wallpaper_run || !app.state::<Switches>().pause_covered() {
+        return None;
+    }
+    let monitor = run?.place()?.rect;
+    wallpaper::query_covered(monitor).map(wallpaper::HiddenBy::as_str)
 }
 
 /// Tells a page what the battery saver does (constant script, integers only).
@@ -524,11 +537,15 @@ fn replace_wallpaper(app: &AppHandle, run: &std::sync::Arc<Run>, index: u32) -> 
     };
     let raw = hwnd.0 as isize;
     let r = std::sync::Arc::clone(run);
-    on_main(app, move || {
+    let done = on_main(app, move || {
         wallpaper::retarget(&r.wp, hwnd_from(raw), index)
     })
     .and_then(|r| r)
-    .is_ok()
+    .is_ok();
+    if done {
+        wallpaper::sync_webview(&window);
+    }
+    done
 }
 
 fn stop_lost(app: &AppHandle, run: &Run, monitor: u32) {
@@ -539,6 +556,27 @@ fn stop_lost(app: &AppHandle, run: &Run, monitor: u32) {
             "type": "monitor-lost", "themeId": run.theme_id, "monitor": monitor,
         }),
     );
+}
+
+/// A wallpaper window must fill its monitor exactly. When it does not (something resized it: a DPI
+/// change handler, the shell, another tool), it is put back and its webview told to fill it.
+fn keep_wallpapers_on_monitors(app: &AppHandle) {
+    for run in app.state::<Runs>().wallpapers() {
+        let Some(place) = run.place() else { continue };
+        let Some(window) = app.get_webview_window(&run.label) else {
+            continue;
+        };
+        let Ok(hwnd) = window.hwnd() else { continue };
+        if !wallpaper::is_attached(&run.wp) || !wallpaper::placement_off(hwnd, place.rect) {
+            continue;
+        }
+        let (raw, rect) = (hwnd.0 as isize, place.rect);
+        let fixed = on_main(app, move || wallpaper::refit(hwnd_from(raw), rect)).and_then(|r| r);
+        match fixed {
+            Ok(()) => wallpaper::sync_webview(&window),
+            Err(e) => eprintln!("asci-launcher: wallpaper placement not corrected: {e}"),
+        }
+    }
 }
 
 /// Watches whether anybody can see each window (and tells its page), and whether a monitor went.
@@ -553,6 +591,8 @@ pub fn spawn_monitor(app: AppHandle) {
                 std::collections::HashMap::new();
             let (mut tick, mut prev_ms, mut was_away) = (0u32, 0u64, false);
             power::refresh();
+            // Monitor and window rectangles of this thread are physical pixels, like the placement's.
+            let _dpi = wallpaper::PhysicalScope::enter();
             loop {
                 std::thread::sleep(MONITOR_PERIOD);
                 let now_ms = crate::util::epoch_ms();
@@ -575,13 +615,14 @@ pub fn spawn_monitor(app: AppHandle) {
                     switches.battery_stop_below(),
                 );
                 reconcile_monitors(&app, &mut lost_before, false);
+                keep_wallpapers_on_monitors(&app);
                 let windows = app.webview_windows();
                 last.retain(|label, _| windows.contains_key(label));
                 power_sent.retain(|label, _| windows.contains_key(label));
                 for (label, window) in &windows {
                     let Ok(hwnd) = window.hwnd() else { continue };
                     let raw = hwnd.0 as isize;
-                    let paused = window_paused(&app, label, window, away, saver);
+                    let paused = pause_reason(&app, label, window, away, saver).is_some();
                     if power_tick || power_sent.get(label) != Some(&(raw, saver)) {
                         tell_power(window, saver);
                         power_sent.insert(label.clone(), (raw, saver));

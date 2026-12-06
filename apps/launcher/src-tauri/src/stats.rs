@@ -26,6 +26,11 @@ pub struct PageReport {
     pub rows: u32,
     pub device_pixel_ratio: f64,
     pub gpu: String,
+    /// The page's own size in CSS pixels (what the webview really gives it).
+    #[serde(default)]
+    pub inner_width: u32,
+    #[serde(default)]
+    pub inner_height: u32,
     /// Wall-clock time (ms since the Unix epoch) of the first drawn frame.
     pub first_frame_epoch_ms: Option<f64>,
 }

@@ -31,6 +31,7 @@ mod player;
 mod pointer;
 mod power;
 mod quit_signal;
+mod report;
 mod runs;
 #[cfg(feature = "spike")]
 mod selftest;
@@ -213,6 +214,7 @@ pub fn run() {
         updater::updater_check,
         updater::updater_install,
         about::about_info,
+        report::state_report,
         convert_check::convcheck_spec,
         convert_check::convcheck_source,
         convert_check::convcheck_output,
@@ -303,6 +305,7 @@ pub fn run() {
         updater::updater_check,
         updater::updater_install,
         about::about_info,
+        report::state_report,
         commands::ffmpeg_cancel,
         commands::ffmpeg_status,
     ]);

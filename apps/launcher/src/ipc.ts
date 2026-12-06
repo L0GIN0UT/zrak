@@ -69,6 +69,9 @@ export interface StatsReport {
   rows: number;
   devicePixelRatio: number;
   gpu: string;
+  /** The page's own size in CSS pixels (what the webview really gives it). */
+  innerWidth?: number;
+  innerHeight?: number;
   /** Wall-clock time (ms since the Unix epoch) of the first drawn frame. */
   firstFrameEpochMs: number | null;
 }
@@ -603,6 +606,9 @@ export interface AboutInfo {
 }
 
 export const aboutInfo = (): Promise<AboutInfo> => invoke<AboutInfo>('about_info');
+
+/** Plain text about this PC's displays and wallpaper windows (geometry and numbers only). */
+export const stateReport = (): Promise<string> => invoke<string>('state_report');
 
 /** What the scene of a player is doing (`running`, `failed: ...`); only checks read it. */
 export const playerStatus = (scene: string): Promise<void> =>

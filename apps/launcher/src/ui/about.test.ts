@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setLanguage } from '../copy';
 import type { UpdaterInfo } from '../ipc';
-import { installText, updateView } from './about';
+import { installText, updateView, writeClipboard } from './about';
 
 const idle = { checking: false, installing: false, failure: null } as const;
 const info = (state: UpdaterInfo['state'], available: string | null = null): UpdaterInfo => ({
@@ -10,7 +10,10 @@ const info = (state: UpdaterInfo['state'], available: string | null = null): Upd
   available,
 });
 
-afterEach(() => setLanguage('ru'));
+afterEach(() => {
+  setLanguage('ru');
+  vi.unstubAllGlobals();
+});
 
 describe('the update line', () => {
   it('says the truth about a release without an update source', () => {
@@ -65,5 +68,20 @@ describe('notes, progress and exports', () => {
     expect(installText(at(7_000_000, 0))).toMatch(/7/);
     expect(installText(at(48_000_000, 48_000_000))).toBe('Устанавливаем…');
     expect(updateView(at(12_000_000, 48_000_000), { ...idle, installing: true }).kind).toBe('busy');
+  });
+});
+
+describe('the state report button', () => {
+  it('puts the text on the clipboard as it is', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    await writeClipboard('Zrak state report, version 1');
+    expect(writeText).toHaveBeenCalledWith('Zrak state report, version 1');
+  });
+
+  it('reports a failure when no way of copying works', async () => {
+    vi.stubGlobal('navigator', { clipboard: { writeText: () => Promise.reject(new Error('no')) } });
+    // No document in this environment: the fallback cannot work either, so it must throw.
+    await expect(writeClipboard('x')).rejects.toThrow();
   });
 });

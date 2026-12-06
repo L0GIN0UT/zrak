@@ -54,10 +54,38 @@ export function mapPointer(
   if (box.width <= 0 || box.height <= 0) return null;
   const px = (sample.x - client.x - box.left) * (canvas.width / box.width);
   const py = (sample.y - client.y - box.top) * (canvas.height / box.height);
+  const halfW = grid.width / 2;
+  const halfH = grid.height / 2;
   return {
-    x: (px - grid.originX - grid.width / 2) / (grid.width / 2),
-    y: (py - grid.originY - grid.height / 2) / (grid.height / 2),
+    x: reach(
+      (px - grid.originX - halfW) / halfW,
+      (0 - grid.originX - halfW) / halfW,
+      (canvas.width - grid.originX - halfW) / halfW,
+    ),
+    y: reach(
+      (py - grid.originY - halfH) / halfH,
+      (0 - grid.originY - halfH) / halfH,
+      (canvas.height - grid.originY - halfH) / halfH,
+    ),
   };
+}
+
+/** Themes follow the pointer up to about this far from the picture centre, in half-pictures. */
+export const POINTER_REACH = 1.5;
+
+/**
+ * Keeps the whole window useful for the gaze on one axis. `u` is the pointer in picture units
+ * (+-1 = the drawn picture's edge); `lo` and `hi` are where the window's own edges fall in the same
+ * units. Inside the picture nothing changes; beyond it the value keeps growing linearly, but when
+ * the window reaches farther than [`POINTER_REACH`] (a tall monitor under a wide picture: bars
+ * above and below) the slope is reduced so that the window edge lands on it, instead of the last
+ * part of the window all reading as "as far as it goes". Pure.
+ */
+export function reach(u: number, lo: number, hi: number): number {
+  const edge = Math.max(Math.abs(lo), Math.abs(hi));
+  if (!(edge > POINTER_REACH) || !Number.isFinite(edge) || Math.abs(u) <= 1) return u;
+  const k = (POINTER_REACH - 1) / (edge - 1);
+  return Math.sign(u) * (1 + (Math.abs(u) - 1) * k);
 }
 
 /**

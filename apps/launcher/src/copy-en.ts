@@ -575,6 +575,12 @@ export const en: Readonly<Record<CopyKey, string>> = {
   'about.notices.show': 'Show',
   'about.notices.hide': 'Hide',
   'about.notices.missing': 'The licenses file was not found next to the program.',
+  'about.report': 'State report',
+  'about.report.note':
+    'Version, monitors, wallpaper window sizes, frame rate, graphics card name and the switches. No window titles or program names, no file paths, nothing about input. Nothing is saved or sent.',
+  'about.report.copy': 'Copy state report',
+  'about.report.copied': 'Copied',
+  'about.report.failed': 'Could not copy',
   // dialogs
   'close.title': 'Close the window?',
   'close.body': 'Wallpaper is running: {themes}.',
