@@ -1,9 +1,13 @@
 # Icons
 
-Placeholder application icons: an almond eye cut into rows of glyph cells, in the product's
-crimson / white / near-black palette. Drawn for this project with a small script (plain shapes,
-no third-party artwork) and covered by the repository licence.
+Placeholder application icons: a crimson eye on black, drawn as plain shapes in `source.svg` (no
+text, no third-party artwork; covered by the repository licence). Every other file here is generated
+from that one source and must not be edited by hand:
 
-They are placeholders. The final brand mark replaces them before the first public release.
+```
+pnpm --filter @asci/launcher tauri icon src-tauri/icons/source.svg -o <temp folder>
+```
 
-Files: `icon.ico` (16–256 px), `icon.png` (512 px), `128x128.png`, `32x32.png`.
+then copy `icon.ico`, `icon.png`, `32x32.png` and `128x128.png` from the temp folder over these.
+
+They are placeholders. The final brand mark replaces `source.svg` before the first public release.

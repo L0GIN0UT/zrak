@@ -3,12 +3,14 @@
  * Paths never appear here: sources and outputs are tokens, frames move through shared memory.
  */
 import { Channel } from '@tauri-apps/api/core';
-import { invokeApp } from '../ipc';
+import { t } from '../copy';
+import { invokeApp, type FfmpegInfo } from '../ipc';
 import type {
   ConverterBackend,
   ExportOutcome,
   ExportProgress,
   ExportSpec,
+  FfmpegStatus,
   FrameRenderer,
   SourceInfo,
 } from './backend';
@@ -53,6 +55,10 @@ type DropMsg =
 
 type DropHandler = (info: SourceInfo | { error: string }) => void;
 
+function statusOf(info: FfmpegInfo): FfmpegStatus {
+  return { available: info.available === true, version: info.version ?? null };
+}
+
 export function createTauriBackend(options: { labels?: DialogLabels } = {}): TauriBackend {
   return new TauriBackend(options.labels);
 }
@@ -66,6 +72,21 @@ export class TauriBackend implements ConverterBackend {
   private subscribed = false;
 
   constructor(private readonly labels?: DialogLabels) {}
+
+  async ffmpegStatus(): Promise<FfmpegStatus> {
+    return statusOf(await invokeApp<FfmpegInfo>('ffmpeg_detect'));
+  }
+
+  async ffmpegPick(): Promise<FfmpegStatus | null> {
+    try {
+      const info = await invokeApp<FfmpegInfo | null>('ffmpeg_pick_path', {
+        labels: { title: t('ff.pickTitle'), programs: t('ff.pickFilter') },
+      });
+      return info ? statusOf(info) : null;
+    } catch (e) {
+      throw parseBackendError(e);
+    }
+  }
 
   async pickSource(): Promise<SourceInfo | null> {
     try {

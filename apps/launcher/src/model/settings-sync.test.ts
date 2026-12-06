@@ -43,6 +43,14 @@ describe('settings patches', () => {
     expect(applyPatch(DEFAULT_SETTINGS, patch)).toEqual(next);
   });
 
+  it('carries the update check switch, on by default', () => {
+    expect(DEFAULT_SETTINGS.checkUpdates).toBe(true);
+    const next = { ...DEFAULT_SETTINGS, checkUpdates: false };
+    const patch = diffSettings(DEFAULT_SETTINGS, next);
+    expect(patch).toEqual({ checkUpdates: false });
+    expect(applyPatch(DEFAULT_SETTINGS, patch)).toEqual(next);
+  });
+
   it('applies a patch without touching the other fields', () => {
     const out = applyPatch(DEFAULT_SETTINGS, { reactions: { audio: true }, askOnClose: false });
     expect(out.reactions.audio).toBe(true);

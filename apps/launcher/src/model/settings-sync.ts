@@ -23,6 +23,7 @@ const FLAT_KEYS = [
   'frameRate',
   'batteryFps30',
   'batteryStopBelow',
+  'checkUpdates',
 ] as const;
 
 /** The fields whose value differs between `base` and `next`; null when nothing differs. Pure. */
@@ -91,6 +92,7 @@ export function applyPatch(s: Settings, patch: SettingsPatch | null): Settings {
     frameRate: patch.frameRate ?? s.frameRate,
     batteryFps30: patch.batteryFps30 ?? s.batteryFps30,
     batteryStopBelow: patch.batteryStopBelow ?? s.batteryStopBelow,
+    checkUpdates: patch.checkUpdates ?? s.checkUpdates,
     zones: patch.zones ? mergeZones(s.zones, patch.zones) : (s.zones ?? {}),
   };
 }

@@ -1,8 +1,11 @@
 [package]
 name = "asci-launcher"
-version = "0.0.0"
-description = "asci_render launcher (Phase 0 shell spike)"
+# Kept equal to apps/launcher/package.json (the one place the version is edited); the release
+# command refuses to build when they differ.
+version = "0.1.0"
+description = "Zrak launcher"
 license = "MIT"
+repository = "https://github.com/L0GIN0UT/zrak"
 edition = "2021"
 
 [lib]
@@ -18,6 +21,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Shared-memory frame buffers between Rust and the page (same version Tauri already uses).
 webview2-com = "0.39"
+# Self-update: only compiled with `--features updater` and only started when the config names a
+# key and an endpoint (docs/release.md). Off by default.
+tauri-plugin-updater = { version = "2", optional = true }
 # Native open / save dialogs owned by Rust: the page only ever receives tokens, never a path.
 rfd = { version = "0.15", default-features = false }
 # OS random numbers for unguessable source / output tokens.
@@ -50,6 +56,8 @@ default = []
 # Diagnostics and measurement surface of the Phase 0 spike: --selftest, --spawn-and-hang,
 # --stats-file, --debug-marker and the ffmpeg_start_test command. Never part of a release build.
 spike = []
+# The updater plugin; inert until tauri.conf.json has plugins.updater (a key and an endpoint).
+updater = ["dep:tauri-plugin-updater"]
 
 [profile.release]
 lto = "thin"

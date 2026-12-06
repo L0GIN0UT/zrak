@@ -14,4 +14,4 @@ try {
   pnpm --filter '@asci/launcher' tauri build --no-bundle --features spike
   if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 } finally { Pop-Location }
-Join-Path $TargetDir 'release\asci-launcher.exe'
+Join-Path $TargetDir 'release\Zrak.exe'

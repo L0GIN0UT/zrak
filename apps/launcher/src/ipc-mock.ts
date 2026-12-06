@@ -59,6 +59,7 @@ export function installMock(): void {
     frameRate: 60,
     batteryFps30: true,
     batteryStopBelow: 20,
+    checkUpdates: true,
     // `?zones=cols|rows|main-side|grid` starts with a stored layout on monitor 1.
     zones: mockZones(q.get('zones')),
   };
@@ -279,6 +280,24 @@ export function installMock(): void {
           links: e.links ?? null,
         };
       }
+      case 'about_info':
+        return {
+          version: '0.1.0',
+          license: 'MIT',
+          repository: 'https://github.com/L0GIN0UT/zrak',
+          notices:
+            q.get('notices') === 'none' ? '' : '# Third-party notices\n\n- Example 1.0 (MIT)\n',
+        };
+      case 'updater_status':
+      case 'updater_check':
+        return { state: 'inert', current: '0.1.0', available: null };
+      case 'ffmpeg_detect':
+        return {
+          available: q.get('ffmpeg') !== 'missing',
+          source: 'path',
+          version: '7.1',
+          customSet: false,
+        };
       case 'report_stats':
       case 'window_minimize':
       case 'window_drag':

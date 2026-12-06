@@ -14,8 +14,8 @@ function Resolve-LauncherExe {
     $m = Select-String -Path $cfg -Pattern '^\s*target-dir\s*=\s*"([^"]+)"' | Select-Object -First 1
     if ($m) { $target = $m.Matches[0].Groups[1].Value }
   }
-  if (-not $target) { throw 'Cannot find the cargo target dir; pass -Exe <path to asci-launcher.exe>.' }
-  $path = Join-Path $target "$Profile\asci-launcher.exe"
+  if (-not $target) { throw 'Cannot find the cargo target dir; pass -Exe <path to Zrak.exe>.' }
+  $path = Join-Path $target "$Profile\Zrak.exe"
   if (-not (Test-Path $path)) { throw "Not built: $path (run: pnpm build:app)" }
   return $path
 }

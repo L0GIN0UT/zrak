@@ -58,6 +58,14 @@ const APP_COMMANDS: &[&str] = &[
     "player_wallpaper",
     "player_status",
     "player_fullscreen",
+    // ffmpeg is the user's own install: found on PATH or pointed at through a Rust-owned dialog.
+    "ffmpeg_detect",
+    "ffmpeg_pick_path",
+    // Updates (inert until a release has an endpoint and a key), and Settings -> About.
+    "updater_status",
+    "updater_check",
+    "updater_install",
+    "about_info",
 ];
 
 /// What only a spike build adds: diagnostics, the transport spike and the converter check (which

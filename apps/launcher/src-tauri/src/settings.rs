@@ -97,6 +97,12 @@ pub struct Settings {
     /// else): `--autostart` brings them back. Not sent to a page.
     #[serde(skip_serializing)]
     pub last_wallpapers: Vec<LastWallpaper>,
+    /// Look for a new version when the app starts (inert until the release has an update endpoint).
+    pub check_updates: bool,
+    /// The `ffmpeg.exe` the user pointed at when none is on PATH. A path: never sent to a page
+    /// (`skip_serializing`), written to the file through [`FileForm`].
+    #[serde(skip_serializing)]
+    pub ffmpeg_path: Option<String>,
     /// Wallpaper zones per monitor (key = 1-based monitor number as text): the layout and a theme
     /// id per zone. Preferences only; every wallpaper page reads its own monitor's entry.
     pub zones: BTreeMap<String, ZoneConfig>,
@@ -124,6 +130,8 @@ impl Default for Settings {
             battery_fps30: true,
             battery_stop_below: 20,
             last_wallpapers: Vec::new(),
+            check_updates: true,
+            ffmpeg_path: None,
             zones: BTreeMap::new(),
             own: Vec::new(),
         }
@@ -190,6 +198,7 @@ struct FileForm<'a> {
     settings: &'a Settings,
     own: &'a [OwnEntry],
     last_wallpapers: &'a [LastWallpaper],
+    ffmpeg_path: &'a Option<String>,
 }
 
 /// The fields of [`Reactions`] a page wants to change.
@@ -225,6 +234,7 @@ pub struct SettingsPatch {
     pub frame_rate: Option<u32>,
     pub battery_fps30: Option<bool>,
     pub battery_stop_below: Option<u32>,
+    pub check_updates: Option<bool>,
     /// Monitors whose layout changed; `null` removes a monitor's layout.
     pub zones: Option<BTreeMap<String, Option<ZoneConfig>>>,
 }
@@ -259,6 +269,7 @@ impl Settings {
         self.frame_rate = p.frame_rate.unwrap_or(self.frame_rate);
         self.battery_fps30 = p.battery_fps30.unwrap_or(self.battery_fps30);
         self.battery_stop_below = p.battery_stop_below.unwrap_or(self.battery_stop_below);
+        self.check_updates = p.check_updates.unwrap_or(self.check_updates);
         if let Some(zones) = &p.zones {
             for (key, cfg) in zones {
                 match cfg {
@@ -318,6 +329,11 @@ impl Settings {
         if let Some(id) = &self.last_theme {
             if !crate::cli::valid_theme_id(id) {
                 return Err("lastTheme is not a valid theme id".into());
+            }
+        }
+        if let Some(p) = &self.ffmpeg_path {
+            if p.len() > 1024 || p.contains('\0') || !std::path::Path::new(p).is_absolute() {
+                return Err("ffmpegPath is not valid".into());
             }
         }
         crate::own::validate_all(&self.own)?;
@@ -429,6 +445,7 @@ impl SettingsStore {
             settings: &current,
             own: &current.own,
             last_wallpapers: &current.last_wallpapers,
+            ffmpeg_path: &current.ffmpeg_path,
         };
         let text = serde_json::to_string_pretty(&form).map_err(|e| e.to_string())?;
         if let Some(dir) = path.parent() {
@@ -592,6 +609,39 @@ mod tests {
         assert_eq!(SettingsStore::load(Some(path.clone())).get(), s);
         let page = serde_json::to_string(&s).unwrap_or_default();
         assert!(!page.contains("lastWallpapers"), "{page}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_ffmpeg_path_is_saved_but_never_sent_to_a_page_and_updates_default_on() {
+        let path = temp_file("ffmpeg-path.json");
+        let _ = std::fs::remove_file(&path);
+        let store = SettingsStore::load(Some(path.clone()));
+        assert!(store.get().check_updates && store.get().ffmpeg_path.is_none());
+        let exe = if cfg!(windows) {
+            r"C:\tools\ffmpeg\bin\ffmpeg.exe"
+        } else {
+            "/opt/ffmpeg/bin/ffmpeg"
+        };
+        assert!(store
+            .update(|s| {
+                s.ffmpeg_path = Some(exe.into());
+                s.check_updates = false;
+            })
+            .is_ok());
+        let reloaded = SettingsStore::load(Some(path.clone())).get();
+        assert_eq!(reloaded.ffmpeg_path.as_deref(), Some(exe));
+        assert!(!reloaded.check_updates);
+        let page = serde_json::to_string(&reloaded).unwrap_or_default();
+        assert!(
+            !page.contains("ffmpegPath") && !page.contains("ffmpeg.exe"),
+            "{page}"
+        );
+        assert!(page.contains("checkUpdates"));
+        // A relative path is not accepted.
+        let mut bad = reloaded;
+        bad.ffmpeg_path = Some("ffmpeg.exe".into());
+        assert!(bad.validate().is_err());
         let _ = std::fs::remove_file(&path);
     }
 

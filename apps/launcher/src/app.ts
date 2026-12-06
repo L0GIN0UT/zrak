@@ -3,6 +3,10 @@ import { currentLanguage, t, themeName, type CopyKey, type Lang } from './copy';
 import {
   bootstrap,
   autostartGet,
+  aboutInfo,
+  updaterCheck,
+  updaterInstall,
+  updaterStatus,
   autostartSet,
   closeAck,
   closeDecision,
@@ -509,6 +513,12 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       .catch(() => undefined);
   };
   const settings = new SettingsView({
+    host: {
+      about: aboutInfo,
+      updaterStatus,
+      updaterCheck,
+      updaterInstall,
+    },
     change: changeSettings,
     setLanguage: (next: Lang) => {
       if (next === currentLanguage()) return;

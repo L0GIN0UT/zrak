@@ -1,8 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Zrak",
-  "version": "0.0.0",
-  "identifier": "dev.asci-render.launcher",
+  "version": "../package.json",
+  "mainBinaryName": "Zrak",
+  "identifier": "dev.zrak.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "beforeBuildCommand": "pnpm build",
@@ -59,7 +60,26 @@
     }
   },
   "bundle": {
-    "active": false,
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"]
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Zrak",
+    "shortDescription": "ASCII converter and live ASCII wallpapers",
+    "copyright": "Copyright (c) 2026 L0GIN0UT. MIT License.",
+    "license": "MIT",
+    "category": "GraphicsAndDesign",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
+    "resources": {
+      "../../../THIRD-PARTY.md": "THIRD-PARTY.md"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["English", "Russian"],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "windows/hooks.nsh"
+      }
+    }
   }
 }

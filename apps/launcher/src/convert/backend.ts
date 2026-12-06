@@ -94,7 +94,24 @@ export interface FrameRenderer {
   outputLayout: 'rgba' | 'nv12';
 }
 
+/** Whether ffmpeg and ffprobe can be used (they are the user's own install, not shipped). */
+export interface FfmpegStatus {
+  available: boolean;
+  /** Version token of the banner, when found. */
+  version: string | null;
+}
+
 export interface ConverterBackend {
+  /**
+   * Looks for ffmpeg + ffprobe (PATH, or the file the user chose). Optional: a backend without it
+   * (a check harness) counts as having them.
+   */
+  ffmpegStatus?(): Promise<FfmpegStatus>;
+  /**
+   * Native dialog owned by Rust for ffmpeg.exe; null when cancelled. Rejects with `code: text`
+   * (`not-ffmpeg`, `no-ffprobe`, `unreadable`) for a file that does not work.
+   */
+  ffmpegPick?(): Promise<FfmpegStatus | null>;
   /** Native open dialog owned by Rust; null when the user cancels. Rejects with a message for a bad file. */
   pickSource(): Promise<SourceInfo | null>;
   /** A file was dropped on the window. Returns the unsubscribe function. */
@@ -163,5 +180,7 @@ function lazyBackend(load: () => Promise<ConverterBackend>): ConverterBackend {
     cancel: async () => (await get()).cancel(),
     reveal: async (token) => (await get()).reveal(token),
     release: async (token) => (await get()).release(token),
+    ffmpegStatus: async () => (await get()).ffmpegStatus?.() ?? { available: true, version: null },
+    ffmpegPick: async () => (await get()).ffmpegPick?.() ?? null,
   };
 }

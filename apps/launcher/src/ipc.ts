@@ -247,6 +247,8 @@ export interface Settings {
   batteryFps30: boolean;
   /** On battery below this charge (percent) wallpapers pause; 0 = never. */
   batteryStopBelow: number;
+  /** Look for a new version when the app starts (does nothing until releases have an update source). */
+  checkUpdates: boolean;
   /** Wallpaper zones per monitor (key = 1-based monitor number); a monitor without one has none. */
   zones: Readonly<Record<string, ZoneConfig>>;
 }
@@ -265,6 +267,7 @@ export interface SettingsPatch {
   frameRate?: 0 | 30 | 60;
   batteryFps30?: boolean;
   batteryStopBelow?: number;
+  checkUpdates?: boolean;
   /** Changed monitors only; null removes a monitor's layout. */
   zones?: Record<string, ZoneConfig | null>;
 }
@@ -533,6 +536,50 @@ export const playerWallpaper = (on: boolean): Promise<void> =>
 
 export const playerFullscreen = (on: boolean): Promise<void> =>
   invoke<undefined>('player_fullscreen', { on });
+
+// --- ffmpeg, updates, About -----------------------------------------------------------------------
+
+/** Whether the converter can use ffmpeg + ffprobe (found on PATH or at a path the user chose). */
+export interface FfmpegInfo {
+  available: boolean;
+  source: 'path' | 'custom' | 'none';
+  version: string | null;
+  /** The user has chosen an ffmpeg.exe before. */
+  customSet: boolean;
+}
+
+export const ffmpegDetect = (): Promise<FfmpegInfo> => invoke<FfmpegInfo>('ffmpeg_detect');
+
+/**
+ * Native file dialog for ffmpeg.exe, owned by the shell; null when cancelled. Rejects with
+ * `not-ffmpeg: ...`, `no-ffprobe: ...` or `unreadable: ...` for a file that does not work.
+ */
+export const ffmpegPickPath = (labels: {
+  title: string;
+  programs: string;
+}): Promise<FfmpegInfo | null> => invoke<FfmpegInfo | null>('ffmpeg_pick_path', { labels });
+
+export interface UpdaterInfo {
+  /** `inert`: this release has no update source yet. */
+  state: 'inert' | 'idle' | 'latest' | 'available' | 'failed';
+  current: string;
+  available: string | null;
+}
+
+export const updaterStatus = (): Promise<UpdaterInfo> => invoke<UpdaterInfo>('updater_status');
+export const updaterCheck = (): Promise<UpdaterInfo> => invoke<UpdaterInfo>('updater_check');
+export const updaterInstall = (): Promise<void> => invoke<undefined>('updater_install');
+
+export interface AboutInfo {
+  version: string;
+  license: string;
+  /** Shown as text: the page cannot open links. */
+  repository: string;
+  /** `THIRD-PARTY.md`; empty when the file is missing. */
+  notices: string;
+}
+
+export const aboutInfo = (): Promise<AboutInfo> => invoke<AboutInfo>('about_info');
 
 /** What the scene of a player is doing (`running`, `failed: ...`); only checks read it. */
 export const playerStatus = (scene: string): Promise<void> =>

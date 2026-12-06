@@ -49,6 +49,12 @@
     "allow-setup-import-cancel",
     "allow-player-wallpaper",
     "allow-player-status",
-    "allow-player-fullscreen"
+    "allow-player-fullscreen",
+    "allow-ffmpeg-detect",
+    "allow-ffmpeg-pick-path",
+    "allow-updater-status",
+    "allow-updater-check",
+    "allow-updater-install",
+    "allow-about-info"
   ]
 }

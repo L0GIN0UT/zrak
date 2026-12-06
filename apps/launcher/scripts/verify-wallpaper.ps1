@@ -8,7 +8,7 @@ The script never captures the screen: whether the picture really sits behind the
 icons is checked by looking at the desktop while it runs. The stats file goes to %TEMP% and
 holds aggregate numbers only. WARNING: -ShowDesktop minimises all your windows for about
 3 seconds and then restores them.
-To just look at it yourself:  asci-launcher.exe --wallpaper --duration 20
+To just look at it yourself:  Zrak.exe --wallpaper --duration 20
 #>
 param([string]$Exe, [int]$Seconds = 25, [switch]$ShowDesktop)
 . "$PSScriptRoot\common.ps1"

@@ -6,6 +6,7 @@ import { rowState, toggleReaction } from '../model/settings-model';
 import type { AppState } from '../model/state';
 import { el } from './dom';
 import { icon, type IconName } from './icons';
+import { AboutSection, UpdatesRow, type AboutHost } from './about';
 
 export interface SettingsActions {
   change(patch: (s: Settings) => Settings): void;
@@ -13,6 +14,8 @@ export interface SettingsActions {
   setAutostart(on: boolean): void;
   /** Stores the interface language; the page reloads to apply it. */
   setLanguage(lang: Lang): void;
+  /** Updates and About: what the shell knows. */
+  host: AboutHost;
 }
 
 interface Row {
@@ -27,7 +30,10 @@ interface Row {
   action?(on: boolean): void;
 }
 
-const ROWS: Record<'window' | 'wallpapers' | 'power' | 'privacy' | 'reactions', readonly Row[]> = {
+const ROWS: Record<
+  'window' | 'wallpapers' | 'power' | 'privacy' | 'reactions' | 'updates',
+  readonly Row[]
+> = {
   window: [
     {
       key: 'askClose',
@@ -46,6 +52,16 @@ const ROWS: Record<'window' | 'wallpapers' | 'power' | 'privacy' | 'reactions', 
       hint: t('set.pause.hint'),
       get: (s) => s.pauseFullscreen,
       set: (s, on) => ({ ...s, pauseFullscreen: on }),
+    },
+  ],
+  updates: [
+    {
+      key: 'checkUpdates',
+      icon: 'refresh',
+      label: t('set.updates.check'),
+      hint: t('set.updates.check.hint'),
+      get: (s) => s.checkUpdates,
+      set: (s, on) => ({ ...s, checkUpdates: on }),
     },
   ],
   power: [
@@ -118,6 +134,8 @@ export class SettingsView {
   private current: Settings | null = null;
 
   constructor(private readonly actions: SettingsActions) {
+    this.updates = new UpdatesRow(actions.host);
+    this.about = new AboutSection(actions.host);
     const col = el('div', { class: 'col' }, el('h1', {}, t('set.title')));
     const autostart: Row = {
       key: 'autostart',
@@ -138,8 +156,16 @@ export class SettingsView {
     priv.append(el('p', { class: 'mut' }, t('set.privacy.note')));
     col.append(priv);
     col.append(this.section('s-react', t('set.reactions'), ROWS.reactions));
+    const updates = this.section('s-upd', t('set.updates'), ROWS.updates);
+    updates.append(this.updates.root);
+    col.append(updates);
+    col.append(this.about.root);
     this.root.append(col);
   }
+
+  private readonly updates: UpdatesRow;
+  private readonly about: AboutSection;
+  private loaded = false;
 
   private readonly language = new Segmented<Lang>(
     [
@@ -268,6 +294,12 @@ export class SettingsView {
   }
 
   render(s: AppState): void {
+    if (s.tab === 'settings' && !this.loaded) {
+      // What the shell knows about updates and the build: asked once, when the tab is first shown.
+      this.loaded = true;
+      void this.updates.load();
+      void this.about.load();
+    }
     if (this.current === s.settings) return;
     this.current = s.settings;
     this.language.set(currentLanguage());

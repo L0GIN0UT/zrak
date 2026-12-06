@@ -1,4 +1,4 @@
-//! Unattended verification: `asci-launcher --selftest <json>` drives every capability, writes a
+//! Unattended verification: `Zrak --selftest <json>` drives every capability, writes a
 //! report of aggregate numbers and exits 0 (all ok) or 1. No input is synthesised, no sound is
 //! played, and no positions over time are recorded.
 

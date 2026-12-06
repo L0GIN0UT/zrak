@@ -10,6 +10,7 @@ use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -149,6 +150,26 @@ pub struct FfmpegManager {
     job: KillOnCloseJob,
     registry: Mutex<Registry>,
     next_id: AtomicU32,
+    /// The `ffmpeg.exe` the user pointed at (settings); `ffprobe.exe` is taken from the same folder.
+    /// Used instead of PATH while the file exists.
+    configured: Mutex<Option<PathBuf>>,
+}
+
+/// The program to start for `program`: the tools of the ffmpeg package come from the configured
+/// folder when there is one and the file is there; everything else (an absolute path, `ping` in
+/// tests) is used as given. Pure apart from the existence check.
+fn resolve_program(program: &str, configured: Option<&Path>) -> PathBuf {
+    if let (Some(ffmpeg), "ffmpeg" | "ffprobe") = (configured, program) {
+        let picked = if program == "ffmpeg" {
+            Some(ffmpeg.to_path_buf())
+        } else {
+            ffmpeg.parent().map(|dir| dir.join("ffprobe.exe"))
+        };
+        if let Some(path) = picked.filter(|p| p.is_file()) {
+            return path;
+        }
+    }
+    PathBuf::from(program)
 }
 
 /// A reserved job slot. Dropping it without [`Slot::commit`] (spawn failed, or the start panicked)
@@ -189,7 +210,21 @@ impl FfmpegManager {
             job: KillOnCloseJob::new()?,
             registry: Mutex::new(Registry::default()),
             next_id: AtomicU32::new(1),
+            configured: Mutex::new(None),
         })
+    }
+
+    /// Sets (or clears) the `ffmpeg.exe` used instead of PATH.
+    pub fn set_configured(&self, path: Option<PathBuf>) {
+        *lock(&self.configured) = path;
+    }
+
+    pub fn configured(&self) -> Option<PathBuf> {
+        lock(&self.configured).clone()
+    }
+
+    fn resolve(&self, program: &str) -> PathBuf {
+        resolve_program(program, lock(&self.configured).as_deref())
     }
 
     /// Forgets the oldest finished jobs, then takes a slot if fewer than [`MAX_RUNNING_JOBS`] jobs
@@ -224,7 +259,7 @@ impl FfmpegManager {
 
     fn start_program(&self, program: &str, args: &[String]) -> CmdResult<u32> {
         let slot = self.reserve()?;
-        let mut child = Command::new(program)
+        let mut child = Command::new(self.resolve(program))
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -315,7 +350,7 @@ impl FfmpegManager {
         stdin: Stdio,
         stdout: Stdio,
     ) -> CmdResult<Child> {
-        let mut child = Command::new(program)
+        let mut child = Command::new(self.resolve(program))
             .args(args)
             .stdin(stdin)
             .stdout(stdout)
@@ -438,6 +473,36 @@ mod tests {
         let mut lines = Vec::new();
         drain_lines(Cursor::new(bytes.to_vec()), |l| lines.push(l.to_owned()));
         lines
+    }
+
+    #[test]
+    fn a_configured_folder_wins_over_path_only_for_the_ffmpeg_tools() {
+        let dir = std::env::temp_dir().join(format!("zrak-ffmpeg-resolve-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let ffmpeg = dir.join("ffmpeg.exe");
+        let _ = std::fs::write(&ffmpeg, b"x");
+        // No ffprobe next to it yet: the probe falls back to PATH, ffmpeg itself is the file.
+        assert_eq!(resolve_program("ffmpeg", Some(&ffmpeg)), ffmpeg);
+        assert_eq!(
+            resolve_program("ffprobe", Some(&ffmpeg)),
+            PathBuf::from("ffprobe")
+        );
+        let _ = std::fs::write(dir.join("ffprobe.exe"), b"x");
+        assert_eq!(
+            resolve_program("ffprobe", Some(&ffmpeg)),
+            dir.join("ffprobe.exe")
+        );
+        assert_eq!(
+            resolve_program("ping", Some(&ffmpeg)),
+            PathBuf::from("ping")
+        );
+        assert_eq!(resolve_program("ffmpeg", None), PathBuf::from("ffmpeg"));
+        // A configured file that is gone is ignored.
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            resolve_program("ffmpeg", Some(&ffmpeg)),
+            PathBuf::from("ffmpeg")
+        );
     }
 
     #[test]

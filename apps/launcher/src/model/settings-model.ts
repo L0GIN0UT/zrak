@@ -25,6 +25,7 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   frameRate: 60,
   batteryFps30: true,
   batteryStopBelow: 20,
+  checkUpdates: true,
   zones: Object.freeze({}),
 });
 

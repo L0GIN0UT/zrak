@@ -9,7 +9,7 @@ refuse to open (exit code 3) without a window. Everything lives in the temp fold
 It never captures the screen, never touches windows other than the player's own (a 960 x 540 window
 for six seconds), never plays sound, never sends input.
 
-  powershell -File scripts\check-player.ps1 -Exe <path to the spike asci-launcher.exe>
+  powershell -File scripts\check-player.ps1 -Exe <path to the spike Zrak.exe>
 #>
 param(
   [Parameter(Mandatory)][string]$Exe,
@@ -20,7 +20,7 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ('zrak-player-check-' + [guid]::New
 New-Item -ItemType Directory -Path $work | Out-Null
 $failures = New-Object System.Collections.Generic.List[string]
 $rows = New-Object System.Collections.Generic.List[object]
-$settings = Join-Path $env:APPDATA 'dev.asci-render.launcher\settings.json'
+$settings = Join-Path $env:APPDATA 'dev.zrak.app\settings.json'
 $settingsBefore = if (Test-Path $settings) { (Get-Item $settings).LastWriteTimeUtc.Ticks } else { 0 }
 
 function Write-Setup([string]$Path, [hashtable]$Header, [byte[]]$Body) {

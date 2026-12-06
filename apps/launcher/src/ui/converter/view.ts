@@ -50,6 +50,7 @@ import {
   type PhaseEvent,
 } from './phase';
 import { ExportPanel, type ChoiceItem, type IdleModel, type WarnModel } from './export-panel';
+import { FfmpegCard } from './ffmpeg-card';
 import {
   DEFAULT_STYLE_SETTINGS,
   renderConfig,
@@ -113,6 +114,7 @@ const BAD_REASONS: ReadonlySet<string> = new Set([
   'unsupported',
   'too-large',
   'source-gone',
+  'no-ffmpeg',
 ]);
 
 function facts(src: SourceInfo): SourceFacts {
@@ -187,6 +189,7 @@ export class ConverterView {
   private readonly transport: Transport;
   private readonly style: StylePanel;
   private readonly exportPanel: ExportPanel;
+  private readonly ffmpegCard: FfmpegCard;
   private readonly note = el('p', { class: 'style-note' });
   private readonly preview: Preview;
 
@@ -214,6 +217,10 @@ export class ConverterView {
   private freeAsking = false;
   /** Called when the running export has finished (the user chose to wait, then close). */
   private afterDone: (() => void) | null = null;
+  /** Whether ffmpeg + ffprobe can be used; assumed yes until a check says otherwise. */
+  private ffmpegOk = true;
+  private ffmpegBusy = false;
+  private ffmpegProblem = '';
 
   constructor(
     private readonly backend: ConverterBackend,
@@ -266,9 +273,18 @@ export class ConverterView {
       reveal: () => void this.revealResult(),
       again: () => this.apply({ type: 'again' }),
     });
+    this.ffmpegCard = new FfmpegCard({
+      recheck: () => void this.checkFfmpeg(true),
+      pick: () => void this.pickFfmpeg(),
+    });
     this.build();
     this.backend.onDrop((info) => this.accept(info));
     this.render();
+    void this.checkFfmpeg(false);
+    // Coming back from installing ffmpeg: look again without being asked.
+    window.addEventListener('focus', () => {
+      if (!this.ffmpegOk && !this.ffmpegBusy) void this.checkFfmpeg(false);
+    });
   }
 
   // ---- DOM ---------------------------------------------------------------------------------------
@@ -340,6 +356,7 @@ export class ConverterView {
       'aside',
       { class: 'c-side', 'aria-label': t('st.title') },
       scroll,
+      this.ffmpegCard.root,
       this.exportPanel.root,
     );
     this.root.append(left, side, this.live);
@@ -401,7 +418,52 @@ export class ConverterView {
     } else void this.load(info);
   }
 
+  // ---- ffmpeg -----------------------------------------------------------------------------------
+
+  /** Looks for ffmpeg. `asked`: the user pressed the button, so a negative answer is said aloud. */
+  private async checkFfmpeg(asked: boolean): Promise<void> {
+    if (!this.backend.ffmpegStatus || this.ffmpegBusy) return;
+    this.ffmpegBusy = true;
+    this.render();
+    try {
+      const status = await this.backend.ffmpegStatus();
+      this.setFfmpeg(status.available, asked && !status.available ? t('ff.stillMissing') : '');
+    } catch (err) {
+      console.warn('ffmpeg check failed', err);
+    } finally {
+      this.ffmpegBusy = false;
+      this.render();
+    }
+  }
+
+  /** The file dialog for ffmpeg.exe; a file that does not work says why in the card. */
+  private async pickFfmpeg(): Promise<void> {
+    if (!this.backend.ffmpegPick || this.ffmpegBusy) return;
+    this.ffmpegBusy = true;
+    this.render();
+    try {
+      const status = await this.backend.ffmpegPick();
+      if (status) this.setFfmpeg(status.available, status.available ? '' : t('ff.stillMissing'));
+    } catch (err) {
+      const code = parseBackendError(err).code;
+      this.ffmpegProblem = ['not-ffmpeg', 'no-ffprobe', 'unreadable'].includes(code)
+        ? t(copyKey(`ff.err.${code}`))
+        : t('ff.err.other');
+    } finally {
+      this.ffmpegBusy = false;
+      this.render();
+    }
+  }
+
+  private setFfmpeg(available: boolean, problem: string): void {
+    const was = this.ffmpegOk;
+    this.ffmpegOk = available;
+    this.ffmpegProblem = available ? '' : problem;
+    if (available && !was) this.say(t('ff.ready'));
+  }
+
   private fileFailed(message: string, code = ''): void {
+    if (code === 'no-ffmpeg') this.setFfmpeg(false, '');
     this.badReason = BAD_REASONS.has(code) ? t(copyKey(`conv.bad.${code}`)) : '';
     this.apply({ type: 'open-begin' });
     this.releaseSource();
@@ -602,7 +664,7 @@ export class ConverterView {
     const src = this.source;
     const f = this.facts;
     const c = this.choice;
-    if (!src || !f || !c || !canStart(this.phase)) return;
+    if (!src || !f || !c || !canStart(this.phase) || !this.ffmpegOk) return;
     this.apply({ type: 'export-begin' });
     this.preview.pause();
     this.announced = -1;
@@ -1027,7 +1089,7 @@ export class ConverterView {
       button: {
         label: t('ex.go', { fmt }),
         parts: parts.filter(Boolean),
-        enabled: true,
+        enabled: this.ffmpegOk,
       },
     };
   }
@@ -1096,6 +1158,11 @@ export class ConverterView {
     this.note.hidden = !(p.kind === 'empty' || p.kind === 'badfile' || p.kind === 'exporting');
     setText(this.note, p.kind === 'exporting' ? t('st.locked') : t('st.empty'));
     // export
+    this.ffmpegCard.render({
+      missing: !this.ffmpegOk,
+      busy: this.ffmpegBusy,
+      problem: this.ffmpegProblem,
+    });
     this.exportPanel.setMode(
       p.kind === 'exporting' ? 'exporting' : p.kind === 'done' ? 'done' : 'idle',
     );

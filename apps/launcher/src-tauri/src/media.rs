@@ -397,6 +397,35 @@ pub fn parse_probe(json: &str, ext: &str) -> CmdResult<Probe> {
     })
 }
 
+/// The facts of a picture read from its header, for a PC without ffprobe.
+fn probe_image_header(path: &Path, ext: &str) -> CmdResult<Probe> {
+    let Some((width, height)) = crate::imagehead::read_dimensions(path, ext) else {
+        return Err(err("unreadable", "the picture header could not be read"));
+    };
+    if width > MAX_SIDE || height > MAX_SIDE {
+        return Err(err(
+            "too-large",
+            format!("{width}x{height} is larger than {MAX_SIDE}"),
+        ));
+    }
+    Ok(Probe {
+        kind: MediaKind::Image,
+        width,
+        height,
+        fps: 0.0,
+        frames: 1,
+        duration_sec: 0.0,
+        has_audio: false,
+        codec: match ext {
+            "jpg" | "jpeg" => "mjpeg",
+            other => other,
+        }
+        .to_owned(),
+        preview_playable: true,
+        mime: mime_for(ext),
+    })
+}
+
 /// Arguments of the ffprobe call. Local files only: `-protocol_whitelist file` stops a playlist from
 /// making ffprobe open a network address.
 pub fn probe_args(path: &Path) -> Vec<String> {
@@ -451,12 +480,20 @@ pub fn register_path_as(app: &AppHandle, path: &Path, pinned: bool) -> CmdResult
     }
     let path = simplify_verbatim(&real);
     let ffmpeg = app.state::<FfmpegManager>();
-    let (code, out) =
-        ffmpeg.run_capture("ffprobe", &probe_args(&path), PROBE_TIMEOUT, PROBE_LIMIT)?;
-    if code != Some(0) {
-        return Err(err("unreadable", "ffprobe could not read this file"));
-    }
-    let probe = parse_probe(&String::from_utf8_lossy(&out), &ext)?;
+    let probe = match ffmpeg.run_capture("ffprobe", &probe_args(&path), PROBE_TIMEOUT, PROBE_LIMIT)
+    {
+        // A photo needs no ffprobe: its size is in the file header (video needs the tool).
+        Err(e) if e.starts_with("no-ffmpeg") && IMAGE_EXTS.contains(&ext.as_str()) => {
+            probe_image_header(&path, &ext)?
+        }
+        Err(e) => return Err(e),
+        Ok((code, out)) => {
+            if code != Some(0) {
+                return Err(err("unreadable", "ffprobe could not read this file"));
+            }
+            parse_probe(&String::from_utf8_lossy(&out), &ext)?
+        }
+    };
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

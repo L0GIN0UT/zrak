@@ -4,6 +4,7 @@
 //!
 //! Diagnostics (`--selftest`, measurements, test encodes) are behind the `spike` cargo feature.
 
+mod about;
 mod audio;
 mod autostart;
 mod cli;
@@ -16,15 +17,19 @@ mod export;
 #[cfg(feature = "spike")]
 mod export_spike;
 mod ffmpeg;
+mod ffmpeg_setup;
+mod imagehead;
 mod keys;
 mod lifecycle;
 mod locale;
 mod loopback;
 mod media;
+mod migrate;
 mod own;
 mod player;
 mod pointer;
 mod power;
+mod quit_signal;
 mod runs;
 #[cfg(feature = "spike")]
 mod selftest;
@@ -38,6 +43,7 @@ mod sysload;
 #[cfg(feature = "spike")]
 mod test_encode;
 mod tray;
+mod updater;
 mod util;
 mod wallpaper;
 mod winproc;
@@ -72,6 +78,9 @@ pub fn run() {
     let found = player::detect().unwrap_or_else(|e| player::fatal(&e, timed));
     let is_player = found.is_some();
     let cli = cli::parse(std::env::args().skip(1)).unwrap_or_else(|e| fail(2, &e));
+    if cli.quit_running {
+        std::process::exit(quit_signal::run_cli());
+    }
     let diag = diag::from_cli(&cli);
     #[cfg(feature = "spike")]
     if let Some(out) = &cli.make_player {
@@ -108,6 +117,7 @@ pub fn run() {
     let cli_theme = cli.theme.clone();
     let duration = cli.duration_secs;
 
+    let context = tauri::generate_context!();
     let builder = tauri::Builder::default()
         .manage(StatsStore::new())
         .manage(Runs::default())
@@ -123,7 +133,16 @@ pub fn run() {
         .manage(own::OwnState::default())
         .manage(setup::SetupState::default())
         .manage(export::ExportState::default())
+        .manage(updater::Found::default())
         .manage(flags);
+    // The updater plugin is only registered when this build has it AND the config names a key and
+    // an endpoint; without them the plugin would refuse to start and nothing needs it.
+    #[cfg(feature = "updater")]
+    let builder = if updater::configured(context.config()) {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
     let builder = media::install(builder);
     #[cfg(feature = "spike")]
     let builder = builder
@@ -182,6 +201,12 @@ pub fn run() {
         setup::setup_export,
         setup::setup_import_confirm,
         setup::setup_import_cancel,
+        ffmpeg_setup::ffmpeg_detect,
+        ffmpeg_setup::ffmpeg_pick_path,
+        updater::updater_status,
+        updater::updater_check,
+        updater::updater_install,
+        about::about_info,
         convert_check::convcheck_spec,
         convert_check::convcheck_source,
         convert_check::convcheck_output,
@@ -262,6 +287,12 @@ pub fn run() {
         setup::setup_export,
         setup::setup_import_confirm,
         setup::setup_import_cancel,
+        ffmpeg_setup::ffmpeg_detect,
+        ffmpeg_setup::ffmpeg_pick_path,
+        updater::updater_status,
+        updater::updater_check,
+        updater::updater_install,
+        about::about_info,
         commands::ffmpeg_cancel,
         commands::ffmpeg_status,
     ]);
@@ -273,6 +304,19 @@ pub fn run() {
     let built = builder
         .setup(move |app| {
             let handle = app.handle().clone();
+            // First start under the current identifier: bring the old settings folder along.
+            if !selftest && !is_player {
+                if let Some((old, new)) = app
+                    .path()
+                    .app_config_dir()
+                    .ok()
+                    .and_then(|new| migrate::old_dir_for(&new).map(|old| (old, new)))
+                {
+                    if let Err(e) = migrate::migrate_config(&old, &new) {
+                        eprintln!("asci-launcher: could not carry the old settings over: {e}");
+                    }
+                }
+            }
             // The settings file lives in the app config folder; a self-test never touches it.
             let path = if selftest || is_player {
                 None
@@ -311,6 +355,12 @@ pub fn run() {
                 });
             }
             let settings = store.get();
+            app.state::<ffmpeg::FfmpegManager>().set_configured(
+                settings
+                    .ffmpeg_path
+                    .as_deref()
+                    .map(std::path::PathBuf::from),
+            );
             app.state::<Switches>().apply(&settings);
             locale::apply(settings.language.as_deref());
             app.manage(store);
@@ -342,6 +392,10 @@ pub fn run() {
                     // Hidden and without a tray the app could not be reached: show the window.
                     lifecycle::show_main(&handle);
                 }
+            }
+            if !selftest && !is_player {
+                updater::spawn_startup_check(&handle);
+                quit_signal::spawn_listener(handle.clone());
             }
             shellwatch::spawn(handle.clone());
             lifecycle::spawn_monitor(handle.clone());
@@ -383,7 +437,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!());
+        .build(context);
     match built {
         Ok(app) => app.run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
