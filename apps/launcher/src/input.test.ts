@@ -49,9 +49,9 @@ describe('mapPointer', () => {
     expect(mapPointer(at(1000, 350), canvas, grid)).toEqual({ x: 1, y: 0 });
     expect(mapPointer(at(150, 350), canvas, grid)?.x).toBeCloseTo(-1.125, 9); // inside the bar
     // a grid with bars above and below
-    const tall: GridRect = { originX: 0, originY: 100, width: 1000, height: 400 };
+    const tall: GridRect = { originX: 0, originY: 50, width: 1000, height: 500 };
     expect(mapPointer(at(600, 350), canvas, tall)).toEqual({ x: 0, y: 0 });
-    expect(mapPointer(at(600, 150), canvas, tall)).toEqual({ x: 0, y: -1 });
+    expect(mapPointer(at(600, 100), canvas, tall)).toEqual({ x: 0, y: -1 });
   });
 
   it('handles a device pixel ratio other than 1 (canvas backing store scaled against the client)', () => {
@@ -107,13 +107,14 @@ describe('mapPointer on any aspect ratio', () => {
     expect(top).toBeCloseTo(-POINTER_REACH, 9); // the window edge lands on the reach of the themes
     expect(bottom).toBeCloseTo(POINTER_REACH, 9);
     expect(nearTop).toBeGreaterThan(top);
-    expect(nearTop).toBeLessThan(-1);
-    // inside the picture the value is exact
-    const g = grid(1080, 1920);
     expect(map(1080, 1920, 540, 960)?.y).toBeCloseTo(0, 1);
-    expect(map(1080, 1920, 540, g.originY)?.y).toBeCloseTo(-1, 9);
-    // and it keeps growing past the window (another monitor), monotonic
-    expect(map(1080, 1920, 540, -500)?.y ?? 0).toBeLessThan(top);
+    // the gaze is spread over the whole height: every quarter of the way moves it noticeably
+    const q = [0, 240, 480, 720, 960].map((y) => map(1080, 1920, 540, y)?.y ?? 0);
+    for (let i = 1; i < q.length; i++) {
+      expect((q[i] as number) - (q[i - 1] as number)).toBeGreaterThan(0.12);
+    }
+    // past the window (another monitor) it stays at the reach
+    expect(map(1080, 1920, 540, -500)?.y).toBeCloseTo(top, 9);
   });
 
   it('portrait: no step at the picture edge (continuous)', () => {

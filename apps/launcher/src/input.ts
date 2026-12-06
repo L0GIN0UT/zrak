@@ -74,18 +74,21 @@ export function mapPointer(
 export const POINTER_REACH = 1.25;
 
 /**
- * Keeps the whole window useful for the gaze on one axis. `u` is the pointer in picture units
- * (+-1 = the drawn picture's edge); `lo` and `hi` are where the window's own edges fall in the same
- * units. Inside the picture nothing changes; beyond it the value keeps growing linearly, but when
- * the window reaches farther than [`POINTER_REACH`] (a tall monitor under a wide picture: bars
- * above and below) the slope is reduced so that the window edge lands on it, instead of the last
- * part of the window all reading as "as far as it goes". Pure.
+ * Spreads the gaze over the whole window on one axis, whatever the monitor's shape. `u` is the
+ * pointer in picture units (+-1 = the drawn picture's edge); `lo` and `hi` are where the window's
+ * own edges fall in the same units. When the window reaches no farther than [`POINTER_REACH`]
+ * nothing changes. When it does (a tall monitor under a wide picture: bars above and below), the
+ * centre maps to 0, the window edge to the reach, and the way between is one smooth curve that
+ * keeps moving the gaze over the whole height instead of spending it all on the picture and
+ * leaving the bars almost dead. Beyond the window edge the value stays at the reach. Pure.
  */
 export function reach(u: number, lo: number, hi: number): number {
   const edge = Math.max(Math.abs(lo), Math.abs(hi));
-  if (!(edge > POINTER_REACH) || !Number.isFinite(edge) || Math.abs(u) <= 1) return u;
-  const k = (POINTER_REACH - 1) / (edge - 1);
-  return Math.sign(u) * (1 + (Math.abs(u) - 1) * k);
+  if (!(edge > POINTER_REACH) || !Number.isFinite(edge)) return u;
+  const t = Math.min(1, Math.abs(u) / edge);
+  // 1 = a straight line from centre to edge; larger = closer to exact near the centre.
+  const n = Math.sqrt(edge / POINTER_REACH);
+  return Math.sign(u) * POINTER_REACH * (1 - (1 - t) ** n);
 }
 
 /** How far past the picture's edge a far-away cursor can pull (picture units beyond 1). */
