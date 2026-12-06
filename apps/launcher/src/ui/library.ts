@@ -1466,6 +1466,7 @@ export class LibraryView {
     if (document.activeElement !== this.sensRange) this.sensRange.value = String(v);
     if (document.activeElement !== this.sensNumber) this.sensNumber.value = String(v);
     setText(this.sensValue, String(v));
+    this.sensRange.style.setProperty('--fill', `${v}%`);
     const sensOn = rowState(s.settings, 'audio').checked;
     this.sensWrap.toggleAttribute('data-open', sensOn);
     this.sensWrap.inert = !sensOn;

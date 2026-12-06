@@ -1432,7 +1432,8 @@ input[type='number'] {
   border: 0;
   border-radius: var(--r-md);
   background: var(--bg);
-  box-shadow: 0 0 0 1px var(--line-strong);
+  /* inset: an outer ring is cut off by a clipping parent (the collapsing row) */
+  box-shadow: inset 0 0 0 1px var(--line-strong);
   font-size: var(--fs-xs);
 }
 select {
@@ -2311,4 +2312,12 @@ input[type='number']::-webkit-inner-spin-button,
 input[type='number']::-webkit-outer-spin-button {
   -webkit-appearance: none;
   margin: 0;
+}
+
+/* The drawer's sensitivity field holds 0..100: three digits need no more than this. */
+.param.indent {
+  grid-template-columns: minmax(0, 1fr) 44px;
+}
+.param.indent input[type='number'] {
+  width: 44px;
 }
