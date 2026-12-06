@@ -5,14 +5,16 @@
 //! bare press count, is `keys.rs`). Nothing is stored; the caller smooths and discards the values.
 
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetSystemMetrics, WindowFromPoint,
+    GA_ROOT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
 };
 
 use crate::util::CmdResult;
@@ -102,6 +104,53 @@ fn buttons_swapped() -> bool {
     unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 }
 }
 
+/// Whether any mouse button was down at the previous sample, and whether the press that is being
+/// held began on the desktop. One pair for the process: every wallpaper window sees the same press.
+static WAS_DOWN: AtomicBool = AtomicBool::new(false);
+static PRESS_ON_DESKTOP: AtomicBool = AtomicBool::new(true);
+
+/// The desktop layer itself: its two top-level classes. Pure.
+fn is_desktop_class(class: &str) -> bool {
+    matches!(class, "Progman" | "WorkerW")
+}
+
+/// Class of the top-level window `hwnd` belongs to (only compared with the desktop's, then dropped).
+fn root_class(hwnd: HWND) -> String {
+    // SAFETY: plain calls; a vanished handle gives a null root and an empty class.
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let mut buf = [0u16; 64];
+    // SAFETY: `buf` is a valid, writable slice for the duration of the call.
+    let n = unsafe { GetClassNameW(root, &mut buf) };
+    usize::try_from(n)
+        .ok()
+        .and_then(|n| buf.get(..n))
+        .map_or_else(String::new, String::from_utf16_lossy)
+}
+
+/// True when `window` lives inside the desktop layer, i.e. it is shown as wallpaper.
+fn is_wallpaper_window(window: HWND) -> bool {
+    // SAFETY: plain call with a handle that may have vanished (then the root is null).
+    let root = unsafe { GetAncestor(window, GA_ROOT) };
+    root != window && is_desktop_class(&root_class(window))
+}
+
+/// True when the desktop (the wallpaper, an icon, empty space) is what lies under the point, and
+/// not a window of some application or the taskbar.
+fn desktop_under(p: POINT) -> bool {
+    // SAFETY: plain call; a null result means "nothing there".
+    let under = unsafe { WindowFromPoint(p) };
+    !under.is_invalid() && is_desktop_class(&root_class(under))
+}
+
+/// Decides whether the held press counts for a wallpaper: latched when the press begins. Pure.
+fn press_counts(any_down: bool, was_down: bool, latched: bool, on_desktop_now: bool) -> bool {
+    if any_down && !was_down {
+        on_desktop_now
+    } else {
+        latched
+    }
+}
+
 /// `window` is the window whose client area is reported alongside the cursor.
 #[cfg(any(test, feature = "spike"))]
 pub fn sample(window: Option<HWND>) -> CmdResult<PointerSample> {
@@ -126,6 +175,26 @@ pub fn sample_gated(window: Option<HWND>, cursor: bool, clicks: bool) -> CmdResu
         )
     } else {
         (false, false, false)
+    };
+    // A wallpaper reacts only to presses made on the desktop itself: a click inside an application
+    // that happens to be above it is not a click on the wallpaper. Needs the cursor position, so
+    // with the cursor switched off every press counts as before.
+    let (left, right, middle) = if clicks && cursor && window.is_some_and(is_wallpaper_window) {
+        let any = left || right || middle;
+        let counts = press_counts(
+            any,
+            WAS_DOWN.swap(any, Ordering::Relaxed),
+            PRESS_ON_DESKTOP.load(Ordering::Relaxed),
+            any && desktop_under(p),
+        );
+        PRESS_ON_DESKTOP.store(counts, Ordering::Relaxed);
+        if counts {
+            (left, right, middle)
+        } else {
+            (false, false, false)
+        }
+    } else {
+        (left, right, middle)
     };
     let (primary, secondary) = if clicks {
         primary_secondary(left, right, buttons_swapped())
@@ -172,6 +241,18 @@ mod tests {
         assert_eq!(primary_secondary(false, true, true), (true, false));
         assert_eq!(primary_secondary(true, true, true), (true, true));
         assert_eq!(primary_secondary(false, false, true), (false, false));
+    }
+
+    #[test]
+    fn a_press_counts_for_a_wallpaper_only_when_it_began_on_the_desktop() {
+        // begins on the desktop, held while the cursor leaves it: still counts
+        assert!(press_counts(true, false, false, true));
+        assert!(press_counts(true, true, true, false));
+        // begins inside an application, dragged onto the desktop: never counts
+        assert!(!press_counts(true, false, true, false));
+        assert!(!press_counts(true, true, false, true));
+        assert!(is_desktop_class("WorkerW") && is_desktop_class("Progman"));
+        assert!(!is_desktop_class("Shell_TrayWnd") && !is_desktop_class("Chrome_WidgetWin_1"));
     }
 
     #[test]
