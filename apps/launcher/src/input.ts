@@ -1,5 +1,11 @@
 import { AUDIO_BANDS } from '@asci/themes';
 import type { InputSample } from './ipc';
+import {
+  createPointerEase,
+  resumePointerEase,
+  stepPointerEase,
+  type PointerEase,
+} from './pointer-ease';
 
 /** The theme surface (letterboxed grid rectangle) inside the canvas, in canvas pixels. */
 export interface GridRect {
@@ -402,6 +408,10 @@ export class PointerInput {
   private gate: InputGate = OPEN_GATE;
   private readonly parked: { pointerX: number; pointerY: number };
   private readonly scaled = new Float32Array(AUDIO_BANDS);
+  /** The real pointer (null = absent: off, or outside a bounded picture) and its eased copy. */
+  private target: { x: number; y: number } | null = null;
+  private readonly ease: PointerEase;
+  private easeAt: number | null = null;
 
   constructor(
     parked: { pointerX: number; pointerY: number },
@@ -409,6 +419,7 @@ export class PointerInput {
   ) {
     this.day = new DayFollower(dayPhase);
     this.parked = { ...parked };
+    this.ease = createPointerEase(parked.pointerX, parked.pointerY);
     this.input = {
       pointerX: parked.pointerX,
       pointerY: parked.pointerY,
@@ -423,10 +434,8 @@ export class PointerInput {
   setGate(gate: InputGate): void {
     const was = this.gate;
     this.gate = gate;
-    if (!gate.cursor && was.cursor) {
-      this.input.pointerX = this.parked.pointerX;
-      this.input.pointerY = this.parked.pointerY;
-    }
+    // A switched-off cursor is "absent": `easeStep` glides the gaze to rest instead of snapping.
+    if (!gate.cursor && was.cursor) this.target = null;
     if (!gate.clicks) this.input.pointerDown = false;
     if (!gate.audio) {
       this.input.audioLevel = 0;
@@ -469,9 +478,15 @@ export class PointerInput {
     if (ticket !== this.epoch) return;
     const gate = this.gate;
     const p = gate.cursor ? mapPointer(sample, canvas, grid, origin) : null;
-    if (p) {
+    if (!gate.cursor) this.target = null;
+    else if (p) {
       this.input.pointerX = p.x;
       this.input.pointerY = p.y;
+      // Outside a bounded picture (the launcher's preview) the pointer is absent; a whole window or
+      // a wallpaper zone keeps following it beyond its edge.
+      const bounded = origin !== null && !anyClick;
+      const inside = Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1;
+      this.target = !bounded || inside ? { x: p.x, y: p.y } : null;
     }
     // Followers always see the sample (their smoothing stays continuous); the gate decides what
     // reaches the theme. `primary` follows the user's "swap mouse buttons" setting.
@@ -558,9 +573,24 @@ export class PointerInput {
     else delete this.input.audioBands;
   }
 
+  /**
+   * Once per frame, before the theme reads `input`: replaces the pointer by its eased copy (it glides
+   * to rest when the pointer is absent and eases back to it, see `pointer-ease.ts`). `nowMs` is any
+   * steady clock; a host that never calls this keeps the raw value.
+   */
+  easeStep(nowMs: number): void {
+    const dt = this.easeAt === null ? 0 : (nowMs - this.easeAt) / 1000;
+    this.easeAt = nowMs;
+    stepPointerEase(this.ease, this.target, this.parked.pointerX, this.parked.pointerY, dt);
+    this.input.pointerX = this.ease.x;
+    this.input.pointerY = this.ease.y;
+  }
+
   /** The frame loop stopped: forget smoothing and press history so resuming starts clean. */
   suspend(): void {
     this.epoch++;
+    this.easeAt = null;
+    resumePointerEase(this.ease);
     this.audio.reset();
     this.bands.reset();
     delete this.input.audioBands;

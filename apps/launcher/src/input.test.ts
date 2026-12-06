@@ -583,12 +583,17 @@ describe('InputGate', () => {
     const p = new PointerInput({ pointerX: -1.4, pointerY: -1 });
     p.apply(sample(), canvas, grid, 0);
     expect(p.input.pointerX).toBeCloseTo(0);
+    for (let ms = 0; ms <= 600; ms += 16) p.easeStep(ms);
+    expect(p.input.pointerX).toBeCloseTo(0);
     p.setGate({ ...OPEN_GATE, cursor: false });
-    expect(p.input.pointerX).toBe(-1.4);
-    p.apply(sample({ x: 10 }), canvas, grid, 20);
+    p.apply(sample({ x: 10 }), canvas, grid, 620);
+    p.easeStep(616);
+    expect(p.input.pointerX).toBeGreaterThan(-0.2); // gliding, not snapped
+    for (let ms = 632; ms <= 2100; ms += 16) p.easeStep(ms);
     expect(p.input.pointerX).toBe(-1.4);
     p.setGate(OPEN_GATE);
-    p.apply(sample({ x: 10 }), canvas, grid, 40);
+    p.apply(sample({ x: 10 }), canvas, grid, 2100);
+    for (let ms = 2116; ms <= 2600; ms += 16) p.easeStep(ms);
     expect(p.input.pointerX).toBeLessThan(-0.8);
   });
 

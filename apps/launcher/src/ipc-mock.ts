@@ -319,7 +319,7 @@ export function installMock(): void {
   }
   if (q.get('dialog') === '1') {
     setTimeout(() => {
-      window.__asciEmit?.({ type: 'close-requested', themes: ['Eye — photo'], id: 1 });
+      window.__asciEmit?.({ type: 'close-requested', themes: ['Zrak'], id: 1 });
     }, 800);
   }
 }

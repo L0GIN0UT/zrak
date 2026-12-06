@@ -209,7 +209,11 @@ export const en: Readonly<Record<CopyKey, string>> = {
   'zones.zone': 'Zone {n}',
   'zones.clear': 'Clear zone {n}',
   'zones.divider': 'Zone divider {n}',
-  'zones.hint': 'Zone {n}: “Wallpaper” puts this theme there.',
+  'zones.hint': 'Zone {n}: click a theme in the list or drag one.',
+  'zones.prompt': 'Drag a theme here',
+  'zones.choose': 'Choose theme',
+  'zones.change': 'Change theme in zone {n}',
+  'zones.picker': 'Theme for zone {n}',
   // errors
   'fail.title': 'Could not set the wallpaper',
   'fail.body': 'The desktop is unchanged.',
@@ -614,8 +618,8 @@ export const enForms: Readonly<Record<Noun, Readonly<Record<'one' | 'other', str
 /** Theme names, descriptions and per-reaction lines in English; same theme ids as the Russian tables. */
 export const enThemes: ThemeCopy = {
   names: {
-    'eye-photo': 'Eye — photo',
-    eye: 'Eye — classic',
+    'eye-photo': 'Zrak',
+    eye: 'Oculus',
     signal: 'Signal',
     rain: 'Rain',
     swarm: 'Swarm',

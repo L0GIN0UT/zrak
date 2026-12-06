@@ -4,8 +4,10 @@ import {
   ZONE_PRESETS,
   dividers,
   zoneRects,
+  SNAP_POINTS,
   SPLIT_MAX,
   SPLIT_MIN,
+  snapPointOf,
   type Divider,
   type ZonePreset,
   type ZoneConfig,
@@ -13,6 +15,7 @@ import {
 import { themeOnMonitor } from '../model/run-state';
 import { el, setAttr, setText } from './dom';
 import { icon } from './icons';
+import { ZoneDrag } from './zone-drag';
 
 export interface ZonesActions {
   open(open: boolean): void;
@@ -20,6 +23,16 @@ export interface ZonesActions {
   setPreset(preset: ZonePreset): void;
   moveDivider(index: number, value: number): void;
   clearZone(zone: number): void;
+  /** Puts a theme into a zone and selects the zone. */
+  assign(zone: number, themeId: string): void;
+}
+
+/** A theme the picker can offer. */
+export interface PickItem {
+  id: string;
+  name: string;
+  /** An object URL of the card's still, when it exists. */
+  thumb: string | null;
 }
 
 /** Arrow-key step of a focused divider: coarser than the snap distance, so it never sticks. */
@@ -70,6 +83,14 @@ function pictogram(preset: ZonePreset): SVGSVGElement {
   return svg;
 }
 
+/** Where another divider meets `d`, as a fraction of `d`'s own length; null when none does. */
+function crossAt(cfg: ZoneConfig, d: Divider): number | null {
+  const [a = 0.5, b = 0.5] = cfg.splits;
+  if (cfg.preset === 'grid') return d.axis === 'x' ? b : a;
+  if (cfg.preset === 'main-side' && d.axis === 'x') return b;
+  return null;
+}
+
 const pct = (v: number): string => `${(v * 100).toFixed(3)}%`;
 
 interface Cell {
@@ -77,7 +98,12 @@ interface Cell {
   pick: HTMLButtonElement;
   name: HTMLElement;
   clear: HTMLButtonElement;
+  change: HTMLButtonElement;
+  prompt: HTMLElement;
+  choose: HTMLButtonElement;
 }
+
+const PICKER_GAP = 6;
 
 /**
  * The zones of the selected monitor: a layout picker, a miniature of the monitor with draggable
@@ -104,12 +130,19 @@ export class ZonesPanel {
   private readonly lines: HTMLElement[] = [];
   private readonly hint = el('p', { class: 'zhint' });
   private readonly toggleBadge = el('span', { class: 'zbadge' });
-  private dragging: { index: number; axis: 'x' | 'y' } | null = null;
+  private dragging: { index: number; axis: 'x' | 'y'; divider: Divider } | null = null;
+  private snaps: HTMLElement[] = [];
   private lastShape = '';
+  /** The panel is open with a split layout: zones can be filled. */
+  private interactive = false;
+  private selected = 0;
+  private themes: (string | null)[] = [];
+  private themePicker: { root: HTMLElement; anchor: HTMLElement; off: () => void } | null = null;
 
   constructor(
     private readonly actions: ZonesActions,
     private readonly nameOf: (id: string) => string,
+    private readonly catalog: () => PickItem[],
   ) {
     this.toggle.append(icon('zones'), el('span', {}, t('zones.toggle')), this.toggleBadge);
     this.toggle.addEventListener('click', () =>
@@ -149,6 +182,37 @@ export class ZonesPanel {
     this.mini.addEventListener('pointercancel', (e) => this.endDrag(e));
   }
 
+  /** True while a click on a theme card should fill the selected zone. */
+  get filling(): boolean {
+    return this.interactive;
+  }
+
+  get selectedZone(): number {
+    return this.selected;
+  }
+
+  /** Lets theme cards in `list` be dragged onto the zones. */
+  enableDrag(list: HTMLElement, onStart: () => void): void {
+    new ZoneDrag({
+      list,
+      enabled: () => this.interactive,
+      zoneAt: (x, y) => this.zoneAt(x, y),
+      mark: (zone) => this.cells.forEach((c, i) => c.root.classList.toggle('zdrop', i === zone)),
+      drop: (zone, id) => this.actions.assign(zone, id),
+      label: (id) => this.nameOf(id),
+      onStart,
+    });
+  }
+
+  private zoneAt(x: number, y: number): number | null {
+    if (!this.interactive) return null;
+    for (let i = 0; i < this.cells.length; i++) {
+      const r = this.cells[i]?.root.getBoundingClientRect();
+      if (r && x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
+    }
+    return null;
+  }
+
   /** The config shown: the monitor's stored layout or the plain single zone. */
   private config(s: AppState): ZoneConfig | undefined {
     return typeof s.monitorChoice === 'number'
@@ -176,6 +240,8 @@ export class ZonesPanel {
     }
     this.mini.hidden = !multi;
     this.hint.hidden = !multi;
+    this.interactive = open && multi;
+    if (!this.interactive) this.closePicker(false);
     if (!multi || !cfg || monitor === null) return;
     this.renderMini(s, cfg, monitor);
   }
@@ -191,6 +257,7 @@ export class ZonesPanel {
     this.lastShape = shape;
     const rects = zoneRects(cfg.preset, cfg.splits);
     const selected = Math.min(s.zoneSelected, rects.length - 1);
+    this.selected = selected;
     const running = themeOnMonitor(s.runs, monitor) !== null;
     rects.forEach((r, i) => {
       const c = this.cells[i];
@@ -201,8 +268,9 @@ export class ZonesPanel {
       st.width = pct(r.w);
       st.height = pct(r.h);
       const id = cfg.themes[i] ?? null;
+      this.themes[i] = id;
       const label = id === null ? t('zones.empty') : this.nameOf(id);
-      setText(c.name, label);
+      setText(c.name, id === null ? '' : label);
       c.root.classList.toggle('empty', id === null);
       c.root.classList.toggle('on', i === selected);
       c.root.dataset['running'] = String(running && id !== null);
@@ -211,9 +279,15 @@ export class ZonesPanel {
       c.clear.hidden = id === null;
       setAttr(c.clear, 'aria-label', t('zones.clear', { n: i + 1 }));
       setAttr(c.clear, 'title', t('zones.clear', { n: i + 1 }));
+      c.change.hidden = id === null;
+      setAttr(c.change, 'aria-label', t('zones.change', { n: i + 1 }));
+      setAttr(c.change, 'title', t('zones.change', { n: i + 1 }));
+      c.prompt.hidden = id !== null;
+      c.choose.hidden = id !== null;
+      setAttr(c.choose, 'aria-label', `${t('zones.choose')}: ${t('zones.zone', { n: i + 1 })}`);
     });
     dividers(cfg.preset, cfg.splits).forEach((d, i) =>
-      this.placeDivider(this.lines[i], d, cfg.splits[d.index] ?? 0.5),
+      this.placeDivider(this.lines[i], d, cfg.splits[d.index] ?? 0.5, crossAt(cfg, d)),
     );
     setText(this.hint, t('zones.hint', { n: selected + 1 }));
   }
@@ -231,9 +305,17 @@ export class ZonesPanel {
       const clear = el('button', { type: 'button', class: 'zx' });
       clear.append(icon('close'));
       clear.addEventListener('click', () => this.actions.clearZone(i));
-      const root = el('div', { class: 'zcell' }, pick, clear);
+      const change = el('button', { type: 'button', class: 'zx zchange' });
+      change.append(icon('chevron'));
+      change.addEventListener('click', () => this.togglePicker(i, change));
+      const prompt = el('span', { class: 'zprompt' }, t('zones.prompt'));
+      const choose = el('button', { type: 'button', class: 'btn zchoose' });
+      choose.append(icon('plus'), el('span', { class: 'zchoose-t' }, t('zones.choose')));
+      choose.addEventListener('click', () => this.togglePicker(i, choose));
+      const empty = el('span', { class: 'zempty' }, prompt, choose);
+      const root = el('div', { class: 'zcell' }, pick, empty, change, clear);
       this.mini.append(root);
-      this.cells.push({ root, pick, name, clear });
+      this.cells.push({ root, pick, name, clear, change, prompt, choose });
     });
     dividers(cfg.preset, cfg.splits).forEach((d, i) => {
       const line = el('div', {
@@ -245,17 +327,27 @@ export class ZonesPanel {
         'aria-valuemin': Math.round(SPLIT_MIN * 100),
         'aria-valuemax': Math.round(SPLIT_MAX * 100),
       });
-      line.append(el('span', { class: 'zgrip' }));
-      line.addEventListener('pointerdown', (e) => this.startDrag(e, d.index, d.axis, line));
+      line.append(
+        el('span', { class: 'zgrip' }),
+        el('span', { class: 'zval', 'aria-hidden': 'true' }),
+      );
+      line.addEventListener('pointerdown', (e) => this.startDrag(e, d, line));
       line.addEventListener('keydown', (e) => this.onKey(e, d.index));
       this.mini.append(line);
       this.lines.push(line);
     });
   }
 
-  private placeDivider(line: HTMLElement | undefined, d: Divider, value: number): void {
+  private placeDivider(
+    line: HTMLElement | undefined,
+    d: Divider,
+    value: number,
+    cross: number | null,
+  ): void {
     if (!line) return;
     const st = line.style;
+    // The grip sits in the middle of the longer stretch, away from where another divider crosses.
+    st.setProperty('--grip', pct(cross === null ? 0.5 : cross < 0.5 ? (1 + cross) / 2 : cross / 2));
     if (d.axis === 'x') {
       st.left = pct(d.at);
       st.top = pct(d.from);
@@ -269,15 +361,49 @@ export class ZonesPanel {
     }
     setAttr(line, 'aria-valuenow', String(Math.round(value * 100)));
     setAttr(line, 'aria-valuetext', `${Math.round(value * 100)} %`);
+    const label = line.querySelector('.zval');
+    if (label) setText(label, `${Math.round(value * 100)} %`);
+    const snapped = snapPointOf(value);
+    line.classList.toggle('snapped', snapped !== null);
+    if (this.dragging?.index === d.index) {
+      this.snaps.forEach((n, i) => n.classList.toggle('hit', SNAP_POINTS[i] === snapped));
+    }
   }
 
-  private startDrag(e: PointerEvent, index: number, axis: 'x' | 'y', line: HTMLElement): void {
+  private showSnaps(d: Divider): void {
+    for (const p of SNAP_POINTS) {
+      const n = el('span', { class: `zsnap ${d.axis}`, 'aria-hidden': 'true' });
+      if (d.axis === 'x') {
+        n.style.left = pct(p);
+        n.style.top = pct(d.from);
+        n.style.height = pct(d.to - d.from);
+      } else {
+        n.style.top = pct(p);
+        n.style.left = pct(d.from);
+        n.style.width = pct(d.to - d.from);
+      }
+      this.mini.append(n);
+      this.snaps.push(n);
+    }
+  }
+
+  private hideSnaps(): void {
+    for (const n of this.snaps) n.remove();
+    this.snaps = [];
+  }
+
+  private startDrag(e: PointerEvent, d: Divider, line: HTMLElement): void {
     if (e.button !== 0) return;
     e.preventDefault();
     line.setPointerCapture(e.pointerId);
     line.focus();
-    this.dragging = { index, axis };
-    this.mini.classList.add('dragging');
+    this.dragging = { index: d.index, axis: d.axis, divider: d };
+    line.classList.add('active');
+    this.mini.classList.add('dragging', `dragging-${d.axis}`);
+    this.showSnaps(d);
+    const now = Number(line.getAttribute('aria-valuenow') ?? '50') / 100;
+    const hit = snapPointOf(now);
+    this.snaps.forEach((n, i) => n.classList.toggle('hit', SNAP_POINTS[i] === hit));
   }
 
   private onMove(e: PointerEvent): void {
@@ -293,7 +419,9 @@ export class ZonesPanel {
     if (!this.dragging) return;
     this.onMove(e);
     this.dragging = null;
-    this.mini.classList.remove('dragging');
+    this.hideSnaps();
+    for (const l of this.lines) l.classList.remove('active');
+    this.mini.classList.remove('dragging', 'dragging-x', 'dragging-y');
   }
 
   private onKey(e: KeyboardEvent, index: number): void {
@@ -309,5 +437,114 @@ export class ZonesPanel {
     if (next === null) return;
     e.preventDefault();
     this.actions.moveDivider(index, next);
+  }
+
+  // ---- the theme picker --------------------------------------------------------------------------
+
+  private togglePicker(zone: number, anchor: HTMLElement): void {
+    const was = this.themePicker?.anchor === anchor;
+    this.closePicker(false);
+    this.actions.selectZone(zone);
+    if (!was) this.openPicker(zone, anchor);
+  }
+
+  private openPicker(zone: number, anchor: HTMLElement): void {
+    const current = this.currentTheme(zone);
+    const root = el('div', {
+      class: 'zpicker',
+      role: 'listbox',
+      'aria-label': t('zones.picker', { n: zone + 1 }),
+    });
+    root.append(el('div', { class: 'zpicker-h' }, t('zones.picker', { n: zone + 1 })));
+    const options: HTMLButtonElement[] = [];
+    for (const item of this.catalog()) {
+      const opt = el('button', {
+        type: 'button',
+        class: 'zopt',
+        role: 'option',
+        'aria-selected': String(item.id === current),
+      });
+      const th = el('span', { class: 'zopt-th', 'aria-hidden': 'true' });
+      if (item.thumb) th.append(el('img', { alt: '', src: item.thumb, draggable: 'false' }));
+      else th.classList.add('none');
+      opt.append(th, el('span', { class: 'zopt-n' }, item.name));
+      opt.addEventListener('click', () => {
+        this.closePicker(true);
+        this.actions.assign(zone, item.id);
+      });
+      options.push(opt);
+      root.append(opt);
+    }
+    document.body.append(root);
+    const place = (): void => {
+      const a = anchor.getBoundingClientRect();
+      const w = root.offsetWidth;
+      const h = root.offsetHeight;
+      const left = Math.max(8, Math.min(a.left, window.innerWidth - w - 8));
+      const below = a.bottom + PICKER_GAP;
+      const top = below + h <= window.innerHeight - 8 ? below : Math.max(8, a.top - PICKER_GAP - h);
+      root.style.left = `${left}px`;
+      root.style.top = `${top}px`;
+      root.style.transformOrigin = `${Math.max(0, a.left - left)}px ${top >= below ? '0' : '100%'}`;
+    };
+    place();
+    requestAnimationFrame(() => root.classList.add('in'));
+    const onDown = (e: PointerEvent): void => {
+      if (!root.contains(e.target as Node) && !anchor.contains(e.target as Node)) {
+        this.closePicker(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closePicker(true);
+        return;
+      }
+      const at = options.indexOf(document.activeElement as HTMLButtonElement);
+      const step =
+        e.code === 'ArrowDown'
+          ? 1
+          : e.code === 'ArrowUp'
+            ? -1
+            : e.code === 'Home'
+              ? -99
+              : e.code === 'End'
+                ? 99
+                : 0;
+      if (step === 0) return;
+      e.preventDefault();
+      const next = Math.abs(step) === 99 ? (step < 0 ? 0 : options.length - 1) : at + step;
+      options[(next + options.length) % options.length]?.focus();
+    };
+    const close = (): void => this.closePicker(false);
+    document.addEventListener('pointerdown', onDown, true);
+    root.addEventListener('keydown', onKey);
+    window.addEventListener('blur', close);
+    window.addEventListener('resize', close);
+    this.themePicker = {
+      root,
+      anchor,
+      off: () => {
+        document.removeEventListener('pointerdown', onDown, true);
+        window.removeEventListener('blur', close);
+        window.removeEventListener('resize', close);
+      },
+    };
+    (options.find((o) => o.getAttribute('aria-selected') === 'true') ?? options[0])?.focus();
+  }
+
+  private currentTheme(zone: number): string | null {
+    return this.themes[zone] ?? null;
+  }
+
+  private closePicker(restoreFocus: boolean): void {
+    const p = this.themePicker;
+    if (!p) return;
+    this.themePicker = null;
+    p.off();
+    p.root.classList.remove('in');
+    window.setTimeout(() => p.root.remove(), 140);
+    if (restoreFocus && p.anchor.isConnected) p.anchor.focus();
   }
 }

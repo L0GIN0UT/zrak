@@ -22,7 +22,7 @@
   display: grid;
   gap: var(--sp-3);
   padding: var(--sp-3) 2px 2px;
-  max-width: 320px;
+  max-width: 380px;
 }
 .zpick {
   display: flex;
@@ -110,7 +110,7 @@
   transition-duration: var(--t-hover-in);
 }
 .zcell.on .zpick-cell {
-  box-shadow: inset 0 0 0 2px var(--accent);
+  box-shadow: inset 0 0 0 2px var(--select);
 }
 .zcell.empty .zpick-cell {
   background: transparent;
@@ -118,7 +118,71 @@
   box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 .zcell.empty.on .zpick-cell {
-  box-shadow: inset 0 0 0 2px var(--accent);
+  box-shadow: inset 0 0 0 2px var(--select);
+}
+/* a theme card is being dragged: the zone under it takes it */
+.zcell.zdrop .zpick-cell {
+  background: var(--accent-tint);
+  box-shadow: inset 0 0 0 2px var(--select);
+}
+.zcell.zdrop.empty .zpick-cell {
+  background: rgba(98, 214, 224, 0.12);
+}
+.zempty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  pointer-events: none;
+}
+.zprompt {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  text-align: center;
+}
+.zchoose {
+  pointer-events: auto;
+  height: 28px;
+  padding: 0 var(--sp-2);
+  gap: var(--sp-1);
+  font-size: var(--fs-xs);
+}
+.zchoose .ic {
+  width: 14px;
+  height: 14px;
+}
+.zcell {
+  container-type: size;
+}
+@container (max-width: 100px) {
+  .zprompt {
+    display: none;
+  }
+}
+@container (max-width: 140px) {
+  .zchoose-t {
+    display: none;
+  }
+  .zchoose {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+@container (max-height: 100px) {
+  .zprompt {
+    display: none;
+  }
+}
+.zx.zchange {
+  right: 34px;
+}
+.zx.zchange .ic {
+  transform: rotate(90deg);
 }
 .znum {
   font-size: var(--fs-xs);
@@ -158,14 +222,14 @@
   width: 14px;
   height: 14px;
 }
-/* dividers: a thin visible line with a wide grab area */
+/* dividers: a 1 px line with a grip pill, a 16 px grab area, a live percentage while dragging */
 .zdiv {
   position: absolute;
   z-index: 2;
   display: grid;
   place-items: center;
   touch-action: none;
-  outline-offset: -2px;
+  outline: none;
   transition:
     left var(--t-move) var(--ease-drawer),
     top var(--t-move) var(--ease-drawer),
@@ -173,35 +237,185 @@
     height var(--t-move) var(--ease-drawer);
 }
 .zdiv.x {
-  width: 14px;
-  margin-left: -7px;
+  width: 16px;
+  margin-left: -8px;
   cursor: col-resize;
 }
 .zdiv.y {
-  height: 14px;
-  margin-top: -7px;
+  height: 16px;
+  margin-top: -8px;
   cursor: row-resize;
 }
-.zgrip {
-  border-radius: 2px;
+.zdiv::before {
+  content: '';
+  position: absolute;
   background: var(--text-3);
-  transition: background var(--t-hover-out) var(--ease-out);
+  opacity: 0.55;
+  transition:
+    background var(--t-hover-out) var(--ease-out),
+    opacity var(--t-hover-out) var(--ease-out),
+    transform var(--t-hover-out) var(--ease-out);
+}
+.zdiv.x::before {
+  top: 0;
+  bottom: 0;
+  left: 7px;
+  width: 2px;
+  transform: scaleX(0.5);
+}
+.zdiv.y::before {
+  left: 0;
+  right: 0;
+  top: 7px;
+  height: 2px;
+  transform: scaleY(0.5);
+}
+.zgrip {
+  position: absolute;
+  border-radius: 999px;
+  background: var(--text-2);
+  box-shadow: 0 0 0 2px #000;
+  transition:
+    background var(--t-hover-out) var(--ease-out),
+    transform var(--t-hover-out) var(--ease-out),
+    box-shadow var(--t-hover-out) var(--ease-out);
 }
 .zdiv.x .zgrip {
-  width: 3px;
+  left: 5px;
+  top: var(--grip, 50%);
+  width: 6px;
   height: 28px;
+  margin-top: -14px;
 }
 .zdiv.y .zgrip {
+  top: 5px;
+  left: var(--grip, 50%);
   width: 28px;
-  height: 3px;
+  height: 6px;
+  margin-left: -14px;
 }
-.zdiv:hover .zgrip,
-.zdiv:focus-visible .zgrip,
-.zmini.dragging .zdiv:focus .zgrip {
-  background: var(--accent);
-  transition-duration: var(--t-hover-in);
+@media (hover: hover) and (pointer: fine) {
+  .zdiv:hover::before {
+    background: var(--select);
+    opacity: 1;
+    transform: none;
+    transition-duration: var(--t-hover-in);
+  }
+  .zdiv:hover .zgrip {
+    background: var(--text);
+    transition-duration: var(--t-hover-in);
+  }
 }
-.zhint {
+.zdiv:focus-visible .zgrip {
+  background: var(--text);
+  box-shadow:
+    0 0 0 2px #000,
+    0 0 0 4px var(--focus);
+}
+.zdiv:focus-visible::before {
+  background: var(--select);
+  opacity: 1;
+  transform: none;
+}
+.zdiv.active::before {
+  background: var(--select);
+  opacity: 1;
+  transform: none;
+}
+.zdiv.active .zgrip {
+  background: var(--select);
+  transition-duration: var(--t-press);
+}
+.zdiv.active.x .zgrip {
+  transform: scaleX(1.3);
+}
+.zdiv.active.y .zgrip {
+  transform: scaleY(1.3);
+}
+.zdiv.snapped.active .zgrip {
+  background: var(--text);
+}
+.zmini.dragging-x,
+.zmini.dragging-x * {
+  cursor: col-resize;
+}
+.zmini.dragging-y,
+.zmini.dragging-y * {
+  cursor: row-resize;
+}
+/* the live value sits above the pill and shows only while the divider is held */
+.zval {
+  position: absolute;
+  left: var(--zx, 50%);
+  top: var(--zy, 50%);
+  padding: 1px 6px;
+  border-radius: var(--r-lg);
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line-strong);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, calc(-100% - 20px)) scale(0.95);
+  transition:
+    opacity var(--t-exit) var(--ease-out),
+    transform var(--t-exit) var(--ease-out),
+    box-shadow var(--t-hover-out) var(--ease-out),
+    color var(--t-hover-out) var(--ease-out);
+}
+.zdiv.x .zval {
+  --zy: var(--grip, 50%);
+}
+.zdiv.y .zval {
+  --zx: var(--grip, 50%);
+}
+.zdiv.active .zval {
+  opacity: 1;
+  transform: translate(-50%, calc(-100% - 20px));
+  transition-duration: var(--t-enter);
+}
+.zdiv.active.snapped .zval {
+  color: var(--select);
+  box-shadow: 0 0 0 1px var(--select);
+}
+/* faint guides at 1/3, 1/2 and 2/3 while a divider is held; the one it sits on lights up */
+.zsnap {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  background-image: linear-gradient(var(--text-3) 50%, transparent 0);
+  background-size: 1px 6px;
+  opacity: 0.45;
+  animation: zsnap-in var(--t-enter) var(--ease-out) both;
+  transition:
+    opacity var(--t-hover-out) var(--ease-out),
+    background-color var(--t-hover-out) var(--ease-out);
+}
+.zsnap.x {
+  width: 1px;
+  margin-left: -0.5px;
+}
+.zsnap.y {
+  height: 1px;
+  margin-top: -0.5px;
+  background-image: linear-gradient(90deg, var(--text-3) 50%, transparent 0);
+  background-size: 6px 1px;
+}
+.zsnap.hit {
+  opacity: 1;
+  background-image: none;
+  background-color: var(--select);
+}
+@keyframes zsnap-in {
+  from {
+    opacity: 0;
+  }
+}
+.info .zhint {
+  display: block;
+  overflow: visible;
   margin: 0;
   color: var(--text-2);
   font-size: var(--fs-xs);
@@ -209,9 +423,132 @@
 /* short windows: the preview keeps its room, so the panel gets smaller */
 @media (max-height: 700px) {
   .zbody {
-    max-width: 240px;
+    max-width: 280px;
   }
   .zp {
     width: 40px;
+  }
+}
+
+/* the theme picker: a small popover from the zone's button */
+.zpicker {
+  position: fixed;
+  z-index: 60;
+  width: 248px;
+  max-height: min(320px, calc(100vh - 16px));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding: var(--sp-1);
+  border-radius: var(--r-lg);
+  background: var(--raised);
+  box-shadow: var(--shadow-2);
+  opacity: 0;
+  transform: scale(0.96);
+  transition:
+    opacity var(--t-exit) var(--ease-out),
+    transform var(--t-exit) var(--ease-out);
+}
+.zpicker.in {
+  opacity: 1;
+  transform: none;
+  transition-duration: var(--t-enter);
+}
+.zpicker-h {
+  padding: var(--sp-1) var(--sp-2) var(--sp-2);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.zopt {
+  width: 100%;
+  min-height: var(--hit);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  transition: background var(--t-hover-out) var(--ease-out);
+}
+.zopt:hover {
+  background: var(--line);
+  transition-duration: var(--t-hover-in);
+}
+.zopt:active {
+  transform: scale(0.98);
+  transition-duration: var(--t-press);
+}
+.zopt:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.zopt[aria-selected='true'] {
+  box-shadow: inset 2px 0 0 var(--select);
+}
+.zopt-th {
+  flex: none;
+  width: 48px;
+  height: 28px;
+  overflow: hidden;
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+.zopt-th img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.zopt-n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* the ghost that follows the pointer while a card is dragged */
+.zghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 80;
+  max-width: 220px;
+  padding: var(--sp-1) var(--sp-3);
+  overflow: hidden;
+  border-radius: var(--r-lg);
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--line-strong);
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform;
+  transition:
+    opacity var(--t-enter) var(--ease-out),
+    box-shadow var(--t-hover-out) var(--ease-out);
+}
+.zghost.in {
+  opacity: 0.92;
+}
+.zghost.over {
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--select);
+}
+body.zdragging,
+body.zdragging * {
+  cursor: grabbing;
+  user-select: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .zdiv::before,
+  .zdiv.active .zgrip,
+  .zval,
+  .zpicker {
+    transform: none;
+  }
+  .zval {
+    transform: translate(-50%, calc(-100% - 20px));
   }
 }

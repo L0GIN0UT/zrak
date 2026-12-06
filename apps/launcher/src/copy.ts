@@ -212,7 +212,11 @@ const ru = {
   'zones.zone': 'Зона {n}',
   'zones.clear': 'Очистить зону {n}',
   'zones.divider': 'Граница зон {n}',
-  'zones.hint': 'Зона {n}: «На обои» поставит в неё эту тему.',
+  'zones.hint': 'Зона {n}: щёлкните тему в списке или перетащите.',
+  'zones.prompt': 'Перетащите тему сюда',
+  'zones.choose': 'Выбрать тему',
+  'zones.change': 'Сменить тему в зоне {n}',
+  'zones.picker': 'Тема для зоны {n}',
   // errors
   'fail.title': 'Не удалось поставить на обои',
   'fail.body': 'Рабочий стол не изменён.',
@@ -681,8 +685,8 @@ export function plural(n: number, noun: Noun): string {
 
 /** Display names by theme id; a theme without an entry shows the name it registers. */
 const RU_THEME_NAMES: Readonly<Record<string, string>> = {
-  'eye-photo': 'Глаз — фото',
-  eye: 'Глаз — классика',
+  'eye-photo': 'Зрак',
+  eye: 'Око',
   signal: 'Сигнал',
   rain: 'Дождь',
   swarm: 'Рой',

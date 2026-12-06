@@ -20,7 +20,7 @@ export const SPLIT_MIN = 0.2;
 export const SPLIT_MAX = 0.8;
 /** A divider within this distance of 1/3, 1/2 or 2/3 sits exactly on it. */
 export const SNAP_DISTANCE = 0.02;
-const SNAP_POINTS: readonly number[] = [1 / 3, 1 / 2, 2 / 3];
+export const SNAP_POINTS: readonly number[] = [1 / 3, 1 / 2, 2 / 3];
 /** The dark gap between two zones, in CSS pixels. */
 export const ZONE_GAP_PX = 3;
 
@@ -64,6 +64,12 @@ export function snapSplit(v: number): number {
   const c = Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, Number.isFinite(v) ? v : 0.5));
   for (const p of SNAP_POINTS) if (Math.abs(c - p) <= SNAP_DISTANCE) return round4(p);
   return round4(c);
+}
+
+/** The snap point a stored split sits exactly on, or null. */
+export function snapPointOf(v: number): number | null {
+  for (const p of SNAP_POINTS) if (Math.abs(v - round4(p)) < 1e-6) return p;
+  return null;
 }
 
 /** Zone rectangles of a layout, in order (left to right, top to bottom). */

@@ -47,6 +47,7 @@ export interface LibraryActions {
   zonePreset(preset: ZonePreset): void;
   zoneMove(index: number, value: number): void;
   zoneClear(zone: number): void;
+  zoneAssign(zone: number, themeId: string): void;
   toggleReaction(row: ReactionRow): void;
   setSensitivity(value: number): void;
   setPause(on: boolean): void;
@@ -483,7 +484,13 @@ export class LibraryView {
     const nm = el('span', { class: 'nm-row' }, label, ...(miss ? [miss] : []), tag);
     const sub = el('span', { class: 'sub' }, el('span', { class: 'swap' }, strip, rxNames), sr);
     root.append(th, el('span', { class: 't' }, nm, sub));
-    root.addEventListener('click', () => this.actions.dispatch({ type: 'select', id: item.id }));
+    root.addEventListener('click', (e) => {
+      this.actions.dispatch({ type: 'select', id: item.id });
+      // A mouse click on a card while zones are being filled puts the theme into the selected zone.
+      if (e.detail > 0 && this.zones.filling && item.own?.missing !== true) {
+        this.actions.zoneAssign(this.zones.selectedZone, item.id);
+      }
+    });
     let wrap: HTMLElement = root;
     if (item.own) {
       // A button cannot hold a button: the remove cross sits beside the card, in a wrapper.
@@ -592,12 +599,22 @@ export class LibraryView {
         setPreset: (p) => this.actions.zonePreset(p),
         moveDivider: (i, v) => this.actions.zoneMove(i, v),
         clearZone: (z) => this.actions.zoneClear(z),
+        assign: (z, id) => this.actions.zoneAssign(z, id),
       },
       (id) => {
         const item = this.state?.themes.find((i) => i.id === id);
         return item ? this.names(item) : id;
       },
+      () =>
+        (this.state?.themes ?? [])
+          .filter((i) => i.own?.missing !== true)
+          .map((i) => ({
+            id: i.id,
+            name: this.names(i),
+            thumb: this.items.get(i.id)?.th.querySelector('img')?.src ?? null,
+          })),
     );
+    this.zones.enableDrag(this.listScroll, () => this.hidePeek());
     this.monSelect.addEventListener('change', () => {
       const v = this.monSelect.value;
       this.actions.dispatch({ type: 'monitor-choice', value: v === 'all' ? 'all' : Number(v) });
@@ -1054,7 +1071,13 @@ export class LibraryView {
     const s = this.state;
     const missing = s?.themes.find((i) => i.id === id)?.own?.missing === true;
     return (
-      !!s && s.tab === 'library' && !s.clean && s.selectedId !== id && !this.paused && !missing
+      !!s &&
+      s.tab === 'library' &&
+      !s.clean &&
+      s.selectedId !== id &&
+      !this.paused &&
+      !missing &&
+      !document.body.classList.contains('zdragging')
     );
   }
 

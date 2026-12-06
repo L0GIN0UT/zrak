@@ -16,6 +16,7 @@ import {
   placeTheme,
   removeTheme,
   snapSplit,
+  snapPointOf,
   zoneBox,
   zoneBudget,
   zoneCount,
@@ -66,6 +67,12 @@ describe('snapping and moving dividers', () => {
     expect(snapSplit(0)).toBe(0.2);
     expect(snapSplit(1)).toBe(0.8);
     expect(snapSplit(Number.NaN)).toBe(0.5);
+  });
+
+  it('knows which stored split sits on a snap point', () => {
+    expect(snapPointOf(snapSplit(0.34))).toBeCloseTo(1 / 3, 6);
+    expect(snapPointOf(0.5)).toBe(0.5);
+    expect(snapPointOf(0.4)).toBeNull();
   });
 
   it('snaps to a third, a half and two thirds when close, and only then', () => {

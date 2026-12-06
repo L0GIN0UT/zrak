@@ -709,6 +709,7 @@ export class ThemeView {
         fillMarker(grid.glyphs, grid.colors, grid.cols, grid.rows, renderer.ramp.lut);
         return;
       }
+      this.pointer.easeStep(t * 1000); // the gaze never jumps when the pointer comes or goes
       if (this.code) {
         this.stepCode(renderer, this.code, t);
         return;

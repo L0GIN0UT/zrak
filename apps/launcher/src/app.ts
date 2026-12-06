@@ -231,6 +231,13 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     if (monitor === null || !cfg) return;
     setZones(monitor, moveDivider(cfg, index, value), true);
   };
+  const zoneAssign = (zone: number, themeId: string): void => {
+    const monitor = zoneMonitor(store.state);
+    const cfg = monitor === null ? undefined : zonesOf(monitor);
+    if (monitor === null || !cfg) return;
+    setZones(monitor, assignZone(cfg, zone, themeId));
+    dispatch({ type: 'zone-select', zone });
+  };
   const zoneClear = (zone: number): void => {
     const monitor = zoneMonitor(store.state);
     const cfg = monitor === null ? undefined : zonesOf(monitor);
@@ -484,6 +491,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       zonePreset,
       zoneMove,
       zoneClear,
+      zoneAssign,
       toggleReaction: (row: ReactionRow) => changeSettings((s) => toggleReaction(s, row)),
       setSensitivity: (v) => changeSettings((s) => withSensitivity(s, v)),
       setPause: (on) => changeSettings((s) => ({ ...s, pauseFullscreen: on })),
