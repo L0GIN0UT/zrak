@@ -2300,3 +2300,15 @@ body[data-cv='badfile'] .style-scroll {
 .item:focus-visible .tag[data-dyn] {
   padding: 0 6px;
 }
+
+/* Number fields: no native spin buttons — the slider beside the field and the keyboard arrows do
+   that job, and the system control does not belong to the launcher's look. */
+input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}

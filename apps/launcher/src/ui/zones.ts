@@ -259,6 +259,7 @@ export class ZonesPanel {
     const selected = Math.min(s.zoneSelected, rects.length - 1);
     this.selected = selected;
     const running = themeOnMonitor(s.runs, monitor) !== null;
+    const catalog = this.catalog();
     rects.forEach((r, i) => {
       const c = this.cells[i];
       if (!c) return;
@@ -271,6 +272,13 @@ export class ZonesPanel {
       this.themes[i] = id;
       const label = id === null ? t('zones.empty') : this.nameOf(id);
       setText(c.name, id === null ? '' : label);
+      // The zone shows the still of its theme, so a filled zone never looks blank.
+      const thumb = id === null ? null : (catalog.find((x) => x.id === id)?.thumb ?? null);
+      c.pick.style.backgroundImage =
+        thumb === null
+          ? ''
+          : `linear-gradient(to top, rgba(0, 0, 0, 0.78), rgba(0, 0, 0, 0) 55%), url("${thumb}")`;
+      c.root.classList.toggle('pictured', thumb !== null);
       c.root.classList.toggle('empty', id === null);
       c.root.classList.toggle('on', i === selected);
       c.root.dataset['running'] = String(running && id !== null);

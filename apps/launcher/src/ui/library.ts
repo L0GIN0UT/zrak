@@ -692,7 +692,7 @@ export class LibraryView {
       return g;
     };
     this.sensRow.append(
-      el('label', { for: 'sens' }, `${t('drawer.sensitivity')} `, this.sensValue),
+      el('label', { for: 'sens' }, t('drawer.sensitivity')),
       this.sensRange,
       this.sensNumber,
     );
@@ -898,6 +898,8 @@ export class LibraryView {
     const img = el('img', { alt: '', src: url, draggable: 'false' });
     refs.th.append(img);
     refs.th.classList.add('has');
+    // A zone filled with this theme shows the still as soon as it exists.
+    if (this.state) this.zones.render(this.state);
   }
 
   // ---- motion ---------------------------------------------------------------------------------
