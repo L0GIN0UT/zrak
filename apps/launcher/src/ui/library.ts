@@ -924,6 +924,7 @@ export class LibraryView {
     const aspect = (item.grid.cols * cell) / item.grid.rows;
     host.style.width = `${THUMB_WIDTH_PX}px`;
     host.style.height = `${Math.round(THUMB_WIDTH_PX / aspect)}px`;
+    if (item.own) view.setOwnStyle(item.id, item.own.style);
     await view.setTheme(item.id);
     await new Promise<void>((r) => requestAnimationFrame(() => r()));
     view.renderStill(THUMB_SECONDS);
@@ -1571,6 +1572,7 @@ export class LibraryView {
     if (item && key !== null && this.previewKey !== key) {
       const id = item.id;
       this.previewKey = key;
+      if (item.own) view.setOwnStyle(id, item.own.style);
       void view.setTheme(id).catch((err: unknown) => {
         if (this.previewKey === key) this.actions.themeError(err);
       });

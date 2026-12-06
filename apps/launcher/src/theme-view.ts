@@ -26,7 +26,7 @@ import {
   type InputGate,
 } from './input';
 import { pointerSample, ownOpen, soundClaim, soundRelease, type InputSample } from './ipc';
-import { audibleGain, isOwnId, ownStyleSettings } from './model/own';
+import { audibleGain, isOwnId, ownStyleSettings, type OwnStyle } from './model/own';
 import { onOwnSound, soundOwnerOf } from './own-sound';
 import { densityCols, type ReactionLink, type SourceValues } from './model/reactions';
 import {
@@ -173,6 +173,7 @@ export class ThemeView {
   private failureBox: HTMLElement | null = null;
   /** The newest links the page edited for an entry; they win over what the shell sent at open. */
   private linksFor: { id: string; links: readonly ReactionLink[] } | null = null;
+  private styleFor: { id: string; style: OwnStyle } | null = null;
   private themeBroken = false;
   private reported = false;
   private loadToken = 0;
@@ -391,7 +392,9 @@ export class ThemeView {
     try {
       if (stale()) return player?.dispose();
       const frame = this.frameShape();
-      let cfg = renderConfig(ownStyleSettings(opened.style), frame, opened.style.fit);
+      // The look the page already holds wins: the shell may not have saved the last change yet.
+      const look = this.styleFor?.id === id ? this.styleFor.style : opened.style;
+      let cfg = renderConfig(ownStyleSettings(look), frame, look.fit);
       const cap = this.opts.cols;
       if (cap !== undefined && cap < cfg.cols) {
         const g = gridFor(cap, frame);
@@ -431,8 +434,8 @@ export class ThemeView {
           frame,
           gridStep: 0,
           canSound: opened.info.kind === 'video' && opened.info.hasAudio,
-          sound: opened.style.sound,
-          volume: opened.style.volume,
+          sound: look.sound,
+          volume: look.volume,
         };
         player.onFrame(() => {
           run.dirty = true;
@@ -446,8 +449,8 @@ export class ThemeView {
         this.own.baseCols = cfg.cols;
         this.own.frame = frame;
         this.own.gridStep = 0;
-        this.own.sound = opened.style.sound;
-        this.own.volume = opened.style.volume;
+        this.own.sound = look.sound;
+        this.own.volume = look.volume;
       }
       this.entry = null;
       this.runner = null;
@@ -574,6 +577,14 @@ export class ThemeView {
       renderer.setEffects(frame.effects);
     }
     code.scene.request(t, this.pointer.input);
+  }
+
+  /**
+   * The look of an own entry as the page holds it; used by the next `setTheme` of that entry in
+   * place of the shell's copy, which may still be one change behind while it is being saved.
+   */
+  setOwnStyle(id: string, style: OwnStyle): void {
+    this.styleFor = { id, style };
   }
 
   /** The links of the own picture on screen changed: takes effect on the next frame. */
