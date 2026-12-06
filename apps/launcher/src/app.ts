@@ -464,7 +464,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       });
     }
     window.clearTimeout(styleSaves.get(id));
-    if (keys.length === 1 && keys[0] === 'volume') {
+    if (keys.length === 1 && (keys[0] === 'volume' || keys[0] === 'cols')) {
       // A slider drag: the file is written once it has settled.
       styleSaves.set(
         id,

@@ -8,7 +8,7 @@ import {
   type ThemeReactionId,
 } from '../copy';
 import { declaredReactions, searchVisible, type Move, type ThemeItem } from '../model/library';
-import { OWN_DENSITY, clampVolume, lookKey, type OwnStyle } from '../model/own';
+import { clampVolume, lookKey, type OwnStyle } from '../model/own';
 import type { ReactionLink } from '../model/reactions';
 import { saverFps } from '../model/power';
 import { themeRunState } from '../model/run-state';
@@ -37,7 +37,15 @@ import { LinksEditor } from './links-editor';
 import { flipFrom, placeIndicator, duration, cssVar, reducedMotion } from './motion';
 import { privacyNote } from './privacy-note';
 import { Segmented, Swatches } from './converter/controls';
-import { PALETTES, CHARSET_IDS, WEIGHTS, gridFor, swatchGradient } from './converter/style-model';
+import {
+  COLS_MAX,
+  COLS_MIN,
+  PALETTES,
+  CHARSET_IDS,
+  WEIGHTS,
+  gridFor,
+  swatchGradient,
+} from './converter/style-model';
 
 export interface LibraryActions {
   dispatch(a: Action): void;
@@ -276,7 +284,14 @@ export class LibraryView {
   };
   private readonly look = el('section', { class: 'sec own-look' });
   private lookPalette!: Swatches<OwnStyle['palette']>;
-  private lookDensity!: Segmented<'low' | 'medium' | 'high'>;
+  private readonly lookDensity = el('input', {
+    type: 'range',
+    class: 'wide',
+    min: String(COLS_MIN),
+    max: String(COLS_MAX),
+    step: '4',
+    'aria-label': t('st.density'),
+  });
   private lookDensityHint = el('span', { class: 'num' });
   private lookCharset!: Segmented<OwnStyle['charset']>;
   private lookWeight!: Segmented<OwnStyle['weight']>;
@@ -723,6 +738,8 @@ export class LibraryView {
         this.sensWrap,
         privacyNote('privacy.audio', 'privacy.audioFull'),
       ),
+      // What the theme plays, next to what it listens to: a block of its own under the reaction.
+      this.soundBox,
       group(
         'typing',
         this.makeRow('typing', 'keys', t('drawer.typing'), false),
@@ -772,10 +789,8 @@ export class LibraryView {
       t('st.palette'),
       (palette) => change({ palette }),
     );
-    this.lookDensity = new Segmented(
-      (['low', 'medium', 'high'] as const).map((d) => ({ value: d, label: t(`st.density.${d}`) })),
-      t('st.density'),
-      (d) => change({ cols: OWN_DENSITY[d] }),
+    this.lookDensity.addEventListener('input', () =>
+      change({ cols: Number(this.lookDensity.value) }),
     );
     this.lookCharset = new Segmented(
       CHARSET_IDS.map((c) => ({ value: c, label: t(`st.cs.${c}`) })),
@@ -796,11 +811,10 @@ export class LibraryView {
       el('h2', {}, t('own.look')),
       el('h3', {}, t('st.palette')),
       this.lookPalette.root,
-      row(t('st.density'), this.lookDensity.root, this.lookDensityHint),
+      row(t('st.density'), this.lookDensity, this.lookDensityHint),
       row(t('st.charset'), this.lookCharset.root),
       row(t('st.weight'), this.lookWeight.root),
       row(t('own.fit'), this.lookFit.root),
-      this.soundBox,
     );
     this.soundSwitch.addEventListener('click', () =>
       change({ sound: this.soundSwitch.getAttribute('aria-checked') !== 'true' }),
@@ -822,8 +836,13 @@ export class LibraryView {
       el(
         'div',
         { class: 'row' },
-        icon('sound'),
-        el('div', { class: 'lbl' }, el('span', {}, t('own.sound'))),
+        icon('play'),
+        el(
+          'div',
+          { class: 'lbl' },
+          el('span', {}, t('own.sound')),
+          el('small', {}, t('own.sound.hint')),
+        ),
         this.soundSwitch,
       ),
       this.volWrap,
@@ -834,20 +853,20 @@ export class LibraryView {
     const own = item?.own;
     // A code theme has no picture to restyle.
     this.look.hidden = !own || own.code !== undefined;
+    // Only a video that really has sound offers it (never a built-in, a photo or a code theme).
+    this.soundBox.hidden = !own || own.code !== undefined || !own.hasAudio;
     if (!own || own.code !== undefined) return;
     const st = own.style;
     this.lookPalette.set(st.palette);
-    const d = (Object.entries(OWN_DENSITY) as ['low' | 'medium' | 'high', number][]).find(
-      ([, cols]) => cols === st.cols,
-    );
-    this.lookDensity.set(d ? d[0] : null);
+    if (document.activeElement !== this.lookDensity) this.lookDensity.value = String(st.cols);
+    const span = COLS_MAX - COLS_MIN;
+    this.lookDensity.style.setProperty('--fill', `${((st.cols - COLS_MIN) / span) * 100}%`);
     const g = gridFor(st.cols, { width: 16, height: 9 });
     setText(this.lookDensityHint, `${g.width} × ${g.height}`);
     this.lookCharset.set(st.charset);
     this.lookWeight.set(st.weight);
     this.lookFit.set(st.fit);
-    // Only a video that really has sound offers it; the volume folds away while the switch is off.
-    this.soundBox.hidden = !own.hasAudio;
+    // The volume folds away while the switch is off.
     this.soundSwitch.setAttribute('aria-checked', String(st.sound));
     if (document.activeElement !== this.volRange) this.volRange.value = String(st.volume);
     if (document.activeElement !== this.volNumber) this.volNumber.value = String(st.volume);
