@@ -1100,6 +1100,12 @@ body[data-monitors='1'] .monsel {
 .ffcard {
   margin-top: var(--sp-3);
 }
+/* in a narrow panel the buttons take their own row and wrap inside the card */
+.alert.in-panel .btns {
+  flex: 1 1 100%;
+  min-width: 0;
+  justify-content: flex-start;
+}
 .ffcard[hidden] {
   display: none;
 }

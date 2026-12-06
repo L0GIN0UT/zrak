@@ -5,16 +5,15 @@
 //! bare press count, is `keys.rs`). Nothing is stored; the caller smooths and discards the values.
 
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetSystemMetrics, WindowFromPoint,
-    GA_ROOT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN,
+    GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetSystemMetrics, GA_ROOT,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 use crate::util::CmdResult;
@@ -106,8 +105,8 @@ fn buttons_swapped() -> bool {
 
 /// Whether any mouse button was down at the previous sample, and whether the press that is being
 /// held began on the desktop. One pair for the process: every wallpaper window sees the same press.
-static WAS_DOWN: AtomicBool = AtomicBool::new(false);
-static PRESS_ON_DESKTOP: AtomicBool = AtomicBool::new(true);
+/// Read and written under one lock, so two wallpapers sampling at the same moment agree.
+static PRESS: Mutex<(bool, bool)> = Mutex::new((false, true));
 
 /// The desktop layer itself: its two top-level classes. Pure.
 fn is_desktop_class(class: &str) -> bool {
@@ -132,14 +131,6 @@ fn is_wallpaper_window(window: HWND) -> bool {
     // SAFETY: plain call with a handle that may have vanished (then the root is null).
     let root = unsafe { GetAncestor(window, GA_ROOT) };
     root != window && is_desktop_class(&root_class(window))
-}
-
-/// True when the desktop (the wallpaper, an icon, empty space) is what lies under the point, and
-/// not a window of some application or the taskbar.
-fn desktop_under(p: POINT) -> bool {
-    // SAFETY: plain call; a null result means "nothing there".
-    let under = unsafe { WindowFromPoint(p) };
-    !under.is_invalid() && is_desktop_class(&root_class(under))
 }
 
 /// Decides whether the held press counts for a wallpaper: latched when the press begins. Pure.
@@ -181,13 +172,16 @@ pub fn sample_gated(window: Option<HWND>, cursor: bool, clicks: bool) -> CmdResu
     // with the cursor switched off every press counts as before.
     let (left, right, middle) = if clicks && cursor && window.is_some_and(is_wallpaper_window) {
         let any = left || right || middle;
-        let counts = press_counts(
-            any,
-            WAS_DOWN.swap(any, Ordering::Relaxed),
-            PRESS_ON_DESKTOP.load(Ordering::Relaxed),
-            any && desktop_under(p),
-        );
-        PRESS_ON_DESKTOP.store(counts, Ordering::Relaxed);
+        let mut press = PRESS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (was_down, latched) = *press;
+        // The desktop is looked up only at the moment a press begins.
+        let begins = any && !was_down;
+        let on_desktop = begins && crate::wallpaper::desktop_at(p.x, p.y);
+        let counts = press_counts(any, was_down, latched, on_desktop);
+        *press = (any, counts);
+        drop(press);
         if counts {
             (left, right, middle)
         } else {

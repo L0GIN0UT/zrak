@@ -825,6 +825,96 @@ pub fn top_windows(monitor: [i32; 4]) -> Vec<TopWindow> {
     c.out
 }
 
+/// What a top-level window means for a press at a point it contains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Under {
+    /// The desktop layer: the press is on the wallpaper.
+    Desktop,
+    /// Something you cannot see or cannot click (cloaked, click-through, see-through): look below.
+    Nothing,
+    /// A window of some program, or the taskbar: the press is theirs.
+    Window,
+}
+
+/// Classifies one window by its kind alone. Pure.
+pub fn under_kind(desktop: bool, cloaked: bool, click_through: bool, see_through: bool) -> Under {
+    if desktop {
+        Under::Desktop
+    } else if cloaked || click_through || see_through {
+        Under::Nothing
+    } else {
+        Under::Window
+    }
+}
+
+/// Enumeration state for [`desktop_at`].
+struct Probe {
+    at: [i32; 2],
+    verdict: Option<bool>,
+}
+
+unsafe extern "system" fn probe_top(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: `lparam` is the address of the `Probe` that `desktop_at` keeps alive for the whole
+    // (synchronous) EnumWindows call.
+    let probe = unsafe { &mut *(lparam.0 as *mut Probe) };
+    // SAFETY: plain calls with a handle that may vanish meanwhile (they then report false / fail).
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool() {
+        return BOOL(1);
+    }
+    let mut r = RECT::default();
+    // SAFETY: `r` is a valid out parameter.
+    if unsafe { GetWindowRect(hwnd, &raw mut r) }.is_err() {
+        return BOOL(1);
+    }
+    let [x, y] = probe.at;
+    if x < r.left || x >= r.right || y < r.top || y >= r.bottom {
+        return BOOL(1);
+    }
+    let desktop = matches!(class_of(hwnd).as_str(), "Progman" | "WorkerW");
+    // SAFETY: plain call with a valid handle; the cast keeps the 32 style bits.
+    let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    let mut cloaked = 0u32;
+    // SAFETY: `cloaked` is a valid 4-byte out parameter, as DWMWA_CLOAKED requires.
+    let _ = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    let kind = under_kind(
+        desktop,
+        cloaked != 0,
+        ex & WS_EX_TRANSPARENT.0 != 0,
+        ex & WS_EX_LAYERED.0 != 0 && layered_see_through(hwnd),
+    );
+    match kind {
+        Under::Nothing => BOOL(1),
+        Under::Desktop | Under::Window => {
+            probe.verdict = Some(kind == Under::Desktop);
+            BOOL(0)
+        }
+    }
+}
+
+/// True when a press at the screen point (physical pixels) lands on the desktop: walking the
+/// top-level windows from the front, the first one that is really there at the point is the desktop
+/// layer and not a program's window or the taskbar. Invisible helper windows that happen to lie
+/// over a monitor are passed through, which a plain "window at the point" lookup does not do.
+pub fn desktop_at(x: i32, y: i32) -> bool {
+    let _physical = PhysicalScope::enter();
+    let mut probe = Probe {
+        at: [x, y],
+        verdict: None,
+    };
+    // SAFETY: the callback only dereferences `lparam` as the `Probe` that outlives the call. The
+    // call reports an error when the callback stops it early; the verdict is what matters.
+    let _ = unsafe { EnumWindows(Some(probe_top), LPARAM(&raw mut probe as isize)) };
+    // Nothing found at all (the point is on no window): there is only the desktop there.
+    probe.verdict.unwrap_or(true)
+}
+
 /// True while the session is locked or another secure desktop (UAC prompt, sign-in screen) has the
 /// input: the interactive desktop cannot be opened then.
 pub fn session_locked() -> bool {
@@ -1612,6 +1702,15 @@ mod tests {
         let mut pile: Vec<TopWindow> = cases.iter().map(|(_, w)| *w).collect();
         pile.push(top(M1, |_| {}));
         assert_eq!(covering_rule(M1, &pile), Some(CoverRule::FullScreen));
+    }
+
+    #[test]
+    fn a_press_passes_through_windows_that_are_not_really_there() {
+        assert_eq!(under_kind(true, false, false, false), Under::Desktop);
+        assert_eq!(under_kind(false, false, false, false), Under::Window);
+        assert_eq!(under_kind(false, true, false, false), Under::Nothing);
+        assert_eq!(under_kind(false, false, true, false), Under::Nothing);
+        assert_eq!(under_kind(false, false, false, true), Under::Nothing);
     }
 
     #[test]

@@ -172,7 +172,7 @@ export class FfmpegCard {
     this.progressText.hidden = !running;
     if (view) {
       const pct = view.fraction === null ? 0 : Math.round(view.fraction * 100);
-      this.barFill.style.width = `${pct}%`;
+      this.barFill.style.setProperty('--p', String(pct / 100));
       setAttr(this.bar, 'aria-valuenow', String(pct));
       setText(this.progressText, view.text);
     }
