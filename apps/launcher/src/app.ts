@@ -112,12 +112,23 @@ const RESUME_TAB_KEY = 'zrak.resumeTab';
 // After a language change the window reloads straight into Settings: nothing is shown until that
 // tab is selected, so the library never flashes in between.
 const RESUMING = sessionStorage.getItem(RESUME_TAB_KEY) === 'settings';
+/** Shows the window again with a short fade; the tab switch itself is not animated. */
+function revealAfterResume(): void {
+  const body = document.body;
+  if (!body.classList.contains('lang-swap')) return;
+  // Two frames: the Settings tab is laid out with transitions off, then only the fade plays.
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      body.classList.remove('lang-swap');
+      body.classList.add('lang-in');
+      setTimeout(() => body.classList.remove('lang-in'), 260);
+    }),
+  );
+}
 if (RESUMING) {
-  document.documentElement.style.visibility = 'hidden';
+  document.body.classList.add('lang-swap');
   // Whatever happens during start, the window never stays blank.
-  setTimeout(() => {
-    document.documentElement.style.visibility = '';
-  }, 1500);
+  setTimeout(revealAfterResume, 1500);
 }
 const SAVE_DELAY_MS = 200;
 const NARROW_QUERY = '(max-width: 1100px)';
@@ -550,7 +561,9 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       void saveNow()
         .then(() => {
           sessionStorage.setItem(RESUME_TAB_KEY, 'settings');
-          location.reload();
+          // The old language fades out, the new one fades in: no reload is seen.
+          document.body.classList.add('lang-out');
+          setTimeout(() => location.reload(), 150);
         })
         .catch(fail);
     },
@@ -798,9 +811,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   if (sessionStorage.getItem(RESUME_TAB_KEY) === 'settings') {
     sessionStorage.removeItem(RESUME_TAB_KEY);
     dispatch({ type: 'tab', tab: 'settings' });
-    requestAnimationFrame(() => {
-      document.documentElement.style.visibility = '';
-    });
+    revealAfterResume();
   }
   const notices = [requested.notice, info.notice].filter((n): n is string => !!n);
   if (notices.length > 0) dispatch({ type: 'notice', text: notices.join(' · ') });

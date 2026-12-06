@@ -861,3 +861,37 @@ body[data-drawer='closed'] .split > .side.leaving {
 .list-foot {
   flex: none;
 }
+
+/* ---- language change: the window fades out, reloads hidden, fades in on the same tab ----------- */
+body.lang-out {
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+}
+body.lang-swap {
+  opacity: 0;
+}
+body.lang-swap *,
+body.lang-swap *::before,
+body.lang-swap *::after {
+  transition: none !important;
+  animation: none !important;
+}
+body.lang-in {
+  animation: lang-in 220ms ease-out both;
+}
+@keyframes lang-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  body.lang-out {
+    transition: none;
+  }
+  body.lang-in {
+    animation: none;
+  }
+}
