@@ -445,8 +445,17 @@ pub fn reconcile_monitors(app: &AppHandle, lost_before: &mut HashSet<String>, se
             seen.insert(run.label.clone());
         }
         match action {
+            // After a display change the desktop layer itself is rebuilt: its origin moves when a
+            // display appears to the left or above, and its size changes. A display that kept its
+            // own rectangle still needs its window placed again in the new layer coordinates.
+            MonitorAction::Nothing if settled && fate == Fate::Keep => {
+                let _ = replace_wallpaper(app, &run, index);
+            }
             MonitorAction::Nothing => {}
             MonitorAction::Renumber(i, rect) => {
+                if settled {
+                    let _ = replace_wallpaper(app, &run, i);
+                }
                 run.set_place(
                     i,
                     Place {

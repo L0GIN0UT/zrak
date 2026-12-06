@@ -94,12 +94,16 @@ unsafe extern "system" fn watcher_proc(
             let spawned = std::thread::Builder::new()
                 .name("display-change".into())
                 .spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(1200));
-                    lifecycle::reconcile_monitors(
-                        &app,
-                        &mut std::collections::HashSet::new(),
-                        true,
-                    );
+                    // Twice: the shell rebuilds its desktop layer a little after the displays
+                    // themselves settle, and the second pass places the windows in the final one.
+                    for wait_ms in [1200u64, 2500] {
+                        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+                        lifecycle::reconcile_monitors(
+                            &app,
+                            &mut std::collections::HashSet::new(),
+                            true,
+                        );
+                    }
                 });
             if let Err(e) = spawned {
                 eprintln!("asci-launcher: could not check the displays: {e}");
