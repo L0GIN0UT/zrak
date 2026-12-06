@@ -10,7 +10,6 @@ import {
   PollLoop,
   ThemeClock,
   mapPointer,
-  POINTER_REACH,
   OPEN_GATE,
   DayFollower,
   dayPhaseOf,
@@ -45,13 +44,13 @@ describe('mapPointer', () => {
   it('measures against the letterboxed grid rectangle, not the canvas', () => {
     // 1000x600 canvas, grid 800x600 centred: 100 px bars left and right.
     const grid: GridRect = { originX: 100, originY: 0, width: 800, height: 600 };
-    expect(mapPointer(at(200, 350), canvas, grid)).toEqual({ x: -1, y: 0 });
-    expect(mapPointer(at(1000, 350), canvas, grid)).toEqual({ x: 1, y: 0 });
-    expect(mapPointer(at(150, 350), canvas, grid)?.x).toBeCloseTo(-1.125, 9); // inside the bar
+    expect(mapPointer(at(200, 350), canvas, grid)).toEqual({ x: -0.8, y: 0 });
+    expect(mapPointer(at(1000, 350), canvas, grid)).toEqual({ x: 0.8, y: 0 });
+    expect(mapPointer(at(150, 350), canvas, grid)?.x).toBeCloseTo(-0.9, 9); // inside the bar
     // a grid with bars above and below
     const tall: GridRect = { originX: 0, originY: 50, width: 1000, height: 500 };
     expect(mapPointer(at(600, 350), canvas, tall)).toEqual({ x: 0, y: 0 });
-    expect(mapPointer(at(600, 100), canvas, tall)).toEqual({ x: 0, y: -1 });
+    expect(mapPointer(at(600, 100), canvas, tall)?.y).toBeCloseTo(-1 / 1.2, 9);
   });
 
   it('handles a device pixel ratio other than 1 (canvas backing store scaled against the client)', () => {
@@ -59,8 +58,8 @@ describe('mapPointer', () => {
     const hi = { width: 1500, height: 900 };
     const grid: GridRect = { originX: 150, originY: 0, width: 1200, height: 900 };
     expect(mapPointer(at(600, 350), hi, grid)).toEqual({ x: 0, y: 0 });
-    // 100 client px right of the centre = 150 canvas px = 0.25 of the half grid width (600)
-    expect(mapPointer(at(700, 350), hi, grid)?.x).toBeCloseTo(0.25, 9);
+    // 100 client px right of the centre = 150 canvas px = 0.2 of the half canvas width (750)
+    expect(mapPointer(at(700, 350), hi, grid)?.x).toBeCloseTo(0.2, 9);
     // And a 150 % DPI window: client area is physical (1500 wide), canvas is 1500 wide: ratio 1.
     const phys = { x: 0, y: 0, width: 1500, height: 900 };
     expect(
@@ -96,7 +95,8 @@ describe('mapPointer on any aspect ratio', () => {
   it('landscape: the window edge is the plain linear value (nothing is reshaped)', () => {
     const g = grid(1920, 1080);
     const half = g.width / 2;
-    expect(map(1920, 1080, 0, 540)?.x).toBeCloseTo((0 - g.originX - half) / half, 9);
+    expect(g.originX / half).toBeLessThan(0.2); // the bars are thin
+    expect(map(1920, 1080, 0, 540)?.x).toBeCloseTo(-1, 9);
     expect(Math.abs(map(1920, 1080, 0, 540)?.x ?? 9)).toBeLessThan(1.5);
   });
 
@@ -113,8 +113,8 @@ describe('mapPointer on any aspect ratio', () => {
     for (let i = 1; i < q.length; i++) {
       expect((q[i] as number) - (q[i - 1] as number)).toBeGreaterThan(0.12);
     }
-    // past the window (another monitor) it stays at the reach
-    expect(map(1080, 1920, 540, -500)?.y).toBeCloseTo(top, 9);
+    // past the window (another monitor) it keeps growing
+    expect(map(1080, 1920, 540, -500)?.y ?? 0).toBeLessThan(top);
   });
 
   it('portrait: no step at the picture edge (continuous)', () => {
@@ -140,6 +140,9 @@ describe('mapPointer on any aspect ratio', () => {
     expect(at2(960)?.y).toBeCloseTo(POINTER_REACH, 9);
   });
 });
+
+/** The window edge is the full turn. */
+const POINTER_REACH = 1;
 
 describe('ClickCounter', () => {
   it('counts one press per rising edge', () => {

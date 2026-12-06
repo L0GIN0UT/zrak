@@ -70,25 +70,19 @@ export function mapPointer(
   };
 }
 
-/** Themes follow the pointer up to about this far from the picture centre, in half-pictures. */
-export const POINTER_REACH = 1.25;
-
 /**
- * Spreads the gaze over the whole window on one axis, whatever the monitor's shape. `u` is the
- * pointer in picture units (+-1 = the drawn picture's edge); `lo` and `hi` are where the window's
- * own edges fall in the same units. When the window reaches no farther than [`POINTER_REACH`]
- * nothing changes. When it does (a tall monitor under a wide picture: bars above and below), the
- * centre maps to 0, the window edge to the reach, and the way between is one smooth curve that
- * keeps moving the gaze over the whole height instead of spending it all on the picture and
- * leaving the bars almost dead. Beyond the window edge the value stays at the reach. Pure.
+ * Spreads the gaze evenly over the whole window on one axis, whatever the monitor's shape. `u` is
+ * the pointer in picture units (+-1 = the drawn picture's edge); `lo` and `hi` are where the
+ * window's own edges fall in the same units. When the picture fills the window nothing changes.
+ * When the window reaches farther (a tall monitor under a wide picture: bars above and below), the
+ * value is scaled so that the window edge is exactly 1: the full turn of every theme (the eyes stop
+ * at 1), reached at the very edge of the screen and not somewhere inside it. Past the window
+ * (another monitor) it keeps growing; themes that can turn farther use that. Pure.
  */
 export function reach(u: number, lo: number, hi: number): number {
   const edge = Math.max(Math.abs(lo), Math.abs(hi));
-  if (!(edge > POINTER_REACH) || !Number.isFinite(edge)) return u;
-  const t = Math.min(1, Math.abs(u) / edge);
-  // 1 = a straight line from centre to edge; larger = closer to exact near the centre.
-  const n = Math.sqrt(edge / POINTER_REACH);
-  return Math.sign(u) * POINTER_REACH * (1 - (1 - t) ** n);
+  if (!(edge > 1) || !Number.isFinite(edge)) return u;
+  return u / edge;
 }
 
 /** How far past the picture's edge a far-away cursor can pull (picture units beyond 1). */
