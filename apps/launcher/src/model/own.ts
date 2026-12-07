@@ -40,8 +40,17 @@ export interface OwnStyle {
 
 export const DEFAULT_OWN_VOLUME = 50;
 
+/**
+ * The palettes offered for an own photo or video: the file's own colours first (a new entry starts
+ * with them, it is the user's picture), then the product's palettes.
+ */
+export const OWN_PALETTES: readonly OwnStyle['palette'][] = [
+  'source',
+  ...PALETTES.filter((p) => p !== 'source'),
+];
+
 export const DEFAULT_OWN_STYLE: OwnStyle = Object.freeze({
-  palette: 'crimson',
+  palette: 'source',
   cols: 168,
   charset: 'symbols',
   weight: 500,

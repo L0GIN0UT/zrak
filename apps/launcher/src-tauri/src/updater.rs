@@ -258,6 +258,17 @@ pub fn updater_status(app: AppHandle) -> UpdaterInfo {
     }
 }
 
+/// Keeps what a check found and tells the launcher page (it marks its Settings tab while a newer
+/// version waits).
+fn remember(app: &AppHandle, offer: Option<Offer>) {
+    let version = offer.as_ref().map(|o| o.version.clone());
+    *lock(&app.state::<Found>().offer) = offer;
+    crate::lifecycle::emit_main(
+        app,
+        &serde_json::json!({ "type": "update-available", "version": version }),
+    );
+}
+
 /// At start, when updates are switched on and the setting allows it: one quiet check in the
 /// background. Does nothing (no thread, no network) otherwise.
 pub fn spawn_startup_check(app: &AppHandle) {
@@ -271,7 +282,7 @@ pub fn spawn_startup_check(app: &AppHandle) {
         }
         let (result, offer) = live::check(&app).await;
         if result.state != "failed" {
-            *lock(&app.state::<Found>().offer) = offer;
+            remember(&app, offer);
         }
     });
 }
@@ -288,7 +299,7 @@ pub async fn updater_check(app: AppHandle) -> CmdResult<UpdaterInfo> {
     }
     let (result, offer) = live::check(&app).await;
     if result.state != "failed" {
-        *lock(&app.state::<Found>().offer) = offer;
+        remember(&app, offer);
     }
     Ok(result)
 }

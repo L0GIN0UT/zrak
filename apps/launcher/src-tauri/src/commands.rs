@@ -164,7 +164,7 @@ pub fn theme_titles_set(
 /// The page confirms it received a close request (so the shell does not fall back).
 /// Whether the app starts with Windows, as the system will really treat it.
 #[tauri::command]
-pub fn autostart_get() -> bool {
+pub async fn autostart_get() -> bool {
     crate::autostart::is_enabled()
 }
 
@@ -214,6 +214,36 @@ pub fn accent_report(
             alive,
         );
     }
+}
+
+fn lockscreen_dir(app: &AppHandle) -> CmdResult<std::path::PathBuf> {
+    use tauri::Manager as _;
+    app.path()
+        .app_config_dir()
+        .map(|d| d.join("lockscreen"))
+        .map_err(|e| format!("settings folder: {e}"))
+}
+
+/// Whether the lock screen shows a frame of ours, and whether the previous picture is kept.
+#[tauri::command]
+pub async fn lockscreen_state(app: AppHandle) -> CmdResult<crate::lockscreen::LockState> {
+    Ok(crate::lockscreen::state(&lockscreen_dir(&app)?))
+}
+
+/// Puts a still frame of a theme (a JPEG the page rendered) on the Windows lock screen.
+#[tauri::command]
+pub async fn lockscreen_set(
+    app: AppHandle,
+    theme_id: String,
+    data: Vec<u8>,
+) -> CmdResult<crate::lockscreen::LockState> {
+    crate::lockscreen::set(&lockscreen_dir(&app)?, &theme_id, &data)
+}
+
+/// Puts back the picture the lock screen had before the first frame.
+#[tauri::command]
+pub async fn lockscreen_restore(app: AppHandle) -> CmdResult<crate::lockscreen::LockState> {
+    crate::lockscreen::restore(&lockscreen_dir(&app)?)
 }
 
 #[tauri::command]

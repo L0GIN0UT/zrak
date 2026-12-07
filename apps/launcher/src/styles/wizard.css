@@ -1,8 +1,10 @@
 /* First-start setup: a dialog with four steps. Rows inside it use the shared `.row` rules
    (tokens.css); this file holds only the frame, the step dots and the tray drawing. */
+/* The dialog never grows past the window: the steps scroll inside it, the footer stays in view
+   (the window can be as low as 540 px). */
 .dialog.wizard {
   width: min(600px, 100%);
-  max-height: 100%;
+  max-height: calc(100vh - 2 * var(--sp-4));
   padding: var(--sp-5);
   grid-template-rows: auto minmax(0, 1fr) auto;
   gap: var(--sp-3);

@@ -64,6 +64,9 @@
     "allow-updater-install",
     "allow-about-info",
     "allow-autostart-fast-get",
-    "allow-autostart-fast-set"
+    "allow-autostart-fast-set",
+    "allow-lockscreen-state",
+    "allow-lockscreen-set",
+    "allow-lockscreen-restore"
   ]
 }

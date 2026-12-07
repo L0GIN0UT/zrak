@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::OnceLock;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -15,14 +15,17 @@ use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
     RegisterWindowMessageW, TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, MSG,
-    PBT_POWERSETTINGCHANGE, WINDOW_EX_STYLE, WM_DISPLAYCHANGE, WM_POWERBROADCAST, WNDCLASSW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    PBT_POWERSETTINGCHANGE, WINDOW_EX_STYLE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 #[cfg(feature = "spike")]
 use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
 
 use crate::lifecycle;
+
+/// How long the end of the Windows session waits for the user's colours to be put back.
+const END_SESSION_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -84,6 +87,21 @@ unsafe extern "system" fn watcher_proc(
             if let Err(e) = spawned {
                 eprintln!("asci-launcher: could not start the wallpaper recovery: {e}");
             }
+        }
+        return LRESULT(0);
+    }
+    // Sign-out or shutdown: the app's normal exit does not run then, so the user's Windows colours
+    // are put back here. The process may be ended as soon as this returns, hence the bounded wait
+    // inside the window procedure.
+    if msg == WM_QUERYENDSESSION {
+        return LRESULT(1);
+    }
+    if msg == WM_ENDSESSION && wparam.0 != 0 {
+        if let Some(accent) = APP
+            .get()
+            .and_then(|app| app.try_state::<crate::accent::AccentSync>())
+        {
+            accent.restore_and_wait(END_SESSION_WAIT);
         }
         return LRESULT(0);
     }

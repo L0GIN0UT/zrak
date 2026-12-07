@@ -1,3 +1,4 @@
+import type { LockShellState } from './model/lockscreen';
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { AUDIO_BANDS, type ThemeReaction } from '@asci/themes';
 import type { SourceInfo } from './convert/backend';
@@ -329,6 +330,8 @@ export type ShellEvent =
   | { type: 'notice'; text: string }
   /** The set of wallpapers changed: a wallpaper page tells the colour of its picture again. */
   | { type: 'accent-ask' }
+  /** A check for updates finished: the newer version that waits, or null when there is none. */
+  | { type: 'update-available'; version: string | null }
   /** The tray asked for one of the launcher's sections. */
   | { type: 'open-tab'; tab: 'library' | 'converter' | 'settings' }
   | { type: 'setup-staged'; summary: unknown }
@@ -356,6 +359,15 @@ export const autostartFastSet = (enabled: boolean): Promise<boolean> =>
 /** A wallpaper page reports one colour of its picture (the shell ignores it while the setting is off). */
 export const accentReport = (r: number, g: number, b: number): Promise<void> =>
   invoke<undefined>('accent_report', { r, g, b });
+/** Whether the lock screen shows a frame of ours, and whether the previous picture is kept. */
+export const lockscreenState = (): Promise<LockShellState> =>
+  invoke<LockShellState>('lockscreen_state');
+/** Puts a still frame of a theme (JPEG bytes) on the Windows lock screen. */
+export const lockscreenSet = (themeId: string, data: number[]): Promise<LockShellState> =>
+  invoke<LockShellState>('lockscreen_set', { themeId, data });
+/** Puts back the picture the lock screen had before the first frame. */
+export const lockscreenRestore = (): Promise<LockShellState> =>
+  invoke<LockShellState>('lockscreen_restore');
 export const closeAck = (id: number): Promise<void> => invoke<undefined>('close_ack', { id });
 /** Tells the shell each theme's display name (for the tray and dialogs). */
 export const themeTitlesSet = (titles: Record<string, string>): Promise<void> =>

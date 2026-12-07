@@ -4,17 +4,23 @@ import { privacyNote } from './privacy-note';
 import type { Settings } from '../ipc';
 import { rowState, toggleReaction } from '../model/settings-model';
 import type { AppState } from '../model/state';
-import { el } from './dom';
-import type { IconName } from './icons';
+import { el, setText } from './dom';
+import { icon, type IconName } from './icons';
 import type { StartupModel } from '../model/startup';
 import { settingRow, switchButton } from './rows';
 import { LaunchControls } from './startup-controls';
+import type { LockScreenModel } from '../model/lockscreen';
+import { reducedMotion } from './motion';
 import { AboutSection, UpdatesRow, type AboutHost } from './about';
 
 export interface SettingsActions {
   change(patch: (s: Settings) => Settings): void;
   /** Start with Windows and early start: the model that talks to the shell. */
   startup: StartupModel;
+  /** The lock screen: what it shows, putting the previous picture back, and a theme's name. */
+  lock: LockScreenModel;
+  restoreLock(): void;
+  themeName(id: string): string;
   /** Stores the interface language; the page reloads to apply it. */
   setLanguage(lang: Lang): void;
   /** Updates and About: what the shell knows. */
@@ -156,7 +162,7 @@ export class SettingsView {
     );
     col.append(this.section('s-win', t('set.window'), ROWS.window));
     const wall = this.section('s-wall', t('set.wallpapers'), ROWS.wallpapers);
-    wall.append(this.launch.accent.root, this.launch.selection.root);
+    wall.append(this.launch.accent.root, this.launch.selection.root, this.lockRow());
     col.append(wall);
     col.append(this.perfSection());
     col.append(this.powerSection());
@@ -166,12 +172,66 @@ export class SettingsView {
     col.append(this.section('s-react', t('set.reactions'), ROWS.reactions));
     const updates = this.section('s-upd', t('set.updates'), ROWS.updates);
     updates.append(this.updates.root);
+    this.updatesTitle = updates.querySelector('h2');
     col.append(updates);
     col.append(this.about.root);
     this.root.append(col);
   }
 
   private readonly launch: LaunchControls;
+  private updatesTitle: HTMLElement | null = null;
+  private readonly updateMark = icon('alert');
+
+  /**
+   * A check found a newer version (or none): the Updates heading carries the same warning mark as
+   * the Settings tab, and the row shows what the shell knows now.
+   */
+  setUpdate(version: string | null): void {
+    if (version === null) this.updateMark.remove();
+    else {
+      this.updateMark.classList.add('h-alert');
+      this.updatesTitle?.append(this.updateMark);
+    }
+    void this.updates.load();
+  }
+
+  /** Brings the Updates section into view (the page is already shown); the scroll flows. */
+  scrollToUpdates(): void {
+    const section = this.updatesTitle?.closest('section');
+    if (!section) return;
+    // After this frame: the tab has just become visible and has no layout yet.
+    requestAnimationFrame(() =>
+      section.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' }),
+    );
+  }
+
+  private readonly lockHint = el('small', {});
+  private readonly lockRestore = el(
+    'button',
+    { type: 'button', class: 'btn', disabled: true },
+    t('set.lock.restore'),
+  );
+
+  /** The lock screen: which theme's frame it shows, and the way back to the previous picture. */
+  private lockRow(): HTMLElement {
+    const row = settingRow({ icon: 'lock', label: t('set.lock'), control: this.lockRestore });
+    row.lbl.append(this.lockHint);
+    this.lockRestore.addEventListener('click', () => this.actions.restoreLock());
+    const paint = (): void => {
+      const s = this.actions.lock.state;
+      setText(
+        this.lockHint,
+        s.themeId === null
+          ? t('set.lock.none')
+          : t('set.lock.ours', { name: this.actions.themeName(s.themeId) }),
+      );
+      this.lockRestore.disabled = !s.canRestore || s.busy;
+    };
+    this.actions.lock.subscribe(paint);
+    paint();
+    return row.root;
+  }
+
   private readonly updates: UpdatesRow;
   private readonly about: AboutSection;
   private loaded = false;

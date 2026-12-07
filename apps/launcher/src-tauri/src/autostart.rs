@@ -209,6 +209,10 @@ pub fn set(enabled: bool) -> CmdResult<()> {
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// How long an elevated helper may take (the consent prompt is answered before it starts).
 const HELPER_WAIT_MS: u32 = 30_000;
+/// How long the tool may take when run with this program's own rights.
+const PLAIN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// `FILE_SHARE_READ`: others may read the file, nobody may write, rename or delete it.
+const SHARE_READ_ONLY: u32 = 0x0000_0001;
 
 /// The signed-in user's security identifier as text (names the task and its owner; never leaves
 /// this PC).
@@ -315,17 +319,32 @@ fn schtasks() -> std::path::PathBuf {
     Path::new(&root).join("System32").join("schtasks.exe")
 }
 
-/// Runs the tool with this program's own rights; true when it reports success.
+/// Runs the tool with this program's own rights; true when it reports success. A tool that does
+/// not answer in [`PLAIN_WAIT`] is stopped and counts as a failure.
 fn run_plain(args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
-    std::process::Command::new(schtasks())
+    let spawned = std::process::Command::new(schtasks())
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .is_ok_and(|s| s.success())
+        .spawn();
+    let Ok(mut child) = spawned else { return false };
+    let end = std::time::Instant::now() + PLAIN_WAIT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 /// Runs the tool after Windows asked for an administrator's consent. A refusal is an error.
@@ -379,10 +398,26 @@ fn task_exists(name: &str) -> bool {
 /// Registers the task from its definition: first with this program's rights, and only when that
 /// is refused (`elevate`) through the consent prompt.
 fn create_task(name: &str, xml: &str, elevate: bool) -> CmdResult<()> {
-    let file = std::env::temp_dir().join(format!("zrak-autostart-{}.xml", std::process::id()));
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let file =
+        std::env::temp_dir().join(format!("zrak-autostart-{}-{stamp}.xml", std::process::id()));
     let mut bytes = vec![0xFF, 0xFE]; // UTF-16, as the definition says
     bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
-    std::fs::write(&file, bytes).map_err(|e| format!("task file: {e}"))?;
+    // A new file that stays open until the tool has read it: while it is open nobody else can
+    // write, replace or remove it, so what an administrator consents to is this definition.
+    let mut held = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(SHARE_READ_ONLY)
+        .open(&file)
+        .map_err(|e| format!("task file: {e}"))?;
+    held.write_all(&bytes)
+        .and_then(|()| held.flush())
+        .map_err(|e| format!("task file: {e}"))?;
     let path = file.to_string_lossy().into_owned();
     let done = if run_plain(&["/create", "/tn", name, "/xml", &path, "/f"]) {
         Ok(())
@@ -391,6 +426,7 @@ fn create_task(name: &str, xml: &str, elevate: bool) -> CmdResult<()> {
     } else {
         Err("the scheduler refused the task".into())
     };
+    drop(held);
     let _ = std::fs::remove_file(&file);
     done
 }

@@ -219,6 +219,24 @@ kbd {
     color var(--t-fast),
     background var(--t-fast);
 }
+.settings h2 .h-alert {
+  width: 14px;
+  height: 14px;
+  margin-left: var(--sp-2);
+  vertical-align: -2px;
+  color: var(--warn);
+}
+/* a newer version waits: a warning mark on the Settings tab, in the tab's own line */
+.tab .tab-alert {
+  width: 14px;
+  height: 14px;
+  color: var(--warn);
+  flex: none;
+  /* a 32 px target around the 14 px mark: a press on it leads to the Updates section */
+  box-sizing: content-box;
+  padding: 9px;
+  margin: -9px -9px -9px -5px;
+}
 .tab:first-child {
   border-left: 1px solid var(--line);
 }
@@ -398,6 +416,11 @@ kbd {
   padding: 0 var(--sp-2);
   font-size: var(--fs-xs);
   position: relative;
+}
+/* a request is on its way: the button says so and does not take a second press */
+.btn[aria-busy='true'] {
+  opacity: 0.6;
+  cursor: progress;
 }
 .btn.small::after {
   content: '';
@@ -1975,6 +1998,13 @@ body[data-clean] .split > .side {
 }
 .info-top .btn {
   flex: none;
+}
+/* a very narrow window (a large zoom): the buttons go to the next line instead of being cut off */
+@media (max-width: 640px) {
+  .info-top {
+    flex-wrap: wrap;
+    row-gap: var(--sp-2);
+  }
 }
 .info h1 {
   white-space: normal;

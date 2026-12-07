@@ -47,7 +47,8 @@ pub const VOLUME_MAX: u32 = 100;
 impl Default for OwnStyle {
     fn default() -> Self {
         Self {
-            palette: "crimson".into(),
+            // A new entry shows the file's own colours: it is the user's picture.
+            palette: "source".into(),
             cols: 168,
             charset: "symbols".into(),
             weight: 500,

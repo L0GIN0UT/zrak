@@ -8,7 +8,7 @@ import {
   type ThemeReactionId,
 } from '../copy';
 import { declaredReactions, searchVisible, type Move, type ThemeItem } from '../model/library';
-import { clampVolume, lookKey, type OwnStyle } from '../model/own';
+import { clampVolume, lookKey, OWN_PALETTES, type OwnStyle } from '../model/own';
 import type { ReactionLink } from '../model/reactions';
 import { saverFps } from '../model/power';
 import { themeRunState } from '../model/run-state';
@@ -34,12 +34,12 @@ import { append, clear, el, setAttr, setText } from './dom';
 import { icon, type IconName } from './icons';
 import { LinksEditor } from './links-editor';
 import { flipFrom, placeIndicator, duration, cssVar, reducedMotion } from './motion';
+import type { LockScreenModel } from '../model/lockscreen';
 import { privacyNote } from './privacy-note';
 import { Segmented, Swatches } from './converter/controls';
 import {
   COLS_MAX,
   COLS_MIN,
-  PALETTES,
   CHARSET_IDS,
   WEIGHTS,
   gridFor,
@@ -68,6 +68,10 @@ export interface LibraryActions {
   relinkOwn(id: string): void;
   /** Opens the share sheet for a theme (a built-in one or the user's own). */
   shareSetup(id: string): void;
+  /** Puts a still frame of a theme on the Windows lock screen. */
+  setLockScreen(id: string): void;
+  /** What the lock screen shows (the button reflects it). */
+  lock: LockScreenModel;
   setOwnStyle(id: string, patch: Partial<OwnStyle>): void;
   setOwnLinks(id: string, links: ReactionLink[]): void;
 }
@@ -205,6 +209,11 @@ export class LibraryView {
     type: 'button',
     class: 'btn small',
     title: t('share.btn.title'),
+  });
+  private readonly lockButton = el('button', {
+    type: 'button',
+    class: 'btn small',
+    title: t('lock.btn.title'),
   });
   private readonly segInd = el('span', { class: 'slide-ind seg-ind', 'aria-hidden': 'true' });
   private readonly drawerButton = el('button', {
@@ -530,6 +539,13 @@ export class LibraryView {
       const id = this.state?.selectedId;
       if (id) this.actions.shareSetup(id);
     });
+    this.lockButton.addEventListener('click', () => {
+      const id = this.state?.selectedId;
+      if (id && this.lockButton.getAttribute('aria-busy') !== 'true') {
+        this.actions.setLockScreen(id);
+      }
+    });
+    this.actions.lock.subscribe(() => this.renderLock());
     this.drawerButton.append(icon('panel'), t('preview.reactions'));
     this.drawerButton.addEventListener('click', () =>
       this.actions.dispatch({ type: 'drawer-toggle' }),
@@ -540,6 +556,7 @@ export class LibraryView {
       this.name,
       el('span', { class: 'sp' }),
       this.shareButton,
+      this.lockButton,
       this.cleanButton,
       this.drawerButton,
     );
@@ -743,7 +760,7 @@ export class LibraryView {
     const row = (title: string, control: HTMLElement, hint?: HTMLElement): HTMLElement =>
       el('div', { class: 'h3row' }, el('h3', {}, title), hint, control);
     this.lookPalette = new Swatches(
-      PALETTES.map((p) => ({ value: p, label: t(`st.pal.${p}`), gradient: swatchGradient(p) })),
+      OWN_PALETTES.map((p) => ({ value: p, label: t(`st.pal.${p}`), gradient: swatchGradient(p) })),
       t('st.palette'),
       (palette) => change({ palette }),
     );
@@ -805,6 +822,28 @@ export class LibraryView {
       ),
       this.volWrap,
     );
+  }
+
+  /**
+   * The lock-screen button. It is an action, not a toggle: it says what a press does, and names
+   * the state when this theme's frame is already there (a press then renews the frame).
+   */
+  private renderLock(): void {
+    const lock = this.actions.lock.state;
+    const item = this.state?.themes.find((i) => i.id === this.state?.selectedId);
+    const mine = lock.themeId !== null && lock.themeId === item?.id;
+    const key = `${mine}`;
+    if (this.lockButton.dataset['shown'] !== key) {
+      this.lockButton.dataset['shown'] = key;
+      clear(this.lockButton);
+      this.lockButton.append(icon(mine ? 'check' : 'lock'), t(mine ? 'lock.on' : 'lock.btn'));
+    }
+    this.lockButton.title = item?.own?.missing
+      ? t('lock.why.missing')
+      : item?.own?.code !== undefined
+        ? t('lock.why.code')
+        : t(mine ? 'lock.on.title' : 'lock.btn.title');
+    this.lockButton.setAttribute('aria-busy', String(lock.busy));
   }
 
   private renderLook(item: ThemeItem | null): void {
@@ -1351,6 +1390,10 @@ export class LibraryView {
     const shown = missing || failed || notice;
     this.alert.toggleAttribute('data-open', shown);
     this.alert.inert = !shown;
+    // Good news is not a warning: no amber, and announced politely.
+    const calm = notice && s.noticeDone;
+    this.alert.classList.toggle('done', calm);
+    this.alert.setAttribute('role', calm ? 'status' : 'alert');
     if (!shown) return; // the old text stays while the banner fades out
     this.alertTitle.textContent = missing
       ? t('own.missing.title')
@@ -1391,6 +1434,9 @@ export class LibraryView {
     if (!item) return;
     // A picture whose file is gone has nothing to share until it is found again.
     this.shareButton.disabled = item.own?.missing === true;
+    // A scene with code draws only inside its sandbox and a missing file draws nothing: no frame.
+    this.lockButton.disabled = item.own?.missing === true || item.own?.code !== undefined;
+    this.renderLock();
     setText(this.name, this.names(item));
     const desc = themeDescription(item.id, item.own?.code !== undefined);
     setText(this.desc, desc ?? '');

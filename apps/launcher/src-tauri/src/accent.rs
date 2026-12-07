@@ -59,6 +59,8 @@ struct Inner {
     switches_set: bool,
     /// The selection colours are ours at the moment.
     selection_set: bool,
+    /// The newest settings the worker was told; a report that carries older ones follows these.
+    wanted: Option<(SystemAccent, bool)>,
 }
 
 /// What is shown now: the colour and the settings it was applied with.
@@ -314,6 +316,8 @@ impl Worker {
                 selection,
                 alive,
             } => {
+                // A report that left the page before a settings change must not undo it.
+                let (mode, selection) = self.inner.wanted.unwrap_or((mode, selection));
                 let want = Applied {
                     rgb,
                     mode,
@@ -326,8 +330,12 @@ impl Worker {
             Msg::Wanted {
                 mode: SystemAccent::Off,
                 selection: false,
-            } => self.restore(),
+            } => {
+                self.inner.wanted = Some((SystemAccent::Off, false));
+                self.restore();
+            }
             Msg::Wanted { mode, selection } => {
+                self.inner.wanted = Some((mode, selection));
                 if let Some(was) = self.inner.applied {
                     let want = Applied {
                         rgb: was.rgb,
@@ -378,6 +386,10 @@ impl Worker {
         let saved = match s.saved {
             Some(saved) => saved,
             None => {
+                // Without a place to keep the user's colours a crash could not give them back.
+                if self.file.is_none() {
+                    return Err("no file to keep the user's colours in".into());
+                }
                 let (start, accent) = read_pref().ok_or("the accent colour could not be read")?;
                 let saved = Saved {
                     start,
@@ -418,19 +430,12 @@ impl Worker {
         Ok(())
     }
 
-    /// Puts the user's colours and switches back and forgets them.
+    /// Puts the user's colours and switches back and forgets them. Each part is put back on its
+    /// own: one that fails is tried again at the next chance, the others are not held up by it.
     fn restore(&mut self) {
         let s = &mut self.inner;
         s.applied = None;
-        let Some(saved) = s.saved.take() else { return };
-        if s.accent_set {
-            if let Err(e) = write_pref(saved.start, saved.accent) {
-                eprintln!("asci-launcher: accent colour not restored: {e}");
-                s.saved = Some(saved); // tried again at the next chance
-                return;
-            }
-            s.accent_set = false;
-        }
+        let Some(saved) = s.saved else { return };
         if s.selection_set {
             if let Some(was) = saved.selection {
                 write_selection(was);
@@ -442,6 +447,14 @@ impl Worker {
             s.switches_set = false;
             announce();
         }
+        if s.accent_set {
+            if let Err(e) = write_pref(saved.start, saved.accent) {
+                eprintln!("asci-launcher: accent colour not restored: {e}");
+                return; // `saved` and the file stay: tried again at the next chance
+            }
+            s.accent_set = false;
+        }
+        s.saved = None;
         if let Some(file) = &self.file {
             let _ = std::fs::remove_file(file);
         }

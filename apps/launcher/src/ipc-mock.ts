@@ -32,6 +32,11 @@ export function installMock(): void {
   }));
   let autostart = false;
   let autostartFast = false;
+  // `?lock=<theme id>` starts with that theme's frame on the lock screen.
+  let lock: { themeId: string | null; canRestore: boolean } = {
+    themeId: q.get('lock'),
+    canRestore: q.get('lock') !== null,
+  };
   let settings: Settings = {
     version: 1,
     lastTheme: null,
@@ -70,7 +75,7 @@ export function installMock(): void {
   };
   // Own photos and videos (development only): a generated picture stands in for the file.
   const ownStyle = {
-    palette: 'crimson',
+    palette: 'source',
     cols: 168,
     charset: 'symbols',
     weight: 500,
@@ -146,6 +151,16 @@ export function installMock(): void {
         autostartFast = (args as { enabled: boolean }).enabled;
         autostart = true;
         return autostartFast;
+      case 'lockscreen_state':
+        return lock;
+      case 'lockscreen_set':
+        // `?lockfail=1` plays a refusal by the system.
+        if (q.get('lockfail') === '1') throw new Error('lock screen: refused');
+        lock = { themeId: (args as { themeId: string }).themeId, canRestore: true };
+        return lock;
+      case 'lockscreen_restore':
+        lock = { themeId: null, canRestore: false };
+        return lock;
       case 'accent_report':
         return undefined;
       case 'settings_save':

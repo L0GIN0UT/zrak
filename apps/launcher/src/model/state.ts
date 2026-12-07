@@ -63,6 +63,8 @@ export interface AppState {
   /** A monitor that went away while a wallpaper ran on it. */
   lostMonitor: number | null;
   notice: string | null;
+  /** The notice reports something that went well (shown calm, not as a warning). */
+  noticeDone: boolean;
   /** What the battery saver does now (told by the shell). */
   power: PowerSaver;
 }
@@ -89,6 +91,7 @@ export const initialState: AppState = {
   zonesOpen: false,
   lostMonitor: null,
   notice: null,
+  noticeDone: false,
   power: NO_SAVER,
 };
 
@@ -127,7 +130,7 @@ export type Action =
   | { type: 'peek'; id: string | null }
   | { type: 'maximized'; value: boolean }
   | { type: 'narrow'; value: boolean }
-  | { type: 'notice'; text: string | null }
+  | { type: 'notice'; text: string | null; done?: boolean }
   | { type: 'power'; saver: PowerSaver }
   | { type: 'zone-select'; zone: number }
   | { type: 'zones-open'; open: boolean };
@@ -337,7 +340,9 @@ export function reduce(s: AppState, a: Action): AppState {
     case 'narrow':
       return s.narrow === a.value ? s : { ...s, narrow: a.value };
     case 'notice':
-      return s.notice === a.text ? s : { ...s, notice: a.text };
+      return s.notice === a.text && s.noticeDone === (a.done ?? false)
+        ? s
+        : { ...s, notice: a.text, noticeDone: a.done ?? false };
     case 'power':
       return s.power.capped === a.saver.capped &&
         s.power.stopped === a.saver.stopped &&

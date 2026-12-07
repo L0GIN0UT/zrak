@@ -16,6 +16,8 @@ export interface ChromeActions {
   /** The "export is running" dialog: wait for it, cancel it and close, or stay. */
   exportCloseAnswer(action: 'wait' | 'cancel-export' | 'stay'): void;
   dismissNotice(): void;
+  /** The update mark on the Settings tab was pressed: show the Updates section itself. */
+  showUpdates(): void;
 }
 
 const TABS: readonly {
@@ -56,7 +58,13 @@ export class TitleBar {
     for (const def of TABS) {
       const b = el('button', { type: 'button', class: 'tab' });
       b.append(icon(def.icon), t(def.label));
-      b.addEventListener('click', () => actions.tab(def.id));
+      b.addEventListener('click', (e) => {
+        actions.tab(def.id);
+        // The warning mark itself leads to what it warns about, not just to the tab.
+        if (def.id === 'settings' && this.updateMark.contains(e.target as Node)) {
+          actions.showUpdates();
+        }
+      });
       this.tabs.set(def.id, b);
       nav.append(b);
     }
@@ -88,6 +96,25 @@ export class TitleBar {
       if (e.detail >= 2) actions.toggleMaximize();
       else actions.drag();
     });
+  }
+
+  private readonly updateMark = icon('alert');
+
+  /** A newer version waits (or not): the Settings tab carries a warning mark while it does. */
+  setUpdate(version: string | null): void {
+    const tab = this.tabs.get('settings');
+    if (!tab) return;
+    if (version === null) {
+      this.updateMark.remove();
+      tab.removeAttribute('title');
+      tab.removeAttribute('aria-description');
+      return;
+    }
+    const text = t('up.available', { version });
+    this.updateMark.classList.add('tab-alert');
+    tab.append(this.updateMark);
+    tab.title = text;
+    tab.setAttribute('aria-description', text);
   }
 
   render(s: AppState, prev: AppState | null): void {

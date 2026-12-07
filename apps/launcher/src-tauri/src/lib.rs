@@ -24,6 +24,7 @@ mod imagehead;
 mod keys;
 mod lifecycle;
 mod locale;
+mod lockscreen;
 mod loopback;
 mod media;
 mod migrate;
@@ -170,6 +171,9 @@ pub fn run() {
         commands::autostart_fast_get,
         commands::autostart_fast_set,
         commands::accent_report,
+        commands::lockscreen_state,
+        commands::lockscreen_set,
+        commands::lockscreen_restore,
         commands::theme_start_window,
         commands::theme_start_wallpaper,
         commands::theme_stop,
@@ -266,6 +270,9 @@ pub fn run() {
         commands::autostart_fast_get,
         commands::autostart_fast_set,
         commands::accent_report,
+        commands::lockscreen_state,
+        commands::lockscreen_set,
+        commands::lockscreen_restore,
         commands::theme_start_window,
         commands::theme_start_wallpaper,
         commands::theme_stop,

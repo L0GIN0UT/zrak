@@ -3,6 +3,9 @@ import { currentLanguage, t, themeName, type CopyKey, type Lang } from './copy';
 import {
   bootstrap,
   autostartGet,
+  lockscreenRestore,
+  lockscreenSet,
+  lockscreenState,
   aboutInfo,
   stateReport,
   updaterCheck,
@@ -57,6 +60,8 @@ import {
   type ZoneConfig,
 } from './model/zones';
 import { SettingsSync } from './model/settings-sync';
+import { LockScreenModel } from './model/lockscreen';
+import { renderLockFrame } from './lock-frame';
 import { StartupModel } from './model/startup';
 import type { ThemeItem } from './model/library';
 import { withOwn, type OwnStyle, type OwnView } from './model/own';
@@ -511,6 +516,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       dispatch({ type: 'tab', tab });
     },
     stopWallpapers,
+    showUpdates: () => settings.scrollToUpdates(),
     minimize: () => void windowMinimize().catch(fail),
     toggleMaximize: () => void windowToggleMaximize().catch(fail),
     close: () => void windowClose().catch(fail),
@@ -533,6 +539,9 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     },
     dismissNotice: () => dispatch({ type: 'notice', text: null }),
   };
+
+  // The lock screen picture is not a stored setting: the shell knows what it gave Windows.
+  const lockModel = new LockScreenModel({ lockscreenState, lockscreenSet, lockscreenRestore });
 
   // ---- views -----------------------------------------------------------------------------------
 
@@ -561,6 +570,8 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       undoRemoveOwn,
       relinkOwn,
       shareSetup: setupFlow.share,
+      setLockScreen: (id) => setLockScreen(id),
+      lock: lockModel,
       setOwnStyle,
       setOwnLinks,
     },
@@ -572,6 +583,36 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   exportDialog.percent = () => converter.exportPercent;
   statusBar.root.append(converter.chip);
   // Start with Windows is not a stored setting: the shell reads the real state from the registry.
+  const setLockScreen = (id: string): void => {
+    const item = store.state.themes.find((i) => i.id === id);
+    if (!item) return;
+    const screen = store.state.monitors.find((m) => m.primary) ?? store.state.monitors[0];
+    const [, , width, height] = screen?.rect ?? [0, 0, 1920, 1080];
+    void lockModel
+      .put(id, () => renderLockFrame({ themeId: id, own: item.own?.style, width, height }))
+      .then((outcome) => {
+        if (outcome === 'busy') return;
+        if (outcome === 'done') {
+          const key = lockModel.state.canRestore ? 'lock.done' : 'lock.doneNoWayBack';
+          dispatch({ type: 'notice', text: t(key, { name: item.name }), done: true });
+        } else {
+          dispatch({
+            type: 'notice',
+            text: t(outcome === 'no-frame' ? 'lock.noFrame' : 'lock.failed'),
+          });
+        }
+      });
+  };
+  const restoreLock = (): void => {
+    void lockModel.restore().then((outcome) => {
+      if (outcome === 'busy') return;
+      dispatch({
+        type: 'notice',
+        text: t(outcome === 'done' ? 'lock.restored' : 'lock.restoreFailed'),
+        done: outcome === 'done',
+      });
+    });
+  };
   const startup = new StartupModel(
     { autostartGet, autostartSet, autostartFastGet, autostartFastSet },
     fail,
@@ -608,6 +649,9 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     change: changeSettings,
     setLanguage: (next: Lang) => changeLanguage(next, 'settings'),
     startup,
+    lock: lockModel,
+    restoreLock,
+    themeName: nameOf,
   });
   const firstSetup = new FirstSetup({
     change: changeSettings,
@@ -621,6 +665,11 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   win.append(titleBar.root, library.root, converter.root, settings.root, statusBar.root);
   root.append(win, dialog.root, exportDialog.root, setupFlow.dialog.root, firstSetup.root);
 
+  /** A newer version waits: marked on the Settings tab and in its Updates section. */
+  const showUpdate = (version: string | null): void => {
+    titleBar.setUpdate(version);
+    settings.setUpdate(version);
+  };
   let setupResume = RESUME_AT === 'setup';
   let pagePaused = false;
   const pages = { library: library.root, converter: converter.root, settings: settings.root };
@@ -700,6 +749,9 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
         break;
       case 'open-tab':
         dispatch({ type: 'tab', tab: e.tab });
+        break;
+      case 'update-available':
+        showUpdate(e.version);
         break;
       case 'setup-staged': {
         const summary = parseSummary(e.summary);
@@ -869,6 +921,11 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   if (notices.length > 0) dispatch({ type: 'notice', text: notices.join(' · ') });
 
   void startup.refresh();
+  void lockModel.refresh();
+  // What the shell already knows about updates (no network): the check at start may be over.
+  void updaterStatus()
+    .then((info) => showUpdate(info.state === 'available' ? info.available : null))
+    .catch(() => undefined);
   // The last selected theme is remembered (an id, nothing about input).
   store.subscribe((s, p) => {
     // The user may have switched the entry off in Task Manager meanwhile.

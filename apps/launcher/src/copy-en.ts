@@ -71,6 +71,27 @@ export const en: Readonly<Record<CopyKey, string>> = {
   'scene.restart': 'Restart',
   'scene.remove': 'Remove',
   // sharing a setup and importing one
+  'lock.btn': 'To lock screen',
+  'lock.btn.title':
+    'Set a frame of this theme as the Windows lock screen picture (a still: Windows shows no animation there)',
+  'lock.on': 'On lock screen',
+  'lock.on.title': 'A frame of this theme is already on the lock screen. Press to renew the frame',
+  'lock.why.missing': 'The file is missing: there is nothing to put on the lock screen',
+  'lock.why.code': 'A scene with code gives no frame for the lock screen',
+  'lock.done': 'A frame of “{name}” is on the lock screen.',
+  'lock.doneNoWayBack':
+    'A frame of “{name}” is on the lock screen. Windows did not give the previous picture: you can bring it back in Windows Settings.',
+  'lock.noFrame': 'This theme gave no frame for the lock screen.',
+  'lock.failed': 'Windows did not accept the picture for the lock screen.',
+  'lock.restored': 'The lock screen shows the previous picture again.',
+  'lock.restoreFailed':
+    'The previous picture could not be brought back. You can pick it in Windows Settings.',
+  'set.lock': 'Lock screen',
+  'set.lock.none':
+    'A theme’s frame is set with “To lock screen” in the library. Windows shows only a still picture there.',
+  'set.lock.ours':
+    'Now: a frame of “{name}”. If you had Windows Spotlight, switch it on again in Windows Settings.',
+  'set.lock.restore': 'Bring back the previous picture',
   'share.btn': 'Share…',
   'share.btn.title': 'Give this setup to someone else',
   'share.title': 'Share “{name}”',

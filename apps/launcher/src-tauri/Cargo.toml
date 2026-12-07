@@ -36,6 +36,10 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 getrandom = "0.3"
 # Same major as the version tao/wry/tauri already pull in, so there is one copy in the tree.
 windows = { version = "0.62", features = [
+  "Foundation",
+  "Storage",
+  "Storage_Streams",
+  "System_UserProfile",
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Dwm",
