@@ -4,6 +4,11 @@
 //! The page renders the frame (a JPEG); this module hands it to Windows and keeps the picture that
 //! was there before, so it can be put back. Everything lives in one folder next to the settings:
 //! the frame, the previous picture and a small note of which theme the frame shows.
+//!
+//! Windows does not copy the picture it is given: it keeps pointing at the file. So a file handed
+//! to Windows is never removed while the lock screen may still show it: a frame goes only after a
+//! newer picture took its place, and putting the previous picture back points Windows at the
+//! user's own file again when that file still exists (then nothing of ours is in use any more).
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -19,7 +24,9 @@ use crate::util::{lock, CmdResult};
 const MAX_FRAME_BYTES: usize = 40 * 1024 * 1024;
 /// The previous picture is kept only up to this size.
 const MAX_ORIGINAL_BYTES: u64 = 60 * 1024 * 1024;
-const FRAME_FILE: &str = "frame.jpg";
+/// Frames are `frame-<number>.jpg`: a new name every time, because Windows keeps pointing at the
+/// file it was given and must not find another picture under the same name.
+const FRAME_PREFIX: &str = "frame";
 const STATE_FILE: &str = "state.json";
 
 /// What the page is told.
@@ -37,6 +44,9 @@ struct Note {
     theme_id: String,
     /// File name of the kept previous picture, when there is one.
     original: Option<String>,
+    /// Where the previous picture itself lives (the user's own file), when Windows told.
+    #[serde(default)]
+    original_path: Option<String>,
 }
 
 /// Keeps only what a theme id may hold (built-in and own ids alike). Pure.
@@ -143,6 +153,52 @@ fn previous_for(
     }
 }
 
+/// The file the lock screen points at now, when it is a file that exists.
+fn current_path() -> Option<String> {
+    let uri = LockScreen::OriginalImageFile().ok()?;
+    if uri.SchemeName().ok()? != "file" {
+        return None;
+    }
+    let escaped = uri.Path().ok()?;
+    let text = windows::Foundation::Uri::UnescapeComponent(&escaped)
+        .ok()?
+        .to_string();
+    let path = local_path(&text)?;
+    Path::new(&path).is_file().then_some(path)
+}
+
+/// `/C:/Users/a/b.jpg` (the path part of a `file:` address) as `C:\Users\a\b.jpg`. Pure.
+pub fn local_path(uri_path: &str) -> Option<String> {
+    let rest = uri_path.strip_prefix('/').unwrap_or(uri_path);
+    let mut chars = rest.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+    if chars.next() != Some(':') {
+        return None;
+    }
+    Some(format!("{drive}:{}", chars.as_str().replace('/', "\\")))
+}
+
+fn is_frame_file(name: &str) -> bool {
+    name.starts_with(FRAME_PREFIX)
+        && Path::new(name)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("jpg"))
+}
+
+/// Removes the frames in `dir` except `keep` (the one Windows was just given, if any).
+fn remove_frames(dir: &Path, keep: Option<&Path>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ours = entry.file_name().to_str().is_some_and(is_frame_file);
+        if ours && keep != Some(path.as_path()) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Puts `frame` (a JPEG of theme `theme_id`) on the lock screen. The picture that was there is
 /// kept the first time, so that a later frame never overwrites the user's own picture; when
 /// Windows does not give it, the state says that it cannot be put back.
@@ -157,8 +213,16 @@ pub fn set(dir: &Path, theme_id: &str, frame: &[u8]) -> CmdResult<LockState> {
     let _one = lock(&BUSY);
     std::fs::create_dir_all(dir).map_err(|e| format!("lock screen folder: {e}"))?;
     let before = read_note(dir);
+    // Where the user's picture lives is asked only while the lock screen still shows it.
+    let original_path = match &before {
+        Some(note) => note.original_path.clone(),
+        None => current_path().filter(|p| !Path::new(p).starts_with(dir)),
+    };
     let original = previous_for(dir, before.as_ref(), current_picture);
-    let path = dir.join(FRAME_FILE);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let path = dir.join(format!("{FRAME_PREFIX}-{stamp}.jpg"));
     std::fs::write(&path, frame).map_err(|e| format!("lock screen frame: {e}"))?;
     // The note first: once Windows shows the frame, what is known about it is already on disk.
     write_note(
@@ -166,10 +230,13 @@ pub fn set(dir: &Path, theme_id: &str, frame: &[u8]) -> CmdResult<LockState> {
         &Note {
             theme_id,
             original: original.clone(),
+            original_path,
         },
     )?;
     if let Err(e) = set_picture(&path) {
-        // Nothing changed on the lock screen: the note says what it said before.
+        // Nothing changed on the lock screen: the note says what it said before, and the frame
+        // Windows never took goes.
+        let _ = std::fs::remove_file(&path);
         match &before {
             Some(note) => {
                 let _ = write_note(dir, note);
@@ -183,22 +250,37 @@ pub fn set(dir: &Path, theme_id: &str, frame: &[u8]) -> CmdResult<LockState> {
         }
         return Err(e);
     }
+    // Windows points at the new frame now: the older ones are no longer in use.
+    remove_frames(dir, Some(&path));
     Ok(state(dir))
 }
 
-/// Puts the kept previous picture back and forgets the frame.
+/// Puts the previous picture back and forgets the frame. Windows is pointed at the user's own
+/// file when it still exists (the kept copy is then not needed); else at the kept copy, which
+/// stays where it is for as long as the lock screen shows it.
 pub fn restore(dir: &Path) -> CmdResult<LockState> {
     let _one = lock(&BUSY);
     let note = read_note(dir).ok_or("nothing to put back")?;
-    let previous: PathBuf = note
+    let copy: Option<PathBuf> = note
         .original
         .map(|name| dir.join(name))
-        .filter(|p| p.is_file())
+        .filter(|p| p.is_file());
+    let own_file: Option<PathBuf> = note
+        .original_path
+        .map(PathBuf::from)
+        .filter(|p| p.is_file() && !p.starts_with(dir));
+    let target = own_file
+        .as_ref()
+        .or(copy.as_ref())
         .ok_or("the previous picture was not kept")?;
-    set_picture(&previous)?;
+    set_picture(target)?;
     let _ = std::fs::remove_file(dir.join(STATE_FILE));
-    let _ = std::fs::remove_file(dir.join(FRAME_FILE));
-    let _ = std::fs::remove_file(previous);
+    remove_frames(dir, None);
+    if own_file.is_some() {
+        if let Some(copy) = copy {
+            let _ = std::fs::remove_file(copy);
+        }
+    }
     Ok(state(dir))
 }
 
@@ -242,6 +324,7 @@ mod tests {
         let note = Note {
             theme_id: "eye".into(),
             original: None,
+            original_path: None,
         };
         let again = previous_for(&dir, Some(&note), || {
             unreachable!("the lock screen is not read once a frame of ours is on it")
@@ -251,10 +334,97 @@ mod tests {
         let note = Note {
             theme_id: "eye".into(),
             original: kept,
+            original_path: None,
         };
         let later = previous_for(&dir, Some(&note), || unreachable!("not read"));
         assert_eq!(later.as_deref(), Some("previous.jpg"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_address_becomes_a_windows_path() {
+        assert_eq!(
+            local_path("/C:/Users/a b/pic.jpg").as_deref(),
+            Some(r"C:\Users\a b\pic.jpg")
+        );
+        assert_eq!(local_path("C:/x.png").as_deref(), Some(r"C:\x.png"));
+        assert_eq!(local_path("/server/share/x.jpg"), None);
+        assert_eq!(local_path(""), None);
+    }
+
+    #[test]
+    fn only_frames_no_longer_in_use_are_removed() {
+        let dir = std::env::temp_dir().join(format!("zrak-lock-frames-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let keep = dir.join("frame-2.jpg");
+        for name in [
+            "frame-1.jpg",
+            "frame-2.jpg",
+            "frame.jpg",
+            "previous.jpg",
+            "state.json",
+        ] {
+            assert!(std::fs::write(dir.join(name), b"x").is_ok());
+        }
+        remove_frames(&dir, Some(&keep));
+        assert!(!dir.join("frame-1.jpg").exists() && !dir.join("frame.jpg").exists());
+        // The frame Windows was just given stays, and so does everything that is not a frame.
+        assert!(keep.exists() && dir.join("previous.jpg").exists());
+        assert!(dir.join("state.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_lock_screen_file_is_found_when_windows_tells() {
+        // Read only: a path that is given must name an existing file.
+        if let Some(path) = current_path() {
+            assert!(Path::new(&path).is_file());
+        }
+    }
+
+    /// The whole way through Windows and back. It changes the lock screen picture of the PC it
+    /// runs on for a moment (and puts it back), so it runs only when asked for by name.
+    #[test]
+    #[ignore = "changes the lock screen picture of this PC for a moment"]
+    fn a_frame_goes_on_the_lock_screen_and_the_previous_picture_comes_back() {
+        let Some(before) = current_path() else {
+            return; // nothing to compare with (Spotlight, a slideshow)
+        };
+        let Ok(frame) = std::fs::read(r"C:\Windows\Web\Screen\img101.jpg") else {
+            return;
+        };
+        eprintln!(
+            "running against the real lock screen, {} bytes",
+            frame.len()
+        );
+        let dir = std::env::temp_dir().join(format!("zrak-lock-real-{}", std::process::id()));
+        let set_state = set(&dir, "eye", &frame);
+        let shown = current_path();
+        let back = restore(&dir);
+        let after = current_path();
+        let left: Vec<String> = std::fs::read_dir(&dir)
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            set_state.map(|s| (s.theme_id, s.can_restore)),
+            Ok((Some("eye".to_owned()), true))
+        );
+        assert!(
+            shown.is_some_and(|p| Path::new(&p).starts_with(&dir)),
+            "Windows points at the frame"
+        );
+        assert_eq!(back.map(|s| s.theme_id), Ok(None));
+        assert_eq!(
+            after.map(|p| p.to_lowercase()),
+            Some(before.to_lowercase()),
+            "Windows points at the user's own file again"
+        );
+        assert!(left.is_empty(), "nothing of ours is left: {left:?}");
     }
 
     #[test]
@@ -271,6 +441,7 @@ mod tests {
         let note = Note {
             theme_id: "skull".into(),
             original: Some("previous.jpg".into()),
+            original_path: None,
         };
         let text = serde_json::to_vec(&note).unwrap_or_default();
         assert!(std::fs::write(dir.join(STATE_FILE), text).is_ok());

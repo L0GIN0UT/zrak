@@ -144,6 +144,10 @@ if (RESUMING) {
   setTimeout(revealAfterResume, 1500);
 }
 const SAVE_DELAY_MS = 200;
+/** How long a notice stays before it hides by itself: good news, a problem, and the re-check. */
+const NOTICE_DONE_MS = 4000;
+const NOTICE_PROBLEM_MS = 8000;
+const NOTICE_RECHECK_MS = 2000;
 const NARROW_QUERY = '(max-width: 1100px)';
 
 function themeItems(): ThemeItem[] {
@@ -440,6 +444,8 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       .then((list) => {
         applyOwn(list);
         library.showRemoved(id, item.name);
+        // A removed theme does not stay on the lock screen: the previous picture comes back.
+        if (lockModel.state.themeId === id) restoreLock();
       })
       .catch(fail);
   };
@@ -653,7 +659,8 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     startup,
     lock: lockModel,
     restoreLock,
-    themeName: nameOf,
+    // A theme that is no longer in the library has no name to show.
+    themeName: (id) => (store.state.themes.some((i) => i.id === id) ? nameOf(id) : null),
   });
   const firstSetup = new FirstSetup({
     change: changeSettings,
@@ -704,6 +711,26 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     if (!prev || prev.tab !== s.tab) document.title = `${t('appName')} — ${t(`tab.${s.tab}`)}`;
   };
   store.subscribe((s, p) => render(s, p));
+
+  // A notice goes away by itself: good news sooner, a problem later (it is also in the status
+  // bar). Not while the pointer rests on it or the focus is inside it: it is being read then.
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  const hideNoticeLater = (ms: number): void => {
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      if (store.state.notice === null) return;
+      if (document.querySelector('.alert.float:hover, .alert.float:focus-within')) {
+        hideNoticeLater(NOTICE_RECHECK_MS);
+        return;
+      }
+      dispatch({ type: 'notice', text: null });
+    }, ms);
+  };
+  store.subscribe((s, p) => {
+    if (s.notice === p.notice && s.noticeDone === p.noticeDone) return;
+    clearTimeout(noticeTimer);
+    if (s.notice !== null) hideNoticeLater(s.noticeDone ? NOTICE_DONE_MS : NOTICE_PROBLEM_MS);
+  });
 
   // ---- shell events ----------------------------------------------------------------------------
 

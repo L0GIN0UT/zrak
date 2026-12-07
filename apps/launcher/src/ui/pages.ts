@@ -20,7 +20,8 @@ export interface SettingsActions {
   /** The lock screen: what it shows, putting the previous picture back, and a theme's name. */
   lock: LockScreenModel;
   restoreLock(): void;
-  themeName(id: string): string;
+  /** The theme's display name; null when the theme is no longer in the library. */
+  themeName(id: string): string | null;
   /** Stores the interface language; the page reloads to apply it. */
   setLanguage(lang: Lang): void;
   /** Updates and About: what the shell knows. */
@@ -219,11 +220,14 @@ export class SettingsView {
     this.lockRestore.addEventListener('click', () => this.actions.restoreLock());
     const paint = (): void => {
       const s = this.actions.lock.state;
+      const name = s.themeId === null ? null : this.actions.themeName(s.themeId);
       setText(
         this.lockHint,
         s.themeId === null
           ? t('set.lock.none')
-          : t('set.lock.ours', { name: this.actions.themeName(s.themeId) }),
+          : name === null
+            ? t('set.lock.gone')
+            : t('set.lock.ours', { name }),
       );
       this.lockRestore.disabled = !s.canRestore || s.busy;
     };

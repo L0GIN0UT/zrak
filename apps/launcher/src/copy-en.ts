@@ -92,6 +92,8 @@ export const en: Readonly<Record<CopyKey, string>> = {
     'A theme’s frame is set with “To lock screen” in the library. Windows shows only a still picture there.',
   'set.lock.ours':
     'Now: a frame of “{name}”. If you had Windows Spotlight, switch it on again in Windows Settings.',
+  'set.lock.gone':
+    'Now: a frame of a theme that is no longer in the library. If you had Windows Spotlight, switch it on again in Windows Settings.',
   'set.lock.restore': 'Bring back the previous picture',
   'share.btn': 'Share…',
   'share.btn.title': 'Give this setup to someone else',
