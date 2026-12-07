@@ -140,6 +140,7 @@ export class SettingsView {
     this.launch = new LaunchControls({
       startup: actions.startup,
       changeAccent: (v) => actions.change((s) => ({ ...s, systemAccent: v })),
+      changeSelection: (on) => actions.change((s) => ({ ...s, systemSelection: on })),
       changeFrameRate: (v) => actions.change((s) => ({ ...s, frameRate: v })),
     });
     const col = el('div', { class: 'col' }, el('h1', {}, t('set.title')));
@@ -155,7 +156,7 @@ export class SettingsView {
     );
     col.append(this.section('s-win', t('set.window'), ROWS.window));
     const wall = this.section('s-wall', t('set.wallpapers'), ROWS.wallpapers);
-    wall.append(this.launch.accent.root);
+    wall.append(this.launch.accent.root, this.launch.selection.root);
     col.append(wall);
     col.append(this.perfSection());
     col.append(this.powerSection());

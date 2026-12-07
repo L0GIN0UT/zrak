@@ -1,10 +1,12 @@
-//! The Windows accent colour follows the running wallpaper (off until the user asks for it).
+//! The Windows colours follow the running wallpaper (off until the user asks for it).
 //!
-//! A wallpaper page reports one colour of its picture; while the setting is on, that colour becomes
-//! the system accent (the same preference the Windows settings page writes). The colours the user
+//! A wallpaper page reports one colour of its picture. While the accent setting is on, that colour
+//! becomes the system accent (the same preference the Windows settings page writes); while the
+//! selection setting is on, it becomes the selection colour of this session (the frame dragged on
+//! the desktop, selected items of classic windows). The colours the user
 //! had are kept in a small file next to the settings, so they come back when the wallpapers stop,
 //! when the setting is switched off, when the app quits, and after a crash at the next start.
-//! Nothing but two colours and two on/off values of the user's own colour settings is stored.
+//! Nothing but four colours and two on/off values of the user's own colour settings is stored.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -12,7 +14,8 @@ use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
 use std::sync::Mutex;
 use std::time::Duration;
 use windows::core::{w, PCSTR, PCWSTR};
-use windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM, WPARAM};
+use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS, LPARAM, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetSysColor, SetSysColors, COLOR_HIGHLIGHT, COLOR_HOTLIGHT};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
@@ -41,16 +44,29 @@ pub struct Saved {
     accent: u32,
     taskbar: Option<u32>,
     titlebars: Option<u32>,
+    /// The selection colours of the session (highlight, hot-tracking), `0x00BBGGRR`.
+    #[serde(default)]
+    selection: Option<[u32; 2]>,
 }
 
 #[derive(Default)]
 struct Inner {
-    /// The wallpaper window whose colour is used (the first one that reported).
-    owner: Option<String>,
-    applied: Option<([u8; 3], SystemAccent)>,
+    applied: Option<Applied>,
     saved: Option<Saved>,
+    /// The accent preference is ours at the moment.
+    accent_set: bool,
     /// The switches are ours at the moment (mode "all" was applied).
     switches_set: bool,
+    /// The selection colours are ours at the moment.
+    selection_set: bool,
+}
+
+/// What is shown now: the colour and the settings it was applied with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Applied {
+    rgb: [u8; 3],
+    mode: SystemAccent,
+    selection: bool,
 }
 
 /// The state and the Windows calls; lives on its own thread (see [`AccentSync`]).
@@ -65,10 +81,15 @@ enum Msg {
         label: String,
         rgb: [u8; 3],
         mode: SystemAccent,
-        /// Labels of the wallpaper windows that run right now.
+        selection: bool,
+        /// Labels of the wallpaper windows that run right now, oldest first.
         alive: Vec<String>,
     },
-    Mode(SystemAccent),
+    /// The settings changed.
+    Wanted {
+        mode: SystemAccent,
+        selection: bool,
+    },
     Runs {
         alive: Vec<String>,
     },
@@ -220,25 +241,34 @@ impl AccentSync {
 
     /// A wallpaper window reports the colour of its picture; `alive` lists the wallpaper windows
     /// that run now. Returns at once.
-    pub fn report(&self, label: &str, rgb: [u8; 3], mode: SystemAccent, alive: Vec<String>) {
-        if mode == SystemAccent::Off {
+    pub fn report(
+        &self,
+        label: &str,
+        rgb: [u8; 3],
+        mode: SystemAccent,
+        selection: bool,
+        alive: Vec<String>,
+    ) {
+        if mode == SystemAccent::Off && !selection {
             return;
         }
         self.send(Msg::Report {
             label: label.to_owned(),
             rgb,
             mode,
+            selection,
             alive,
         });
     }
 
-    /// The setting changed: off puts everything back, another mode re-applies what is shown.
-    pub fn mode_changed(&self, mode: SystemAccent) {
-        self.send(Msg::Mode(mode));
+    /// The settings changed: both off puts everything back, anything else re-applies what is
+    /// shown with the new choice.
+    pub fn wanted_changed(&self, mode: SystemAccent, selection: bool) {
+        self.send(Msg::Wanted { mode, selection });
     }
 
     /// The list of wallpapers changed (`alive` = the windows that run now): without any the user's
-    /// colours come back; without the owner the next window that reports takes over.
+    /// colours come back.
     pub fn runs_changed(&self, alive: Vec<String>) {
         self.send(Msg::Runs { alive });
     }
@@ -265,8 +295,10 @@ impl Worker {
         Self {
             inner: Inner {
                 saved,
-                // Unknown after a crash: put the switches back as well.
+                // Unknown after a crash: everything that was kept is put back.
+                accent_set: saved.is_some(),
                 switches_set: saved.is_some(),
+                selection_set: saved.is_some_and(|s| s.selection.is_some()),
                 ..Inner::default()
             },
             file,
@@ -279,29 +311,37 @@ impl Worker {
                 label,
                 rgb,
                 mode,
+                selection,
                 alive,
             } => {
-                if let Err(e) = self.report(&label, rgb, mode, &alive) {
+                let want = Applied {
+                    rgb,
+                    mode,
+                    selection,
+                };
+                if let Err(e) = self.report(&label, want, &alive) {
                     eprintln!("asci-launcher: Windows colour not changed: {e}");
                 }
             }
-            Msg::Mode(SystemAccent::Off) => self.restore(),
-            Msg::Mode(mode) => {
-                if let Some((rgb, _)) = self.inner.applied {
-                    apply_switches(&mut self.inner, mode);
-                    self.inner.applied = Some((rgb, mode));
+            Msg::Wanted {
+                mode: SystemAccent::Off,
+                selection: false,
+            } => self.restore(),
+            Msg::Wanted { mode, selection } => {
+                if let Some(was) = self.inner.applied {
+                    let want = Applied {
+                        rgb: was.rgb,
+                        mode,
+                        selection,
+                    };
+                    if let Err(e) = self.apply(want) {
+                        eprintln!("asci-launcher: Windows colour not changed: {e}");
+                    }
                 }
             }
             Msg::Runs { alive } => {
                 if alive.is_empty() {
                     self.restore();
-                } else if self
-                    .inner
-                    .owner
-                    .as_ref()
-                    .is_some_and(|o| !alive.contains(o))
-                {
-                    self.inner.owner = None;
                 }
             }
             Msg::Restore(done) => {
@@ -313,59 +353,89 @@ impl Worker {
         }
     }
 
-    fn report(
-        &mut self,
-        label: &str,
-        rgb: [u8; 3],
-        mode: SystemAccent,
-        alive: &[String],
-    ) -> CmdResult<()> {
-        if mode == SystemAccent::Off {
+    fn report(&mut self, label: &str, want: Applied, alive: &[String]) -> CmdResult<()> {
+        if want.mode == SystemAccent::Off && !want.selection {
             return Ok(());
         }
-        let s = &mut self.inner;
-        match &s.owner {
-            Some(owner) if owner != label && alive.contains(owner) => return Ok(()),
-            _ => s.owner = Some(label.to_owned()),
+        // The wallpaper started last decides the colour: it is the one the user just chose.
+        if alive.last().map(String::as_str) != Some(label) {
+            return Ok(());
         }
-        if let Some((was, was_mode)) = s.applied {
-            if was_mode == mode && !differs(was, rgb) {
+        if let Some(was) = self.inner.applied {
+            if was.mode == want.mode
+                && was.selection == want.selection
+                && !differs(was.rgb, want.rgb)
+            {
                 return Ok(());
             }
         }
-        if s.saved.is_none() {
-            let (start, accent) = read_pref().ok_or("the accent colour could not be read")?;
-            let saved = Saved {
-                start,
-                accent,
-                taskbar: read_dword(PERSONALIZE_KEY, PREVALENCE),
-                titlebars: read_dword(DWM_KEY, PREVALENCE),
-            };
-            // Kept on disk first: a crash after the change must not lose the user's colours.
-            if let Some(file) = &self.file {
-                let text = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
-                std::fs::write(file, text).map_err(|e| format!("accent file: {e}"))?;
+        self.apply(want)
+    }
+
+    /// Shows `want`: what it asks for is set, what it no longer asks for goes back to the user's.
+    fn apply(&mut self, want: Applied) -> CmdResult<()> {
+        let s = &mut self.inner;
+        let saved = match s.saved {
+            Some(saved) => saved,
+            None => {
+                let (start, accent) = read_pref().ok_or("the accent colour could not be read")?;
+                let saved = Saved {
+                    start,
+                    accent,
+                    taskbar: read_dword(PERSONALIZE_KEY, PREVALENCE),
+                    titlebars: read_dword(DWM_KEY, PREVALENCE),
+                    selection: Some(read_selection()),
+                };
+                // Kept on disk first: a crash after the change must not lose the user's colours.
+                if let Some(file) = &self.file {
+                    let text = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
+                    std::fs::write(file, text).map_err(|e| format!("accent file: {e}"))?;
+                }
+                s.saved = Some(saved);
+                saved
             }
-            s.saved = Some(saved);
+        };
+        let colour = colorref(want.rgb);
+        if want.mode != SystemAccent::Off {
+            // Windows derives the start colour and the shades from the accent itself.
+            write_pref(colour, colour)?;
+            s.accent_set = true;
+        } else if s.accent_set {
+            write_pref(saved.start, saved.accent)?;
+            s.accent_set = false;
         }
-        let colour = colorref(rgb);
-        // Windows derives the start colour and the shades from the accent itself.
-        write_pref(colour, colour)?;
-        apply_switches(s, mode);
-        s.applied = Some((rgb, mode));
+        apply_switches(s, want.mode);
+        if want.selection {
+            write_selection([colour & 0x00FF_FFFF; 2]);
+            s.selection_set = true;
+        } else if s.selection_set {
+            if let Some(was) = saved.selection {
+                write_selection(was);
+            }
+            s.selection_set = false;
+        }
+        s.applied = Some(want);
         Ok(())
     }
 
     /// Puts the user's colours and switches back and forgets them.
     fn restore(&mut self) {
         let s = &mut self.inner;
-        s.owner = None;
         s.applied = None;
         let Some(saved) = s.saved.take() else { return };
-        if let Err(e) = write_pref(saved.start, saved.accent) {
-            eprintln!("asci-launcher: accent colour not restored: {e}");
-            s.saved = Some(saved); // tried again at the next chance
-            return;
+        if s.accent_set {
+            if let Err(e) = write_pref(saved.start, saved.accent) {
+                eprintln!("asci-launcher: accent colour not restored: {e}");
+                s.saved = Some(saved); // tried again at the next chance
+                return;
+            }
+            s.accent_set = false;
+        }
+        if s.selection_set {
+            if let Some(was) = saved.selection {
+                write_selection(was);
+            }
+            s.selection_set = false;
         }
         if s.switches_set {
             restore_switches(saved);
@@ -388,10 +458,26 @@ fn apply_switches(s: &mut Inner, mode: SystemAccent) {
         s.switches_set = true;
         announce();
     } else if s.switches_set {
+        // "Accent" and "off" leave the switches as the user had them.
         restore_switches(saved);
         s.switches_set = false;
         announce();
     }
+}
+
+/// The selection colours of this session: highlight and hot-tracking.
+fn read_selection() -> [u32; 2] {
+    // SAFETY: plain reads of two system colours.
+    unsafe { [GetSysColor(COLOR_HIGHLIGHT), GetSysColor(COLOR_HOTLIGHT)] }
+}
+
+/// Sets them for this session only (Windows does not keep them past sign-out) and tells the
+/// windows, which repaint at once.
+fn write_selection(colours: [u32; 2]) {
+    let which = [COLOR_HIGHLIGHT.0, COLOR_HOTLIGHT.0];
+    let values = [COLORREF(colours[0]), COLORREF(colours[1])];
+    // SAFETY: both arrays hold two elements and outlive the call.
+    let _ = unsafe { SetSysColors(2, which.as_ptr(), values.as_ptr()) };
 }
 
 fn restore_switches(saved: Saved) {
@@ -419,14 +505,37 @@ mod tests {
     #[test]
     fn off_changes_nothing_and_keeps_nothing() {
         let mut worker = Worker::new(None);
-        assert!(worker
-            .report("wall-1", [200, 30, 40], SystemAccent::Off, &[])
-            .is_ok());
-        assert!(worker.inner.saved.is_none() && worker.inner.owner.is_none());
+        let off = Applied {
+            rgb: [200, 30, 40],
+            mode: SystemAccent::Off,
+            selection: false,
+        };
+        assert!(worker.report("wall-1", off, &[]).is_ok());
+        assert!(worker.inner.saved.is_none() && worker.inner.applied.is_none());
         // The public side returns at once and keeps nothing either.
         let sync = AccentSync::new(None);
-        sync.report("wall-1", [200, 30, 40], SystemAccent::Off, Vec::new());
+        sync.report(
+            "wall-1",
+            [200, 30, 40],
+            SystemAccent::Off,
+            false,
+            Vec::new(),
+        );
         assert!(!sync.pending());
+    }
+
+    #[test]
+    fn only_the_wallpaper_started_last_decides_the_colour() {
+        // An older wallpaper's report is dropped before anything of Windows is touched.
+        let mut worker = Worker::new(None);
+        let alive = ["wall-1".to_owned(), "wall-2".to_owned()];
+        let want = Applied {
+            rgb: [200, 30, 40],
+            mode: SystemAccent::Accent,
+            selection: true,
+        };
+        assert!(worker.report("wall-1", want, &alive).is_ok());
+        assert!(worker.inner.saved.is_none() && worker.inner.applied.is_none());
     }
 
     #[test]
@@ -448,6 +557,7 @@ mod tests {
             accent: 0xFFD4_7800,
             taskbar: Some(0),
             titlebars: None,
+            selection: Some([0x00D4_7800, 0x00CC_6600]),
         };
         let text = serde_json::to_vec(&saved).unwrap_or_default();
         assert!(std::fs::write(&file, text).is_ok());

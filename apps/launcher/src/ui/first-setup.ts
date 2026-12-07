@@ -94,6 +94,7 @@ export class FirstSetup {
     this.launch = new LaunchControls({
       startup: actions.startup,
       changeAccent: (v) => actions.change((s) => ({ ...s, systemAccent: v })),
+      changeSelection: (on) => actions.change((s) => ({ ...s, systemSelection: on })),
       changeFrameRate: (v) => actions.change((s) => ({ ...s, frameRate: v })),
     });
     const x = el('button', {
@@ -190,6 +191,7 @@ export class FirstSetup {
       this.launch.autostart.root,
       this.launch.fast.root,
       this.launch.accent.root,
+      this.launch.selection.root,
       this.launch.fps.root,
     );
   }

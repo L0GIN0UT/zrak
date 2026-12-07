@@ -100,20 +100,31 @@ export async function startThemeWindow(
   apply();
   // A wallpaper tells the shell the colour of its picture (the Windows accent can follow it):
   // only while the user switched that on, shortly after a change and then now and again.
-  // A picture that is colourless at the moment (a silent equaliser, a dark frame) does not take a
-  // colour away again: grey is told only when the picture never showed a colour.
-  let accentTold = false;
+  // The colour is chosen once per picture and then kept: it must not wander while the theme moves
+  // (a glitch, a blink, a sound peak). A picture that is colourless at first (a silent equaliser,
+  // a dark frame) is looked at again; grey is told only when it never showed a colour.
+  let accentColour: Rgb | null = null;
   let accentLooks = 0;
   const tellAccent = (): void => {
-    if (!wall || current.systemAccent === 'off') return;
+    if (!wall || (current.systemAccent === 'off' && !current.systemSelection)) return;
+    const send = (rgb: Rgb): void => {
+      accentReport(rgb[0], rgb[1], rgb[2]).catch(() => undefined);
+    };
+    if (accentColour) {
+      send(accentColour); // asked again (another wallpaper stopped, the setting changed)
+      return;
+    }
     const view = reported();
     if (!view) return;
     const tell = (rgb: Rgb): void => {
+      if (accentColour) return;
       accentLooks++;
-      if (rgb === NEUTRAL_ACCENT && (accentTold || accentLooks < ACCENT_AFTER_CHANGE_MS.length))
+      if (rgb === NEUTRAL_ACCENT) {
+        if (accentLooks >= ACCENT_AFTER_CHANGE_MS.length) send(rgb);
         return;
-      accentTold = rgb !== NEUTRAL_ACCENT;
-      accentReport(rgb[0], rgb[1], rgb[2]).catch(() => undefined);
+      }
+      accentColour = rgb;
+      send(rgb);
     };
     // A wallpaper covered by windows does not draw: its colour is read from one frame drawn for
     // this, so the Windows colour changes when the wallpaper is chosen, not when it is uncovered.
@@ -124,17 +135,18 @@ export async function startThemeWindow(
     }
   };
   const tellAccentSoon = (): void => {
-    accentTold = false;
+    accentColour = null;
     accentLooks = 0;
     for (const ms of ACCENT_AFTER_CHANGE_MS) setTimeout(tellAccent, ms);
   };
   onShellEvent((e) => {
     hooks.onShell?.(e);
+    if (e.type === 'accent-ask') tellAccent();
     if (e.type !== 'settings') return;
-    const was = current.systemAccent;
+    const was = `${current.systemAccent} ${current.systemSelection}`;
     current = normalizeSettings(e.settings);
     apply();
-    if (current.systemAccent !== was) tellAccent();
+    if (`${current.systemAccent} ${current.systemSelection}` !== was) tellAccent();
     const key = JSON.stringify(zonesOf() ?? null);
     if (wall && key !== zonesKey) {
       zonesKey = key;
@@ -166,7 +178,7 @@ export async function startThemeWindow(
 
   installPause((paused) => {
     target.setPaused(paused);
-    // Seen again: what it shows now may differ from the frame its colour was read from.
+    // Seen again: a picture that had no colour yet is looked at once more.
     if (!paused) setTimeout(tellAccent, ACCENT_AFTER_RESUME_MS);
   });
   target.setActive(true);

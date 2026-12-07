@@ -24,6 +24,7 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   firstRunDone: false,
   setupDone: false,
   systemAccent: 'off',
+  systemSelection: false,
   frameRate: 60,
   batteryFps30: true,
   batteryStopBelow: 20,

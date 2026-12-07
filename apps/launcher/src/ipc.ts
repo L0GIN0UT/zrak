@@ -254,6 +254,8 @@ export interface Settings {
    * also shown on the taskbar, Start and title bars.
    */
   systemAccent: SystemAccent;
+  /** The Windows selection colour (the frame dragged on the desktop, selected items) follows it too. */
+  systemSelection: boolean;
   /** Frame rate cap of previews, theme windows and wallpapers: 0 = the display's. */
   frameRate: 0 | 30 | 60;
   /** On battery, draw at most 30 frames per second. */
@@ -281,6 +283,7 @@ export interface SettingsPatch {
   firstRunDone?: boolean;
   setupDone?: boolean;
   systemAccent?: SystemAccent;
+  systemSelection?: boolean;
   frameRate?: 0 | 30 | 60;
   batteryFps30?: boolean;
   batteryStopBelow?: number;
@@ -324,6 +327,8 @@ export type ShellEvent =
   | { type: 'wallpaper-failed'; themeId: string; monitor: number | null }
   | { type: 'monitor-lost'; themeId: string; monitor: number | null }
   | { type: 'notice'; text: string }
+  /** The set of wallpapers changed: a wallpaper page tells the colour of its picture again. */
+  | { type: 'accent-ask' }
   /** The tray asked for one of the launcher's sections. */
   | { type: 'open-tab'; tab: 'library' | 'converter' | 'settings' }
   | { type: 'setup-staged'; summary: unknown }

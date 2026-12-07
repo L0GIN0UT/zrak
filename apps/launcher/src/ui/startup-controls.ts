@@ -1,6 +1,6 @@
 /**
  * The launch-related controls, built once and used by both Settings and the first-start dialog:
- * start with Windows, early start, the Windows colour and the frame rate. Each view makes its own
+ * start with Windows, early start, the Windows colour, the selection colour and the frame rate. Each view makes its own
  * instance (so ids and handlers stay local) over the same model and the same settings path.
  */
 import { t } from '../copy';
@@ -13,6 +13,7 @@ import { settingRow, switchButton, type BuiltRow } from './rows';
 export interface LaunchActions {
   startup: StartupModel;
   changeAccent(value: SystemAccent): void;
+  changeSelection(on: boolean): void;
   changeFrameRate(value: 0 | 30 | 60): void;
 }
 
@@ -20,10 +21,12 @@ export class LaunchControls {
   readonly autostart: BuiltRow;
   readonly fast: BuiltRow;
   readonly accent: BuiltRow;
+  readonly selection: BuiltRow;
   readonly fps: BuiltRow;
 
   private readonly autostartSwitch = switchButton(t('set.autostart'));
   private readonly fastSwitch = switchButton(t('set.fast'));
+  private readonly selectionSwitch = switchButton(t('set.selection'));
   private readonly fastMsg = el('small', { class: 'msg', role: 'status', hidden: true });
   private readonly accentSeg = new Segmented<SystemAccent>(
     [
@@ -66,6 +69,15 @@ export class LaunchControls {
       control: this.accentSeg.root,
       stack: true,
     });
+    this.selection = settingRow({
+      icon: 'cursor',
+      label: t('set.selection'),
+      hint: t('set.selection.hint'),
+      control: this.selectionSwitch,
+    });
+    this.selectionSwitch.addEventListener('click', () => {
+      this.actions.changeSelection(this.selectionSwitch.getAttribute('aria-checked') !== 'true');
+    });
     this.fps = settingRow({
       icon: 'gauge',
       label: t('set.fps'),
@@ -103,6 +115,7 @@ export class LaunchControls {
 
   renderSettings(s: Settings): void {
     this.accentSeg.set(s.systemAccent);
+    setAttr(this.selectionSwitch, 'aria-checked', s.systemSelection);
     this.fpsSeg.set(s.frameRate);
   }
 }

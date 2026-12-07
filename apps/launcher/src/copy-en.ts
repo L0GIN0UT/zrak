@@ -544,6 +544,9 @@ export const en: Readonly<Record<CopyKey, string>> = {
   'set.accent': 'Windows colour',
   'set.accent.hint':
     'The Windows accent colour follows the running wallpaper and returns to yours when wallpapers stop.',
+  'set.selection': 'Selection colour',
+  'set.selection.hint':
+    'The selection frame on the desktop and selected items in classic windows take the colour of the running wallpaper. Applies at once, until the wallpaper stops.',
   'set.accent.off': 'Off',
   'set.accent.accent': 'Accent',
   'set.accent.all': 'Accent and taskbar',

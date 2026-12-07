@@ -60,6 +60,7 @@ export function installMock(): void {
     // `?setup=1` shows the first-start setup.
     setupDone: q.get('setup') !== '1',
     systemAccent: 'off',
+    systemSelection: false,
     frameRate: 60,
     batteryFps30: true,
     batteryStopBelow: 20,

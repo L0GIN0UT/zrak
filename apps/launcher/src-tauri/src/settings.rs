@@ -104,6 +104,9 @@ pub struct Settings {
     pub setup_done: bool,
     /// The Windows accent colour follows the running wallpaper (off until the user asks).
     pub system_accent: SystemAccent,
+    /// The selection colour of Windows (the frame dragged on the desktop, selected items) follows
+    /// the running wallpaper (off until the user asks).
+    pub system_selection: bool,
     /// Frame rate cap of previews, theme windows and wallpapers: 0 = the display's, else 30 or 60.
     pub frame_rate: u32,
     /// On battery, previews, theme windows and wallpapers draw at most 30 frames per second.
@@ -145,6 +148,7 @@ impl Default for Settings {
             first_run_done: false,
             setup_done: false,
             system_accent: SystemAccent::Off,
+            system_selection: false,
             frame_rate: 60,
             battery_fps30: true,
             battery_stop_below: 20,
@@ -252,6 +256,7 @@ pub struct SettingsPatch {
     pub first_run_done: Option<bool>,
     pub setup_done: Option<bool>,
     pub system_accent: Option<SystemAccent>,
+    pub system_selection: Option<bool>,
     pub frame_rate: Option<u32>,
     pub battery_fps30: Option<bool>,
     pub battery_stop_below: Option<u32>,
@@ -289,6 +294,7 @@ impl Settings {
         self.first_run_done = p.first_run_done.unwrap_or(self.first_run_done);
         self.setup_done = p.setup_done.unwrap_or(self.setup_done);
         self.system_accent = p.system_accent.unwrap_or(self.system_accent);
+        self.system_selection = p.system_selection.unwrap_or(self.system_selection);
         self.frame_rate = p.frame_rate.unwrap_or(self.frame_rate);
         self.battery_fps30 = p.battery_fps30.unwrap_or(self.battery_fps30);
         self.battery_stop_below = p.battery_stop_below.unwrap_or(self.battery_stop_below);

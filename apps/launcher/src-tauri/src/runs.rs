@@ -282,8 +282,15 @@ fn accent_runs_changed(app: &AppHandle) {
             .iter()
             .map(|r| r.label.clone())
             .collect();
+        let any = !alive.is_empty();
         if let Some(accent) = app.try_state::<crate::accent::AccentSync>() {
             accent.runs_changed(alive);
+        }
+        // Which wallpaper decides the colour may have changed: the pages tell theirs again.
+        let s = app.state::<SettingsStore>().get();
+        let on = s.system_accent != crate::settings::SystemAccent::Off || s.system_selection;
+        if any && on {
+            lifecycle::emit_all(app, &serde_json::json!({ "type": "accent-ask" }));
         }
     };
     if app.state::<Runs>().wallpapers().is_empty() {

@@ -134,8 +134,8 @@ pub fn settings_save(
     // Even when the file could not be written the new values are in effect for this session.
     let now = store.get();
     switches.apply(&now);
-    if patch.system_accent.is_some() {
-        accent.mode_changed(now.system_accent);
+    if patch.system_accent.is_some() || patch.system_selection.is_some() {
+        accent.wanted_changed(now.system_accent, now.system_selection);
     }
     if patch.language.is_some() {
         crate::locale::apply(now.language.as_deref());
@@ -190,8 +190,8 @@ pub async fn autostart_fast_set(enabled: bool) -> CmdResult<bool> {
     Ok(crate::autostart::fast_enabled())
 }
 
-/// A wallpaper page reports one colour of its picture; while the setting is on it becomes the
-/// Windows accent colour. Ignored from any window that is not a running wallpaper. Returns at
+/// A wallpaper page reports one colour of its picture; while the settings ask for it, it becomes
+/// the Windows accent colour and the selection colour. Ignored from any window that is not a running wallpaper. Returns at
 /// once: the change itself happens on a thread of its own.
 #[tauri::command]
 pub fn accent_report(
@@ -205,7 +205,14 @@ pub fn accent_report(
 ) {
     let alive: Vec<String> = runs.wallpapers().iter().map(|r| r.label.clone()).collect();
     if alive.iter().any(|l| l == window.label()) {
-        accent.report(window.label(), [r, g, b], store.get().system_accent, alive);
+        let s = store.get();
+        accent.report(
+            window.label(),
+            [r, g, b],
+            s.system_accent,
+            s.system_selection,
+            alive,
+        );
     }
 }
 

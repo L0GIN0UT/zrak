@@ -397,7 +397,8 @@ pub fn run() {
             let accent_sync = accent::AccentSync::new(accent_file);
             let wallpapers_return = autostart
                 && !settings.last_wallpapers.is_empty()
-                && settings.system_accent != settings::SystemAccent::Off;
+                && (settings.system_accent != settings::SystemAccent::Off
+                    || settings.system_selection);
             if accent_sync.pending() && !wallpapers_return {
                 accent_sync.restore();
             }

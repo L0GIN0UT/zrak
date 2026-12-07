@@ -9,10 +9,14 @@ export type Rgb = readonly [number, number, number];
 export const NEUTRAL_ACCENT: Rgb = [118, 118, 118];
 
 const HUE_BINS = 12;
-/** Pixels darker than this say nothing about the colour of the picture. */
-const MIN_VALUE = 0.12;
-/** Below this share of colourful weight the picture counts as colourless. */
-const MIN_COLOUR = 0.004;
+/** Pixels darker than this say nothing about the colour of the picture (thin glyphs on black are dim). */
+const MIN_VALUE = 0.04;
+/**
+ * Below this the picture counts as colourless: the colourful weight as a share of everything that
+ * is lit. Measured against the lit part, not the whole frame, because most of an ASCII picture is
+ * black on purpose.
+ */
+const MIN_COLOUR = 0.01;
 /** The accent's brightest channel is kept inside this range, its saturation above the floor. */
 const MIN_PEAK = 160;
 const MAX_PEAK = 225;
@@ -41,12 +45,15 @@ export function tuneAccent(rgb: Rgb): Rgb {
 
 /**
  * The accent of a picture given as RGBA bytes (alpha ignored). Pixels vote for their hue with a
- * weight that grows with brightness and saturation; the winning hue's mean colour is tuned. Pure.
+ * weight that grows with brightness and, steeply, with saturation: a small vivid detail (red
+ * pupils) outweighs a large pale surface (bone, marble). The winning hue's mean colour is tuned.
+ * Pure.
  */
 export function accentFromPixels(data: ArrayLike<number>): Rgb {
   const weight = new Float64Array(HUE_BINS);
   const sum = new Float64Array(HUE_BINS * 3);
   let total = 0;
+  let lit = 0;
   const pixels = Math.floor(data.length / 4);
   for (let i = 0; i < pixels; i++) {
     const r = data[i * 4] as number;
@@ -54,9 +61,11 @@ export function accentFromPixels(data: ArrayLike<number>): Rgb {
     const b = data[i * 4 + 2] as number;
     const max = Math.max(r, g, b);
     const min = Math.min(r, g, b);
-    if (max / 255 < MIN_VALUE || max === min) continue;
+    if (max / 255 < MIN_VALUE) continue;
+    lit += max / 255;
+    if (max === min) continue;
     const sat = (max - min) / max;
-    const w = (max / 255) * sat * sat;
+    const w = (max / 255) * sat * sat * sat;
     const bin = hueBin(r, g, b, max, min);
     weight[bin] = (weight[bin] as number) + w;
     sum[bin * 3] = (sum[bin * 3] as number) + r * w;
@@ -64,7 +73,7 @@ export function accentFromPixels(data: ArrayLike<number>): Rgb {
     sum[bin * 3 + 2] = (sum[bin * 3 + 2] as number) + b * w;
     total += w;
   }
-  if (pixels === 0 || total / pixels < MIN_COLOUR) return NEUTRAL_ACCENT;
+  if (!(lit > 0) || total / lit < MIN_COLOUR) return NEUTRAL_ACCENT;
   // A hue that straddles two bins must not lose to a narrower one: neighbours count half.
   let best = 0;
   let bestScore = -1;
