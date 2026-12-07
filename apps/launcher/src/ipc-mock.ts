@@ -4,7 +4,7 @@
  * behind `import.meta.env.DEV` and never reaches a production build.
  *
  * Query options: `monitors=1|2`, `fail=1` (wallpaper attach fails), `run=wallpaper|window`,
- * `dialog=1` (opens the close dialog), `dialog=export` (the "export is running" dialog), `typing=off`, `sound=on` (sound and typing switched on), `firstrun=1` (first-run card), `empty=1` is not supported (themes come from
+ * `dialog=1` (opens the close dialog), `dialog=export` (the "export is running" dialog), `typing=off`, `sound=on` (sound and typing switched on), `empty=1` is not supported (themes come from
  * the real registry).
  */
 import {
@@ -31,6 +31,7 @@ export function installMock(): void {
     rect: [i * 2560, 0, 2560, 1600] as [number, number, number, number],
   }));
   let autostart = false;
+  let autostartFast = false;
   let settings: Settings = {
     version: 1,
     lastTheme: null,
@@ -55,7 +56,10 @@ export function installMock(): void {
     pauseFullscreen: true,
     askOnClose: true,
     closeAction: 'tray',
-    firstRunDone: q.get('firstrun') !== '1',
+    firstRunDone: q.get('setup') !== '1',
+    // `?setup=1` shows the first-start setup.
+    setupDone: q.get('setup') !== '1',
+    systemAccent: 'off',
     frameRate: 60,
     batteryFps30: true,
     batteryStopBelow: 20,
@@ -130,7 +134,19 @@ export function installMock(): void {
         return autostart;
       case 'autostart_set':
         autostart = (args as { enabled: boolean }).enabled;
+        if (!autostart) autostartFast = false;
         return autostart;
+      case 'autostart_fast_get':
+        return autostartFast;
+      case 'autostart_fast_set':
+        // `?uac=no` plays a refused consent prompt.
+        if ((args as { enabled: boolean }).enabled && q.get('uac') === 'no')
+          throw new Error('cancelled');
+        autostartFast = (args as { enabled: boolean }).enabled;
+        autostart = true;
+        return autostartFast;
+      case 'accent_report':
+        return undefined;
       case 'settings_save':
         settings = applyPatch(settings, (args as { patch: SettingsPatch }).patch);
         if (settings.language) sessionStorage.setItem('mock-lang', settings.language);
@@ -308,6 +324,11 @@ export function installMock(): void {
         };
       case 'updater_status':
       case 'updater_check':
+        // `?up=latest|available` shows the other states of the update row.
+        if (q.get('up') === 'latest') return { state: 'latest', current: '0.1.0', available: null };
+        if (q.get('up') === 'available') {
+          return { state: 'available', current: '0.1.0', available: '0.2.0', notes: 'Fixes.' };
+        }
         return { state: 'inert', current: '0.1.0', available: null };
       case 'ffmpeg_detect':
         return {

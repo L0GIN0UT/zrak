@@ -11,6 +11,10 @@
   ; still stops anything that did not listen (an older build, a hung program).
   ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --quit-running' $0
+    ; The early start is a task of the Windows scheduler: the program removes its own.
+    ${If} $UpdateMode <> 1
+      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --remove-autostart' $0
+    ${EndIf}
   ${EndIf}
 !macroend
 

@@ -5,6 +5,7 @@
 //! Diagnostics (`--selftest`, measurements, test encodes) are behind the `spike` cargo feature.
 
 mod about;
+mod accent;
 mod audio;
 mod autostart;
 mod cli;
@@ -82,6 +83,10 @@ pub fn run() {
     let cli = cli::parse(std::env::args().skip(1)).unwrap_or_else(|e| fail(2, &e));
     if cli.quit_running {
         std::process::exit(quit_signal::run_cli());
+    }
+    if cli.remove_autostart {
+        // The uninstaller: nothing of the start with Windows stays behind.
+        std::process::exit(i32::from(autostart::set(false).is_err()));
     }
     let diag = diag::from_cli(&cli);
     #[cfg(feature = "spike")]
@@ -162,6 +167,9 @@ pub fn run() {
         commands::settings_save,
         commands::autostart_get,
         commands::autostart_set,
+        commands::autostart_fast_get,
+        commands::autostart_fast_set,
+        commands::accent_report,
         commands::theme_start_window,
         commands::theme_start_wallpaper,
         commands::theme_stop,
@@ -255,6 +263,9 @@ pub fn run() {
         commands::settings_save,
         commands::autostart_get,
         commands::autostart_set,
+        commands::autostart_fast_get,
+        commands::autostart_fast_set,
+        commands::accent_report,
         commands::theme_start_window,
         commands::theme_start_wallpaper,
         commands::theme_stop,
@@ -373,6 +384,24 @@ pub fn run() {
                 });
             }
             let settings = store.get();
+            // The Windows accent colour: colours left changed by a run that could not put them
+            // back are restored now, unless wallpapers are about to show their own again.
+            let accent_file = if selftest || is_player {
+                None
+            } else {
+                app.path()
+                    .app_config_dir()
+                    .ok()
+                    .map(|d| d.join("accent-restore.json"))
+            };
+            let accent_sync = accent::AccentSync::new(accent_file);
+            let wallpapers_return = autostart
+                && !settings.last_wallpapers.is_empty()
+                && settings.system_accent != settings::SystemAccent::Off;
+            if accent_sync.pending() && !wallpapers_return {
+                accent_sync.restore();
+            }
+            app.manage(accent_sync);
             app.state::<ffmpeg::FfmpegManager>().set_configured(
                 settings
                     .ffmpeg_path
@@ -404,7 +433,7 @@ pub fn run() {
             // has no tray until the person asks for its wallpaper.
             if is_player {
                 // see `player_wallpaper`
-            } else if let Err(e) = tray::build(&handle) {
+            } else if let Err(e) = tray::build(&handle, true) {
                 if wallpaper_start {
                     return Err(e.into());
                 }

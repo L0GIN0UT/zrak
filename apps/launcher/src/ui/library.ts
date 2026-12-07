@@ -22,7 +22,6 @@ import {
 import {
   drawerOpen,
   effRuns,
-  firstRunVisible,
   selectedItem,
   visibleItems,
   type Action,
@@ -60,7 +59,6 @@ export interface LibraryActions {
   setSensitivity(value: number): void;
   setPause(on: boolean): void;
   openSettings(): void;
-  dismissFirstRun(): void;
   dismissFailure(themeId: string): void;
   themeError(err: unknown): void;
   /** Own photos and videos. */
@@ -149,8 +147,6 @@ export class LibraryView {
   // list
   private readonly listPane = el('section', { class: 'list', 'aria-label': t('a11y.themeList') });
   private readonly count = el('span', { class: 'num' });
-  private readonly firstRun = el('div', { class: 'collapse' });
-  private readonly frSwitches = new Map<'audio' | 'typing', HTMLButtonElement>();
   private readonly selInd = el('span', { class: 'slide-ind sel-ind', 'aria-hidden': 'true' });
   private readonly searchRow = el('div', { class: 'list-tools', hidden: true });
   readonly search = el('input', {
@@ -384,9 +380,8 @@ export class LibraryView {
 
     this.listScroll.append(this.selInd, this.itemsHost, this.empty, this.noResults);
     this.listScroll.addEventListener('keydown', (e) => this.onListKey(e));
-    this.buildFirstRun();
     this.buildListFoot();
-    this.listPane.append(head, this.firstRun, this.searchRow, this.listScroll, this.foot);
+    this.listPane.append(head, this.searchRow, this.listScroll, this.foot);
   }
 
   private readonly foot = el('div', { class: 'list-foot' });
@@ -426,43 +421,6 @@ export class LibraryView {
   /** Brings focus to the card after an add or an undo. */
   focusItem(id: string): void {
     this.items.get(id)?.root.focus();
-  }
-
-  /** The one-time card: what sound and typing analysis do, and the two switches (both off). */
-  private buildFirstRun(): void {
-    const close = el('button', {
-      type: 'button',
-      class: 'x',
-      'aria-label': t('first.dismiss'),
-      title: t('first.dismiss'),
-    });
-    close.append(icon('close'));
-    close.addEventListener('click', () => this.actions.dismissFirstRun());
-    const done = el('button', { type: 'button', class: 'btn small primary' }, t('first.done'));
-    done.addEventListener('click', () => this.actions.dismissFirstRun());
-    const card = el(
-      'section',
-      { class: 'firstrun', 'aria-label': t('first.title') },
-      el('div', { class: 'fr-top' }, el('h2', {}, t('first.title')), close),
-      el('p', {}, t('first.body')),
-    );
-    const switches = el('div', { class: 'fr-switches' });
-    const defs: { row: 'audio' | 'typing'; icon: IconName; label: string }[] = [
-      { row: 'audio', icon: 'sound', label: t('rx.audio') },
-      { row: 'typing', icon: 'keys', label: t('rx.typing') },
-    ];
-    for (const d of defs) {
-      const sw = switchButton(d.label, false);
-      sw.addEventListener('click', () => this.actions.toggleReaction(d.row));
-      this.frSwitches.set(d.row, sw);
-      switches.append(el('label', { class: 'fr-sw' }, icon(d.icon), el('span', {}, d.label), sw));
-    }
-    card.append(
-      switches,
-      privacyNote('privacy.first', 'privacy.firstFull'),
-      el('div', { class: 'fr-foot' }, done),
-    );
-    this.firstRun.append(el('div', { class: 'collapse-in' }, card));
   }
 
   private onListKey(e: KeyboardEvent): void {
@@ -1343,14 +1301,6 @@ export class LibraryView {
       this.search.value = s.query;
     }
     this.empty.hidden = s.themes.length > 0;
-    const showFirst = firstRunVisible(s) && s.tab === 'library';
-    this.firstRun.toggleAttribute('data-open', showFirst);
-    (this.firstRun.firstElementChild as HTMLElement | null)?.toggleAttribute('inert', !showFirst);
-    for (const [row, sw] of this.frSwitches) {
-      const st = rowState(s.settings, row);
-      sw.setAttribute('aria-checked', String(st.checked));
-      sw.setAttribute('aria-disabled', String(st.disabled));
-    }
     const none = s.themes.length > 0 && visible.length === 0;
     this.noResults.hidden = !none;
     if (none) setText(this.noResultsBody, t('lib.noResults.body', { query: s.query.trim() }));

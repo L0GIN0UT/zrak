@@ -1,6 +1,7 @@
 import { THEMES } from '@asci/themes';
 import { gateFromSettings, normalizeSettings } from './model/settings-model';
 import {
+  accentReport,
   installPause,
   installPower,
   onShellEvent,
@@ -9,6 +10,7 @@ import {
   type LaunchInfo,
   type PowerSaver,
 } from './ipc';
+import { NEUTRAL_ACCENT } from './model/accent';
 import { NO_SAVER, saverFps } from './model/power';
 import { gpuName, ThemeView } from './theme-view';
 import { resolveThemeId } from './theme-select';
@@ -19,6 +21,9 @@ import { monitorKey, type ZoneConfig } from './model/zones';
 import { ZoneWall } from './zone-wall';
 
 const REPORT_EVERY_MS = 250;
+/** When a wallpaper reads the colour of its picture: after it (or its theme) appeared, then rarely. */
+const ACCENT_AFTER_CHANGE_MS = [1500, 5000] as const;
+const ACCENT_EVERY_MS = 60_000;
 
 /** What a player adds to a theme window: it hears the shell's events and reports the scene's state. */
 export interface ThemeWindowHooks {
@@ -92,15 +97,38 @@ export async function startThemeWindow(
     target.setMaxFps(saverFps(current.frameRate || undefined, saver));
   };
   apply();
+  // A wallpaper tells the shell the colour of its picture (the Windows accent can follow it):
+  // only while the user switched that on, shortly after a change and then now and again.
+  // A picture that is colourless at the moment (a silent equaliser, a dark frame) does not take a
+  // colour away again: grey is told only when the picture never showed a colour.
+  let accentTold = false;
+  let accentLooks = 0;
+  const tellAccent = (): void => {
+    if (!wall || current.systemAccent === 'off') return;
+    reported()?.requestAccent((rgb) => {
+      accentLooks++;
+      if (rgb === NEUTRAL_ACCENT && (accentTold || accentLooks < ACCENT_AFTER_CHANGE_MS.length))
+        return;
+      accentTold = rgb !== NEUTRAL_ACCENT;
+      accentReport(rgb[0], rgb[1], rgb[2]).catch(() => undefined);
+    });
+  };
+  const tellAccentSoon = (): void => {
+    accentTold = false;
+    accentLooks = 0;
+    for (const ms of ACCENT_AFTER_CHANGE_MS) setTimeout(tellAccent, ms);
+  };
   onShellEvent((e) => {
     hooks.onShell?.(e);
     if (e.type !== 'settings') return;
+    const was = current.systemAccent;
     current = normalizeSettings(e.settings);
     apply();
+    if (current.systemAccent !== was) tellAccent();
     const key = JSON.stringify(zonesOf() ?? null);
     if (wall && key !== zonesKey) {
       zonesKey = key;
-      wall.setConfig(zonesOf()).catch(onError);
+      wall.setConfig(zonesOf()).then(tellAccentSoon).catch(onError);
     }
   });
   installPower((next) => {
@@ -128,6 +156,10 @@ export async function startThemeWindow(
 
   installPause((paused) => target.setPaused(paused));
   target.setActive(true);
+  if (wall) {
+    tellAccentSoon();
+    setInterval(tellAccent, ACCENT_EVERY_MS);
+  }
 
   const gpu = gpuName();
   setInterval(() => {

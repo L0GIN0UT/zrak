@@ -5,13 +5,16 @@ import type { Settings } from '../ipc';
 import { rowState, toggleReaction } from '../model/settings-model';
 import type { AppState } from '../model/state';
 import { el } from './dom';
-import { icon, type IconName } from './icons';
+import type { IconName } from './icons';
+import type { StartupModel } from '../model/startup';
+import { settingRow, switchButton } from './rows';
+import { LaunchControls } from './startup-controls';
 import { AboutSection, UpdatesRow, type AboutHost } from './about';
 
 export interface SettingsActions {
   change(patch: (s: Settings) => Settings): void;
-  /** Turns start with Windows on or off (the shell answers with the real state). */
-  setAutostart(on: boolean): void;
+  /** Start with Windows and early start: the model that talks to the shell. */
+  startup: StartupModel;
   /** Stores the interface language; the page reloads to apply it. */
   setLanguage(lang: Lang): void;
   /** Updates and About: what the shell knows. */
@@ -26,8 +29,6 @@ interface Row {
   note?: readonly [CopyKey, CopyKey];
   get(s: Settings): boolean;
   set(s: Settings, on: boolean): Settings;
-  /** A switch that is not a plain setting: called with the new state instead of `set`. */
-  action?(on: boolean): void;
 }
 
 const ROWS: Record<
@@ -136,20 +137,26 @@ export class SettingsView {
   constructor(private readonly actions: SettingsActions) {
     this.updates = new UpdatesRow(actions.host);
     this.about = new AboutSection(actions.host);
+    this.launch = new LaunchControls({
+      startup: actions.startup,
+      changeAccent: (v) => actions.change((s) => ({ ...s, systemAccent: v })),
+      changeFrameRate: (v) => actions.change((s) => ({ ...s, frameRate: v })),
+    });
     const col = el('div', { class: 'col' }, el('h1', {}, t('set.title')));
-    const autostart: Row = {
-      key: 'autostart',
-      icon: 'play',
-      label: t('set.autostart'),
-      hint: t('set.autostart.hint'),
-      get: () => this.autostartOn,
-      set: (s) => s,
-      action: (on) => this.actions.setAutostart(on),
-    };
     col.append(this.languageSection());
-    col.append(this.section('s-start', t('set.start'), [autostart]));
+    col.append(
+      el(
+        'section',
+        { 'aria-labelledby': 's-start' },
+        el('h2', { id: 's-start' }, t('set.start')),
+        this.launch.autostart.root,
+        this.launch.fast.root,
+      ),
+    );
     col.append(this.section('s-win', t('set.window'), ROWS.window));
-    col.append(this.section('s-wall', t('set.wallpapers'), ROWS.wallpapers));
+    const wall = this.section('s-wall', t('set.wallpapers'), ROWS.wallpapers);
+    wall.append(this.launch.accent.root);
+    col.append(wall);
     col.append(this.perfSection());
     col.append(this.powerSection());
     const priv = this.section('s-priv', t('set.privacy'), ROWS.privacy);
@@ -163,6 +170,7 @@ export class SettingsView {
     this.root.append(col);
   }
 
+  private readonly launch: LaunchControls;
   private readonly updates: UpdatesRow;
   private readonly about: AboutSection;
   private loaded = false;
@@ -181,22 +189,12 @@ export class SettingsView {
       'section',
       { 'aria-labelledby': 's-lang' },
       el('h2', { id: 's-lang' }, t('set.language')),
-      el(
-        'div',
-        { class: 'row' },
-        icon('monitor'),
-        el('div', { class: 'lbl' }, el('span', {}, t('set.language.hint'))),
-        this.language.root,
-      ),
+      settingRow({
+        icon: 'monitor',
+        label: t('set.language.hint'),
+        control: this.language.root,
+      }).root,
     );
-  }
-
-  private autostartOn = false;
-
-  /** The real start-with-Windows state, read by the shell from the registry. */
-  setAutostart(on: boolean): void {
-    this.autostartOn = on;
-    this.switches.get('autostart')?.sw.setAttribute('aria-checked', String(on));
   }
 
   private readonly batteryStop = new Segmented<number>(
@@ -213,80 +211,37 @@ export class SettingsView {
   private powerSection(): HTMLElement {
     const section = this.section('s-power', t('set.power'), ROWS.power);
     section.append(
-      el(
-        'div',
-        { class: 'row' },
-        icon('pause'),
-        el(
-          'div',
-          { class: 'lbl' },
-          el('span', {}, t('set.batteryStop')),
-          el('small', {}, t('set.batteryStop.hint')),
-        ),
-        this.batteryStop.root,
-      ),
+      settingRow({
+        icon: 'pause',
+        label: t('set.batteryStop'),
+        hint: t('set.batteryStop.hint'),
+        control: this.batteryStop.root,
+        stack: true,
+      }).root,
     );
     return section;
   }
-
-  private readonly fps = new Segmented<number>(
-    [
-      { value: 0, label: t('set.fps.display') },
-      { value: 60, label: '60' },
-      { value: 30, label: '30' },
-    ],
-    t('set.fps'),
-    (v) => this.actions.change((s) => ({ ...s, frameRate: v as 0 | 30 | 60 })),
-  );
 
   private perfSection(): HTMLElement {
     return el(
       'section',
       { 'aria-labelledby': 's-perf' },
       el('h2', { id: 's-perf' }, t('set.perf')),
-      el(
-        'div',
-        { class: 'row' },
-        icon('gauge'),
-        el(
-          'div',
-          { class: 'lbl' },
-          el('span', {}, t('set.fps')),
-          el('small', {}, t('set.fps.hint')),
-        ),
-        this.fps.root,
-      ),
+      this.launch.fps.root,
     );
   }
 
   private section(id: string, title: string, rows: readonly Row[]): HTMLElement {
     const section = el('section', { 'aria-labelledby': id }, el('h2', { id }, title));
     for (const row of rows) {
-      const sw = el('button', {
-        type: 'button',
-        role: 'switch',
-        'aria-checked': 'false',
-        'aria-label': row.label,
-      });
+      const sw = switchButton(row.label);
       sw.addEventListener('click', () => {
         const on = sw.getAttribute('aria-checked') !== 'true';
-        if (row.action) row.action(on);
-        else this.actions.change((s) => row.set(s, on));
+        this.actions.change((s) => row.set(s, on));
       });
       this.switches.set(row.key, { row, sw });
       section.append(
-        el(
-          'div',
-          { class: 'row' },
-          icon(row.icon),
-          el(
-            'div',
-            { class: 'lbl' },
-            el('span', {}, row.label),
-            row.hint ? el('small', {}, row.hint) : null,
-          ),
-          sw,
-        ),
+        settingRow({ icon: row.icon, label: row.label, hint: row.hint, control: sw }).root,
       );
       if (row.note) section.append(privacyNote(row.note[0], row.note[1]));
     }
@@ -303,7 +258,7 @@ export class SettingsView {
     if (this.current === s.settings) return;
     this.current = s.settings;
     this.language.set(currentLanguage());
-    this.fps.set(s.settings.frameRate);
+    this.launch.renderSettings(s.settings);
     this.batteryStop.set(s.settings.batteryStopBelow);
     for (const { row, sw } of this.switches.values()) {
       sw.setAttribute('aria-checked', String(row.get(s.settings)));

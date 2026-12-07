@@ -25,6 +25,7 @@ import {
   type CanvasOrigin,
   type InputGate,
 } from './input';
+import { accentFromPixels, type Rgb } from './model/accent';
 import { pointerSample, ownOpen, soundClaim, soundRelease, type InputSample } from './ipc';
 import { audibleGain, isOwnId, ownStyleSettings, type OwnStyle } from './model/own';
 import { onOwnSound, soundOwnerOf } from './own-sound';
@@ -130,6 +131,29 @@ export interface ThemeViewOptions {
 }
 
 let nextSoundView = 0;
+
+/** A small copy of the picture is enough to tell its colour. */
+const ACCENT_SAMPLE = { width: 48, height: 27 };
+let accentScratch: CanvasRenderingContext2D | null = null;
+
+/** The colour of what `canvas` shows right now; call in the same task as the draw. */
+function sampleAccent(canvas: HTMLCanvasElement): Rgb | null {
+  if (!accentScratch) {
+    const c = document.createElement('canvas');
+    c.width = ACCENT_SAMPLE.width;
+    c.height = ACCENT_SAMPLE.height;
+    accentScratch = c.getContext('2d', { willReadFrequently: true });
+  }
+  const ctx = accentScratch;
+  if (!ctx || canvas.width === 0 || canvas.height === 0) return null;
+  try {
+    ctx.drawImage(canvas, 0, 0, ACCENT_SAMPLE.width, ACCENT_SAMPLE.height);
+    const { data } = ctx.getImageData(0, 0, ACCENT_SAMPLE.width, ACCENT_SAMPLE.height);
+    return accentFromPixels(data);
+  } catch {
+    return null; // a lost context: no colour this time
+  }
+}
 
 /** Which GPU the webview got (hybrid graphics): read once from a throwaway context. */
 export function gpuName(): string {
@@ -788,6 +812,7 @@ export class ThemeView {
     this.step(renderer, t);
     try {
       renderer.draw(t);
+      this.answerAccent();
     } catch (err) {
       this.fail(err);
     }
@@ -795,6 +820,21 @@ export class ThemeView {
     this.firstFrameEpochMs ??= performance.timeOrigin + performance.now();
     this.window.push(nowMs);
   };
+
+  private accentWanted: ((rgb: Rgb) => void) | null = null;
+
+  /** Asks once for the colour of the picture: the next drawn frame answers through `done`. */
+  requestAccent(done: (rgb: Rgb) => void): void {
+    this.accentWanted = done;
+  }
+
+  private answerAccent(): void {
+    const done = this.accentWanted;
+    if (!done || !this.canvas) return;
+    this.accentWanted = null;
+    const rgb = sampleAccent(this.canvas);
+    if (rgb) done(rgb);
+  }
 
   /** One frame for a view whose owner runs the loop; does nothing while the view is not running. */
   frameAt(nowMs: number): void {

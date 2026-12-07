@@ -1,8 +1,10 @@
 //! Tray icon: the way out of wallpaper mode. A wallpaper has no title bar and cannot be focused, so
 //! "stop the wallpaper" and "quit" live in the notification area. The menu follows the designed
-//! one: a caption naming what runs (only while wallpapers run), open, stop wallpapers (same), quit.
+//! one: a caption naming what runs (only while wallpapers run), the launcher's sections (each opens
+//! the window right there; a shared program has one window and gets a plain "open"), stop
+//! wallpapers (only while they run), quit. The texts follow the language setting.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
@@ -15,8 +17,20 @@ use crate::util::lock;
 
 const TRAY_ID: &str = "main";
 const OPEN: &str = "open";
+const LIBRARY: &str = "open_library";
+const CONVERTER: &str = "open_converter";
+const SETTINGS: &str = "open_settings";
 const STOP: &str = "stop_wallpaper";
 const QUIT: &str = "quit";
+
+/// The menu offers the launcher's sections (false in a shared program: it has none).
+static SECTIONS: AtomicBool = AtomicBool::new(true);
+
+/// Shows the launcher window on one of its sections.
+fn open_section(app: &AppHandle, tab: &str) {
+    lifecycle::show_main(app);
+    lifecycle::emit_main(app, &serde_json::json!({ "type": "open-tab", "tab": tab }));
+}
 
 /// Names shown in the last built menu (empty = no wallpapers).
 static LISTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -48,13 +62,30 @@ fn build_menu(app: &AppHandle, names: &[String]) -> tauri::Result<Menu<Wry>> {
             None::<&str>,
         )?)?;
     }
-    menu.append(&MenuItem::with_id(
-        app,
-        OPEN,
-        locale::text(Text::TrayOpen),
-        true,
-        None::<&str>,
-    )?)?;
+    if SECTIONS.load(Ordering::Relaxed) {
+        for (id, text) in [
+            (LIBRARY, Text::TrayLibrary),
+            (CONVERTER, Text::TrayConverter),
+            (SETTINGS, Text::TraySettings),
+        ] {
+            menu.append(&MenuItem::with_id(
+                app,
+                id,
+                locale::text(text),
+                true,
+                None::<&str>,
+            )?)?;
+        }
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    } else {
+        menu.append(&MenuItem::with_id(
+            app,
+            OPEN,
+            locale::text(Text::TrayOpen),
+            true,
+            None::<&str>,
+        )?)?;
+    }
     if !names.is_empty() {
         menu.append(&MenuItem::with_id(
             app,
@@ -64,7 +95,9 @@ fn build_menu(app: &AppHandle, names: &[String]) -> tauri::Result<Menu<Wry>> {
             None::<&str>,
         )?)?;
     }
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    if !names.is_empty() || !SECTIONS.load(Ordering::Relaxed) {
+        menu.append(&PredefinedMenuItem::separator(app)?)?;
+    }
     menu.append(&MenuItem::with_id(
         app,
         QUIT,
@@ -75,7 +108,10 @@ fn build_menu(app: &AppHandle, names: &[String]) -> tauri::Result<Menu<Wry>> {
     Ok(menu)
 }
 
-pub fn build(app: &AppHandle) -> tauri::Result<()> {
+/// `sections`: the menu opens the launcher's sections (the launcher) or only the window (a shared
+/// program).
+pub fn build(app: &AppHandle, sections: bool) -> tauri::Result<()> {
+    SECTIONS.store(sections, Ordering::Relaxed);
     let menu = build_menu(app, &[])?;
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("Zrak")
@@ -95,6 +131,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             // windows: hop to the main thread.
             let action: fn(&AppHandle) = match event.id().as_ref() {
                 OPEN => lifecycle::show_main,
+                LIBRARY => |app| open_section(app, "library"),
+                CONVERTER => |app| open_section(app, "converter"),
+                SETTINGS => |app| open_section(app, "settings"),
                 // Stopping waits for a start in progress (the operation lock) and the start needs
                 // the main thread: stop from a thread of its own, never from the main one.
                 STOP => |app| {

@@ -247,6 +247,13 @@ export interface Settings {
   closeAction: 'tray' | 'quit';
   /** The first-run card (what sound and typing analysis do) was dismissed. */
   firstRunDone: boolean;
+  /** The first-start setup (language, reactions, start with Windows, colours) was finished. */
+  setupDone: boolean;
+  /**
+   * The Windows accent colour follows the running wallpaper: never, the accent only, or the accent
+   * also shown on the taskbar, Start and title bars.
+   */
+  systemAccent: SystemAccent;
   /** Frame rate cap of previews, theme windows and wallpapers: 0 = the display's. */
   frameRate: 0 | 30 | 60;
   /** On battery, draw at most 30 frames per second. */
@@ -259,6 +266,8 @@ export interface Settings {
   zones: Readonly<Record<string, ZoneConfig>>;
 }
 
+export type SystemAccent = 'off' | 'accent' | 'all';
+
 /** The fields of `Settings` that changed (what `settings_save` takes; see `SettingsPatch` in Rust). */
 export interface SettingsPatch {
   lastTheme?: string;
@@ -270,6 +279,8 @@ export interface SettingsPatch {
   askOnClose?: boolean;
   closeAction?: 'tray' | 'quit';
   firstRunDone?: boolean;
+  setupDone?: boolean;
+  systemAccent?: SystemAccent;
   frameRate?: 0 | 30 | 60;
   batteryFps30?: boolean;
   batteryStopBelow?: number;
@@ -313,6 +324,8 @@ export type ShellEvent =
   | { type: 'wallpaper-failed'; themeId: string; monitor: number | null }
   | { type: 'monitor-lost'; themeId: string; monitor: number | null }
   | { type: 'notice'; text: string }
+  /** The tray asked for one of the launcher's sections. */
+  | { type: 'open-tab'; tab: 'library' | 'converter' | 'settings' }
   | { type: 'setup-staged'; summary: unknown }
   | { type: 'setup-failed'; message: string }
   | { type: 'sound-owner'; entry: string; owner: string | null }
@@ -327,6 +340,17 @@ export const autostartGet = (): Promise<boolean> => invoke<boolean>('autostart_g
 /** Turns start with Windows on or off; answers the state read back. */
 export const autostartSet = (enabled: boolean): Promise<boolean> =>
   invoke<boolean>('autostart_set', { enabled });
+/** Whether Windows starts the app through its task scheduler (earlier than the usual queue). */
+export const autostartFastGet = (): Promise<boolean> => invoke<boolean>('autostart_fast_get');
+/**
+ * Switches the early start on or off; answers the state read back. Switching it on makes Windows
+ * ask for an administrator's consent once; a refusal rejects (`cancelled` when the user said no).
+ */
+export const autostartFastSet = (enabled: boolean): Promise<boolean> =>
+  invoke<boolean>('autostart_fast_set', { enabled });
+/** A wallpaper page reports one colour of its picture (the shell ignores it while the setting is off). */
+export const accentReport = (r: number, g: number, b: number): Promise<void> =>
+  invoke<undefined>('accent_report', { r, g, b });
 export const closeAck = (id: number): Promise<void> => invoke<undefined>('close_ack', { id });
 /** Tells the shell each theme's display name (for the tray and dialogs). */
 export const themeTitlesSet = (titles: Record<string, string>): Promise<void> =>

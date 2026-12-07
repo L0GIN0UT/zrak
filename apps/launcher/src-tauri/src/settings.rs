@@ -26,6 +26,19 @@ pub enum CloseAction {
     Quit,
 }
 
+/// Whether the Windows accent colour follows the running wallpaper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SystemAccent {
+    /// Windows colours are never touched.
+    #[default]
+    Off,
+    /// The accent colour only.
+    Accent,
+    /// The accent colour, also shown on the taskbar, Start and title bars.
+    All,
+}
+
 /// The reaction toggles of the drawer: they apply to every theme.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
@@ -87,6 +100,10 @@ pub struct Settings {
     pub close_action: CloseAction,
     /// The first-run card (what sound and typing analysis do) was dismissed.
     pub first_run_done: bool,
+    /// The first-start setup (language, reactions, start with Windows, colours) was finished.
+    pub setup_done: bool,
+    /// The Windows accent colour follows the running wallpaper (off until the user asks).
+    pub system_accent: SystemAccent,
     /// Frame rate cap of previews, theme windows and wallpapers: 0 = the display's, else 30 or 60.
     pub frame_rate: u32,
     /// On battery, previews, theme windows and wallpapers draw at most 30 frames per second.
@@ -126,6 +143,8 @@ impl Default for Settings {
             ask_on_close: true,
             close_action: CloseAction::Tray,
             first_run_done: false,
+            setup_done: false,
+            system_accent: SystemAccent::Off,
             frame_rate: 60,
             battery_fps30: true,
             battery_stop_below: 20,
@@ -231,6 +250,8 @@ pub struct SettingsPatch {
     pub ask_on_close: Option<bool>,
     pub close_action: Option<CloseAction>,
     pub first_run_done: Option<bool>,
+    pub setup_done: Option<bool>,
+    pub system_accent: Option<SystemAccent>,
     pub frame_rate: Option<u32>,
     pub battery_fps30: Option<bool>,
     pub battery_stop_below: Option<u32>,
@@ -266,6 +287,8 @@ impl Settings {
         self.ask_on_close = p.ask_on_close.unwrap_or(self.ask_on_close);
         self.close_action = p.close_action.unwrap_or(self.close_action);
         self.first_run_done = p.first_run_done.unwrap_or(self.first_run_done);
+        self.setup_done = p.setup_done.unwrap_or(self.setup_done);
+        self.system_accent = p.system_accent.unwrap_or(self.system_accent);
         self.frame_rate = p.frame_rate.unwrap_or(self.frame_rate);
         self.battery_fps30 = p.battery_fps30.unwrap_or(self.battery_fps30);
         self.battery_stop_below = p.battery_stop_below.unwrap_or(self.battery_stop_below);

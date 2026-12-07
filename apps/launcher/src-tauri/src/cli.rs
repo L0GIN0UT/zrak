@@ -47,6 +47,9 @@ pub struct Cli {
     /// `--quit-running`: ask the running copy of this program to quit the normal way (wallpapers
     /// put back), wait until it has gone and exit; used by the uninstaller.
     pub quit_running: bool,
+    /// `--remove-autostart`: remove every start-with-Windows entry of this program and exit; used
+    /// by the uninstaller.
+    pub remove_autostart: bool,
 }
 
 /// Shape check only: lowercase letters, digits and hyphens, 1..=32 characters.
@@ -94,6 +97,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             "--no-audio" => cli.no_audio = true,
             "--no-load" => cli.no_load = true,
             "--quit-running" => cli.quit_running = true,
+            "--remove-autostart" => cli.remove_autostart = true,
             "--theme" => {
                 let id = it.next().ok_or("--theme needs a theme id")?;
                 if !valid_theme_id(&id) {

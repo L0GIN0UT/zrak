@@ -9,6 +9,8 @@ import {
   updaterInstall,
   updaterStatus,
   autostartSet,
+  autostartFastGet,
+  autostartFastSet,
   closeAck,
   closeDecision,
   installPause,
@@ -55,6 +57,7 @@ import {
   type ZoneConfig,
 } from './model/zones';
 import { SettingsSync } from './model/settings-sync';
+import { StartupModel } from './model/startup';
 import type { ThemeItem } from './model/library';
 import { withOwn, type OwnStyle, type OwnView } from './model/own';
 import { routeOwnSound } from './own-sound';
@@ -98,6 +101,7 @@ import { LibraryView } from './ui/library';
 import type { ConverterBackend } from './convert/backend';
 import { ConverterView } from './ui/converter/view';
 import { SettingsView } from './ui/pages';
+import { FirstSetup } from './ui/first-setup';
 
 /** The real backend; in a dev browser tab `?mock=ui` swaps in the generated one (no Rust, no files). */
 async function converterBackend(): Promise<ConverterBackend> {
@@ -548,7 +552,6 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       setSensitivity: (v) => changeSettings((s) => withSensitivity(s, v)),
       setPause: (on) => changeSettings((s) => ({ ...s, pauseFullscreen: on })),
       openSettings: () => dispatch({ type: 'tab', tab: 'settings' }),
-      dismissFirstRun: () => changeSettings((s) => ({ ...s, firstRunDone: true })),
       dismissFailure: (themeId) => dispatch({ type: 'dismiss-failure', themeId }),
       themeError: fail,
       addOwn,
@@ -567,10 +570,30 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   exportDialog.percent = () => converter.exportPercent;
   statusBar.root.append(converter.chip);
   // Start with Windows is not a stored setting: the shell reads the real state from the registry.
-  const readAutostart = (): void => {
-    void autostartGet()
-      .then((on) => settings.setAutostart(on))
-      .catch(() => undefined);
+  const startup = new StartupModel(
+    { autostartGet, autostartSet, autostartFastGet, autostartFastSet },
+    fail,
+  );
+  /**
+   * Stores the language and reloads the page, which is how a new language is applied (every view
+   * builds its texts once). `tab` is the tab to come back to; running themes are the shell's and
+   * are not touched.
+   */
+  const changeLanguage = (next: Lang, resume: boolean): void => {
+    if (next === currentLanguage()) return;
+    if (converter.busy) {
+      dispatch({ type: 'notice', text: t('set.language.busy') });
+      return;
+    }
+    changeSettings((s) => ({ ...s, language: next }));
+    void saveNow()
+      .then(() => {
+        if (resume) sessionStorage.setItem(RESUME_TAB_KEY, 'settings');
+        // The old language fades out, the new one fades in: no reload is seen.
+        document.body.classList.add('lang-out');
+        setTimeout(() => location.reload(), 150);
+      })
+      .catch(fail);
   };
   const settings = new SettingsView({
     host: {
@@ -581,39 +604,20 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       updaterInstall,
     },
     change: changeSettings,
-    setLanguage: (next: Lang) => {
-      if (next === currentLanguage()) return;
-      if (converter.busy) {
-        dispatch({ type: 'notice', text: t('set.language.busy') });
-        return;
-      }
-      // Every view builds its texts once, so the window reloads after the choice is stored; the
-      // Settings tab is opened again afterwards. Running themes are the shell's and are not touched.
-      changeSettings((s) => ({ ...s, language: next }));
-      void saveNow()
-        .then(() => {
-          sessionStorage.setItem(RESUME_TAB_KEY, 'settings');
-          // The old language fades out, the new one fades in: no reload is seen.
-          document.body.classList.add('lang-out');
-          setTimeout(() => location.reload(), 150);
-        })
-        .catch(fail);
-    },
-    setAutostart: (on) => {
-      settings.setAutostart(on);
-      void autostartSet(on)
-        .then((real) => settings.setAutostart(real))
-        .catch((err: unknown) => {
-          readAutostart();
-          fail(err);
-        });
-    },
+    setLanguage: (next: Lang) => changeLanguage(next, true),
+    startup,
+  });
+  const firstSetup = new FirstSetup({
+    change: changeSettings,
+    toggleReaction: (row: ReactionRow) => changeSettings((s) => toggleReaction(s, row)),
+    setLanguage: (next: Lang) => changeLanguage(next, false),
+    startup,
   });
 
   const win = document.createElement('div');
   win.className = 'win';
   win.append(titleBar.root, library.root, converter.root, settings.root, statusBar.root);
-  root.append(win, dialog.root, exportDialog.root, setupFlow.dialog.root);
+  root.append(win, dialog.root, exportDialog.root, setupFlow.dialog.root, firstSetup.root);
 
   let pagePaused = false;
   const pages = { library: library.root, converter: converter.root, settings: settings.root };
@@ -632,11 +636,12 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     settings.render(s);
     converter.setActive(s.tab === 'converter' && !pagePaused);
     // While the dialog is open nothing behind it can take focus (not even by a click).
+    firstSetup.render(s);
     if (s.dialog === null) win.inert = false;
     dialog.render(s, prev);
     exportDialog.render(s, prev);
     setupFlow.dialog.render(s, prev);
-    if (s.dialog !== null) win.inert = true;
+    if (s.dialog !== null || firstSetup.isOpen) win.inert = true;
     if (!prev || prev.tab !== s.tab) document.title = `${t('appName')} — ${t(`tab.${s.tab}`)}`;
   };
   store.subscribe((s, p) => render(s, p));
@@ -685,6 +690,9 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       case 'notice':
         dispatch({ type: 'notice', text: e.text });
         break;
+      case 'open-tab':
+        dispatch({ type: 'tab', tab: e.tab });
+        break;
       case 'setup-staged': {
         const summary = parseSummary(e.summary);
         if (summary) setupFlow.staged(summary);
@@ -719,6 +727,10 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   document.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
     const s = store.state;
+    if (firstSetup.isOpen) {
+      firstSetup.onKey(e);
+      return;
+    }
     if (s.dialog) {
       if (e.code === 'Escape') {
         e.preventDefault();
@@ -848,11 +860,11 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   const notices = [requested.notice, info.notice].filter((n): n is string => !!n);
   if (notices.length > 0) dispatch({ type: 'notice', text: notices.join(' · ') });
 
-  readAutostart();
+  void startup.refresh();
   // The last selected theme is remembered (an id, nothing about input).
   store.subscribe((s, p) => {
     // The user may have switched the entry off in Task Manager meanwhile.
-    if (s.tab !== p.tab && s.tab === 'settings') readAutostart();
+    if (s.tab !== p.tab && s.tab === 'settings') void startup.refresh();
     if (s.selectedId !== p.selectedId && s.selectedId !== null) {
       changeSettings((cur) => ({ ...cur, lastTheme: s.selectedId }));
     }

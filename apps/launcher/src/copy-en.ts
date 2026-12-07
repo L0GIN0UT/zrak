@@ -279,18 +279,10 @@ export const en: Readonly<Record<CopyKey, string>> = {
   'privacy.focus': 'Only “desktop” or “some window”.',
   'privacy.focusFull':
     'Only one thing is read: whether the desktop or some window is in front. The window title, the program and its content are not read, and nothing is recorded or sent anywhere.',
-  'privacy.first': 'Loudness and typing speed only, not keys.',
-  'privacy.firstFull':
-    'Only the loudness and frequencies of sound and the typing speed are analysed. Keys are not read, and nothing is recorded, saved or sent anywhere.',
   // a theme whose main reaction is switched off
   'main.off.audio': 'Sound is off — the theme runs on its own animation',
   'main.off.typing': 'Typing is off — the theme runs on its own animation',
   'main.enable': 'Turn on',
-  // first run
-  'first.title': 'Sound and typing are off',
-  'first.body': 'Turn them on so themes can react to them.',
-  'first.done': 'Done',
-  'first.dismiss': 'Close',
   // converter: file bar and stage
   'conv.noFile': 'No file selected',
   'conv.other': 'Another file',
@@ -544,6 +536,37 @@ export const en: Readonly<Record<CopyKey, string>> = {
   'set.start': 'Startup',
   'set.autostart': 'Start with Windows',
   'set.autostart.hint': 'Hidden, in the tray. Brings back the wallpaper from last time.',
+  'set.fast': 'Start earlier',
+  'set.fast.hint':
+    "Windows will ask for an administrator's permission once. After that the wallpapers start right at sign-in instead of waiting in the start-up queue.",
+  'set.fast.refused': 'Permission was not given: early start stayed off.',
+  'set.fast.failed': 'Could not change early start.',
+  'set.accent': 'Windows colour',
+  'set.accent.hint':
+    'The Windows accent colour follows the running wallpaper and returns to yours when wallpapers stop.',
+  'set.accent.off': 'Off',
+  'set.accent.accent': 'Accent',
+  'set.accent.all': 'Accent and taskbar',
+  // first-start setup
+  'setup.close': 'Close',
+  'setup.back': 'Back',
+  'setup.next': 'Next',
+  'setup.done': 'Done',
+  'setup.step': 'Step {n} of {total}',
+  'setup.t1': 'Welcome',
+  'setup.t2': 'What themes react to',
+  'setup.t3': 'Start-up and look',
+  'setup.t4': 'All set',
+  'setup.welcome1':
+    'Zrak turns video and photos into ASCII animation and runs live wallpapers that react to your computer.',
+  'setup.welcome2': 'Everything you pick here can be changed later in Settings.',
+  'setup.cursor.hint': 'Cursor position only.',
+  'setup.click.hint': 'When and where you click, nothing else.',
+  'setup.tray':
+    'If you close the window, Zrak keeps running in the tray. The icon’s menu opens the section you need, stops the wallpaper and quits.',
+  'setup.tray.icon': 'Zrak tray icon',
+  'setup.tray.stop': 'Stop wallpaper',
+  'setup.tray.quit': 'Quit',
   'set.power': 'Battery',
   'set.batteryFps': 'On battery: 30 frames per second',
   'set.batteryFps.hint': 'No limit while the laptop is plugged in.',

@@ -28,7 +28,8 @@ const POWER_EVERY_TICKS: u32 = 10;
 /// A monitor tick that comes later than this after the previous one means the PC slept.
 const SLEEP_GAP_MS: u64 = 8_000;
 /// After sign-in the shell needs a moment after Progman exists before a wallpaper can be attached.
-const AUTOSTART_SETTLE: Duration = Duration::from_secs(3);
+/// Kept short: a wallpaper attached too early is found and put back by the monitor loop.
+const AUTOSTART_SETTLE: Duration = Duration::from_secs(1);
 
 /// The user asked to quit: a closed window is not a reason to keep running then.
 static QUITTING: AtomicBool = AtomicBool::new(false);
@@ -379,7 +380,7 @@ pub fn restore_wallpapers(app: AppHandle, list: Vec<LastWallpaper>) {
         .name("autostart-restore".into())
         .spawn(move || {
             if wait_for_explorer().is_ok() {
-                sleep(u64::try_from(AUTOSTART_SETTLE.as_millis()).unwrap_or(3000));
+                sleep(u64::try_from(AUTOSTART_SETTLE.as_millis()).unwrap_or(1000));
                 for w in &list {
                     if let Err(e) = runs::start_wallpaper(&app, &w.theme_id, w.monitor, &w.theme_id)
                     {
@@ -953,6 +954,9 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
         }
         RunEvent::Exit => {
             detach_for_exit(app);
+            if let Some(accent) = app.try_state::<crate::accent::AccentSync>() {
+                accent.restore();
+            }
             tray::remove(app);
         }
         _ => {}

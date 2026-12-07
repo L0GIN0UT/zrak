@@ -62,6 +62,8 @@
     "allow-updater-status",
     "allow-updater-check",
     "allow-updater-install",
-    "allow-about-info"
+    "allow-about-info",
+    "allow-autostart-fast-get",
+    "allow-autostart-fast-set"
   ]
 }

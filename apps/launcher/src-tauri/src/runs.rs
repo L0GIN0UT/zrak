@@ -269,6 +269,29 @@ pub fn notify(app: &AppHandle) {
     );
     tray::sync(app);
     remember_wallpapers(app);
+    accent_runs_changed(app);
+}
+
+/// The Windows accent colour follows the wallpapers: when the last one is gone the user's colours
+/// come back, a moment later so that swapping one wallpaper for another does not flash them.
+fn accent_runs_changed(app: &AppHandle) {
+    let check = |app: &AppHandle| {
+        let runs = app.state::<Runs>();
+        if let Some(accent) = app.try_state::<crate::accent::AccentSync>() {
+            accent.runs_changed(!runs.wallpapers().is_empty(), |label| {
+                runs.by_label(label).is_some()
+            });
+        }
+    };
+    if app.state::<Runs>().wallpapers().is_empty() {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            check(&app);
+        });
+    } else {
+        check(app);
+    }
 }
 
 /// Keeps which wallpapers run (theme ids and monitors, nothing else) for `--autostart`.

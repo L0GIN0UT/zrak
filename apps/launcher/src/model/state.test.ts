@@ -4,7 +4,6 @@ import type { ThemeItem } from './library';
 import { DEFAULT_SETTINGS } from './settings-model';
 import {
   drawerOpen,
-  firstRunVisible,
   initialState,
   reduce,
   statusOf,
@@ -126,16 +125,6 @@ describe('displays and banners', () => {
     expect(statusOf(s)).toEqual({ kind: 'failed' });
     s = run(s, { type: 'dismiss-failure', themeId: 'a' });
     expect(statusOf(s)).toEqual({ kind: 'idle' });
-  });
-
-  it('shows the first-run card until it is done', () => {
-    const s = boot();
-    expect(firstRunVisible(s)).toBe(true);
-    expect(
-      firstRunVisible(
-        run(s, { type: 'settings', settings: { ...s.settings, firstRunDone: true } }),
-      ),
-    ).toBe(false);
   });
 });
 

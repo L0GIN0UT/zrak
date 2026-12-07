@@ -127,12 +127,16 @@ pub fn settings_save(
     app: AppHandle,
     store: State<'_, SettingsStore>,
     switches: State<'_, Switches>,
+    accent: State<'_, crate::accent::AccentSync>,
     patch: SettingsPatch,
 ) -> CmdResult<()> {
     let saved = store.update(|s| s.apply(&patch));
     // Even when the file could not be written the new values are in effect for this session.
     let now = store.get();
     switches.apply(&now);
+    if patch.system_accent.is_some() {
+        accent.mode_changed(now.system_accent);
+    }
     if patch.language.is_some() {
         crate::locale::apply(now.language.as_deref());
         crate::tray::relocalize(&app);
@@ -166,9 +170,51 @@ pub fn autostart_get() -> bool {
 
 /// Turns start with Windows on or off and returns the state read back from the registry.
 #[tauri::command]
-pub fn autostart_set(enabled: bool) -> CmdResult<bool> {
+pub async fn autostart_set(enabled: bool) -> CmdResult<bool> {
     crate::autostart::set(enabled)?;
     Ok(crate::autostart::is_enabled())
+}
+
+/// Whether Windows starts the app through its task scheduler (earlier than the usual start-up
+/// queue).
+#[tauri::command]
+pub async fn autostart_fast_get() -> bool {
+    crate::autostart::fast_enabled()
+}
+
+/// Switches the early start on or off and returns the state read back. Switching it on asks
+/// Windows for an administrator's consent once; a refusal is an error.
+#[tauri::command]
+pub async fn autostart_fast_set(enabled: bool) -> CmdResult<bool> {
+    crate::autostart::set_fast(enabled)?;
+    Ok(crate::autostart::fast_enabled())
+}
+
+/// A wallpaper page reports one colour of its picture; while the setting is on it becomes the
+/// Windows accent colour. Ignored from any window that is not a running wallpaper.
+#[tauri::command]
+pub fn accent_report(
+    window: WebviewWindow,
+    runs: State<'_, Runs>,
+    store: State<'_, SettingsStore>,
+    accent: State<'_, crate::accent::AccentSync>,
+    r: u8,
+    g: u8,
+    b: u8,
+) -> CmdResult<()> {
+    let is_wallpaper = |label: &str| {
+        runs.by_label(label)
+            .is_some_and(|run| run.kind == crate::runs::RunKind::Wallpaper)
+    };
+    if !is_wallpaper(window.label()) {
+        return Ok(());
+    }
+    accent.report(
+        window.label(),
+        [r, g, b],
+        store.get().system_accent,
+        is_wallpaper,
+    )
 }
 
 #[tauri::command]

@@ -36,7 +36,7 @@ Source: `design/launcher/final/SPEC.md`. These are the choices made while buildi
 
 ## Fix round: defaults, mouse parity, information diet, motion
 
-First start (product decision): sound and typing analysis are off; cursor and clicks are on. A one-time card above the theme list explains both in the privacy wording, with two switches and "Готово" (or the cross). Existing settings files keep their stored values (`firstRunDone` is false only for files without it). With a switch off, the strip in the list and the drawer show the reaction as off.
+First start (product decision): sound and typing analysis are off; cursor and clicks are on. A four-step dialog (`ui/first-setup.ts`: welcome and language, what themes react to, start-up and look, the tray) is shown while `setupDone` is false; the cross and Esc finish it. Every choice applies at once through the same settings path as Settings, and the start-up rows are shared with Settings (`ui/startup-controls.ts`). With a switch off, the strip in the list and the drawer show the reaction as off.
 
 Reading input is gated in Rust per switch: cursor position and mouse buttons are not read while Курсор / Клики are off; the key counter is frozen (not zeroed) while typing is off and the page restarts its baseline when typing is switched on, so there is no burst.
 
@@ -80,7 +80,7 @@ Tokens in `tokens.css`: `--t-hover-in` 120, `--t-hover-out` 200, `--t-press` 70,
 
 ## Design review round
 
-- One switch, one setting: Звук and Печать (and Курсор, Клики) are the same setting in the drawer, the first-run card and Settings; for sound and typing the toggle and the former master move together, so the places never disagree.
+- One switch, one setting: Звук and Печать (and Курсор, Клики) are the same setting in the drawer, the first-start dialog and Settings; for sound and typing the toggle and the former master move together, so the places never disagree.
 - Reactions a theme does not declare are not drawn anywhere (strip, drawer). A switched-off reaction is dimmed with the tooltip "Выключено". The list line "реагирует на: …" lists only reactions that are on and is dropped when it does not fit.
 - When a theme's main reaction is off (Сигнал without sound, Дождь without typing) the info block says so once, with a "Включить" button.
 - Run control: fixed-width segments; accent only while something runs; "Остановлено" is quiet; when idle "На обои" carries an accent outline. The monitor lives in the select and the status line.

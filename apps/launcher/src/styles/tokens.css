@@ -1672,22 +1672,61 @@ select option {
   font-weight: 700;
   margin-bottom: var(--sp-2);
 }
-.settings .row {
-  min-height: 48px;
+/* One set of row rules for Settings and the first-start dialog (`settingRow` builds both).
+   Everything is centred on the row; only when a row has a hint line the icon moves up to sit on
+   the first text line (a 16 px icon on a 16 px line). A wide control (`.stack`) goes under the
+   text instead of squeezing it. */
+:is(.settings, .wizard) .row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 0;
+  padding: var(--sp-3) 0;
   border-bottom: 1px solid var(--line);
 }
-.settings .row:last-child {
+:is(.settings, .wizard) .row:last-child {
   border-bottom: 0;
 }
-.settings .row .ic {
+:is(.settings, .wizard) .row .lbl {
+  padding: 0;
+  line-height: 16px;
+}
+:is(.settings, .wizard) .row:has(.lbl small) > .ic {
   align-self: flex-start;
-  margin-top: 8px;
 }
-.settings .row .lbl {
-  padding: 4px 0;
-}
-.settings .row.child {
+:is(.settings, .wizard) .row.child {
   padding-left: 28px;
+}
+:is(.settings, .wizard) .row.stack {
+  display: grid;
+  align-items: start;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: var(--sp-3) var(--sp-3);
+}
+:is(.settings, .wizard) .row.stack > :not(.ic):not(.lbl) {
+  grid-column: 2;
+  justify-self: start;
+  max-width: 100%;
+}
+/* a privacy note belongs to the row above it: the divider goes after the note, not between them */
+:is(.settings, .wizard) .row:has(+ .privacy) {
+  border-bottom: 0;
+  padding-bottom: var(--sp-2);
+}
+:is(.settings, .wizard) .privacy {
+  margin: 0 0 var(--sp-3) 28px;
+}
+:is(.settings, .wizard) .privacy + .row {
+  border-top: 1px solid var(--line);
+}
+:is(.settings, .wizard) .row .seg button {
+  width: auto; /* the run control's fixed 9.25rem must not clip or off-centre these labels */
+}
+:is(.settings, .wizard) .row .lbl small.msg {
+  color: var(--warn);
+}
+:is(.settings, .wizard) .row .lbl small.msg[hidden] {
+  display: none;
 }
 .settings .field {
   width: 200px;

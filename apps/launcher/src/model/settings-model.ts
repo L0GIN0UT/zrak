@@ -22,6 +22,8 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   askOnClose: true,
   closeAction: 'tray',
   firstRunDone: false,
+  setupDone: false,
+  systemAccent: 'off',
   frameRate: 60,
   batteryFps30: true,
   batteryStopBelow: 20,
@@ -72,7 +74,7 @@ export interface RowState {
 }
 
 /**
- * State of a reaction switch, the same everywhere it is shown (drawer, first-run card, Settings).
+ * State of a reaction switch, the same everywhere it is shown (drawer, first-start dialog, Settings).
  * Sound and typing count as on only when both the toggle and the master are on.
  */
 export function rowState(s: Settings, row: ReactionRow): RowState {

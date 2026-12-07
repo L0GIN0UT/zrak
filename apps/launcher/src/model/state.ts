@@ -141,10 +141,6 @@ export const selectedItem = (s: AppState): ThemeItem | null =>
 
 export const drawerOpen = (s: AppState): boolean => s.drawerUser ?? !s.narrow;
 
-/** The first-run card shows until it is dismissed (and there is something to run). */
-export const firstRunVisible = (s: AppState): boolean =>
-  !s.settings.firstRunDone && s.themes.length > 0;
-
 /** What runs where, with zones counted: a theme is on a wallpaper when any zone of it runs it. */
 export const effRuns = (s: AppState): RunView[] => effectiveRuns(s.runs, s.settings.zones);
 

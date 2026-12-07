@@ -1,4 +1,6 @@
-//! Start with Windows: one value in the per-user Run key (no administrator rights, no service).
+//! Start with Windows: one value in the per-user Run key (no administrator rights, no service),
+//! or, when the user asks for the early start, one task of the Windows scheduler that runs at
+//! sign-in (creating it needs an administrator's consent once; removing it does not).
 //!
 //! The entry is `"<this exe>" --autostart`. Task Manager's Startup tab keeps its own on/off switch
 //! in `StartupApproved\Run`; the real state is "the Run value exists AND it is not switched off
@@ -178,20 +180,252 @@ pub fn set_as(name: &str, enabled: bool, command: &str) -> CmdResult<()> {
     }
 }
 
-/// Real state of the app's own entry.
+/// Real state: the app starts with Windows, the usual way or the early one.
 pub fn is_enabled() -> bool {
-    is_enabled_as(VALUE_NAME)
+    is_enabled_as(VALUE_NAME) || fast_enabled()
 }
 
-/// Turns the app's own entry on (for the running exe) or off.
+/// Turns the start with Windows on (for the running exe) or off. Off removes the early start too;
+/// on leaves an early start as it is.
 pub fn set(enabled: bool) -> CmdResult<()> {
-    let command = if enabled {
+    if enabled {
+        if fast_enabled() {
+            return Ok(());
+        }
         let exe = std::env::current_exe().map_err(|e| format!("program path: {e}"))?;
-        run_command(&exe)?
+        set_as(VALUE_NAME, true, &run_command(&exe)?)
     } else {
-        String::new()
+        set_as(VALUE_NAME, false, "")?;
+        match user_sid() {
+            Ok(sid) => remove_task(&task_name(&sid)),
+            Err(_) => Ok(()),
+        }
+    }
+}
+
+// ---- the early start: a task of the Windows scheduler ---------------------------------------
+
+/// `CREATE_NO_WINDOW`: no console window flashes up for the helper.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// How long an elevated helper may take (the consent prompt is answered before it starts).
+const HELPER_WAIT_MS: u32 = 30_000;
+
+/// The signed-in user's security identifier as text (names the task and its owner; never leaves
+/// this PC).
+fn user_sid() -> CmdResult<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token = HANDLE::default();
+    // SAFETY: `token` is a valid out pointer; the pseudo handle of this process needs no closing.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) }
+        .map_err(|e| format!("user token: {e}"))?;
+    // u64 storage keeps the buffer aligned for the structure the call writes.
+    let mut buf = [0u64; 32];
+    let mut len = 0u32;
+    // SAFETY: `buf` is writable for the size passed; `len` is a valid out pointer.
+    let read = unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr().cast()),
+            u32::try_from(std::mem::size_of_val(&buf)).unwrap_or(0),
+            &raw mut len,
+        )
     };
-    set_as(VALUE_NAME, enabled, &command)
+    // SAFETY: the handle was opened above and is closed exactly once.
+    let _ = unsafe { CloseHandle(token) };
+    read.map_err(|e| format!("user token: {e}"))?;
+    let mut text = PWSTR::null();
+    // SAFETY: the buffer starts with a TOKEN_USER the call above filled; its SID pointer points
+    // into the same buffer, which outlives this call.
+    unsafe {
+        let user = &*buf.as_ptr().cast::<TOKEN_USER>();
+        ConvertSidToStringSidW(user.User.Sid, &raw mut text)
+            .map_err(|e| format!("user id: {e}"))?;
+    }
+    // SAFETY: `text` is the NUL-terminated string the call allocated; it is freed exactly once.
+    let sid = unsafe {
+        let s = text.to_string().map_err(|e| format!("user id: {e}"));
+        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        s?
+    };
+    if sid.starts_with("S-1-") && sid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        Ok(sid)
+    } else {
+        Err("unexpected user id".into())
+    }
+}
+
+/// The task's name: one per Windows user.
+pub fn task_name(sid: &str) -> String {
+    format!("Zrak autostart {sid}")
+}
+
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// The task: at sign-in of this user, with the user's own rights, on battery too, never stopped
+/// by the scheduler, at normal priority. The user may remove it without an administrator. Pure.
+pub fn task_xml(exe: &Path, sid: &str) -> CmdResult<String> {
+    let path = exe.to_str().ok_or("the program path is not valid text")?;
+    if path.contains('"') || path.contains('\0') {
+        return Err("the program path contains a quote".into());
+    }
+    let exe = xml_escape(path);
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Zrak: wallpapers at sign-in.</Description>
+    <SecurityDescriptor>D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})</SecurityDescriptor>
+  </RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{sid}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>false</AllowHardTerminate>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{exe}</Command><Arguments>--autostart</Arguments></Exec></Actions>
+</Task>
+"#
+    ))
+}
+
+/// The scheduler's own command-line tool, from the system folder.
+fn schtasks() -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    Path::new(&root).join("System32").join("schtasks.exe")
+}
+
+/// Runs the tool with this program's own rights; true when it reports success.
+fn run_plain(args: &[&str]) -> bool {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new(schtasks())
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Runs the tool after Windows asked for an administrator's consent. A refusal is an error.
+fn run_elevated(params: &str) -> CmdResult<()> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let file = wide(&schtasks().to_string_lossy());
+    let args = wide(params);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: u32::try_from(std::mem::size_of::<SHELLEXECUTEINFOW>()).unwrap_or(0),
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(args.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    // SAFETY: `info` is fully initialised and its strings outlive the call.
+    if let Err(e) = unsafe { ShellExecuteExW(&raw mut info) } {
+        return Err(if e.code() == ERROR_CANCELLED.to_hresult() {
+            "cancelled".into()
+        } else {
+            format!("the consent prompt failed: {e}")
+        });
+    }
+    if info.hProcess.is_invalid() {
+        return Err("the helper did not start".into());
+    }
+    let mut code = 1u32;
+    // SAFETY: the process handle was returned by the call above and is closed exactly once.
+    unsafe {
+        let _ = WaitForSingleObject(info.hProcess, HELPER_WAIT_MS);
+        let _ = GetExitCodeProcess(info.hProcess, &raw mut code);
+        let _ = CloseHandle(info.hProcess);
+    }
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("the scheduler refused the task ({code})"))
+    }
+}
+
+fn task_exists(name: &str) -> bool {
+    run_plain(&["/query", "/tn", name])
+}
+
+/// Registers the task from its definition: first with this program's rights, and only when that
+/// is refused (`elevate`) through the consent prompt.
+fn create_task(name: &str, xml: &str, elevate: bool) -> CmdResult<()> {
+    let file = std::env::temp_dir().join(format!("zrak-autostart-{}.xml", std::process::id()));
+    let mut bytes = vec![0xFF, 0xFE]; // UTF-16, as the definition says
+    bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
+    std::fs::write(&file, bytes).map_err(|e| format!("task file: {e}"))?;
+    let path = file.to_string_lossy().into_owned();
+    let done = if run_plain(&["/create", "/tn", name, "/xml", &path, "/f"]) {
+        Ok(())
+    } else if elevate && !path.contains('"') {
+        run_elevated(&format!(r#"/create /tn "{name}" /xml "{path}" /f"#))
+    } else {
+        Err("the scheduler refused the task".into())
+    };
+    let _ = std::fs::remove_file(&file);
+    done
+}
+
+fn remove_task(name: &str) -> CmdResult<()> {
+    if !task_exists(name) {
+        return Ok(());
+    }
+    if run_plain(&["/delete", "/tn", name, "/f"]) {
+        return Ok(());
+    }
+    run_elevated(&format!(r#"/delete /tn "{name}" /f"#))
+}
+
+/// Whether Windows starts the app through the scheduler at sign-in.
+pub fn fast_enabled() -> bool {
+    user_sid().is_ok_and(|sid| task_exists(&task_name(&sid)))
+}
+
+/// Switches the early start on (the Run entry goes: the scheduler starts the app now) or off
+/// (the usual start with Windows stays on).
+pub fn set_fast(enabled: bool) -> CmdResult<()> {
+    let sid = user_sid()?;
+    let name = task_name(&sid);
+    let exe = std::env::current_exe().map_err(|e| format!("program path: {e}"))?;
+    if enabled {
+        create_task(&name, &task_xml(&exe, &sid)?, true)?;
+        if !task_exists(&name) {
+            return Err("the task was not created".into());
+        }
+        set_as(VALUE_NAME, false, "")
+    } else {
+        remove_task(&name)?;
+        set_as(VALUE_NAME, true, &run_command(&exe)?)
+    }
 }
 
 #[cfg(test)]
@@ -216,6 +450,41 @@ mod tests {
         assert!(approved(Some(&[6, 0, 0, 0])));
         assert!(!approved(Some(&[3, 0, 0, 0, 1, 2])));
         assert!(approved(Some(&[])));
+    }
+
+    #[test]
+    fn the_task_runs_this_program_for_this_user_and_is_never_stopped() {
+        let exe = PathBuf::from(r"C:\Users\a&b\Zrak.exe");
+        let xml = task_xml(&exe, "S-1-5-21-1-2-3-1001").unwrap_or_default();
+        assert!(xml.contains(r"<Command>C:\Users\a&amp;b\Zrak.exe</Command>"));
+        assert!(xml.contains("<Arguments>--autostart</Arguments>"));
+        assert!(xml.contains("<UserId>S-1-5-21-1-2-3-1001</UserId>"));
+        assert!(xml.contains("(A;;FA;;;S-1-5-21-1-2-3-1001)"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+        assert!(task_xml(&PathBuf::from("C:\\a\"b.exe"), "S-1-5-21-1").is_err());
+    }
+
+    #[test]
+    fn the_user_id_is_read() {
+        assert!(user_sid().is_ok_and(|s| s.starts_with("S-1-")));
+    }
+
+    /// Registers and removes a throw-away task; skipped where this needs an administrator (the
+    /// consent prompt is never raised by a test).
+    #[test]
+    fn a_throwaway_task_round_trips_where_allowed() {
+        let Ok(sid) = user_sid() else { return };
+        let name = format!("ZrakTest{} {sid}", std::process::id());
+        let xml = task_xml(&PathBuf::from(r"C:\none.exe"), &sid).unwrap_or_default();
+        if create_task(&name, &xml, false).is_err() {
+            return;
+        }
+        let existed = task_exists(&name);
+        let removed = run_plain(&["/delete", "/tn", &name, "/f"]);
+        assert!(existed && removed);
+        assert!(!task_exists(&name));
     }
 
     /// Writes, reads and removes a throw-away entry in the real per-user key.

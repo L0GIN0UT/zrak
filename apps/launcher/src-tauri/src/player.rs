@@ -298,7 +298,7 @@ pub async fn player_wallpaper(app: AppHandle, on: bool) -> CmdResult<()> {
             let (tx, rx) = std::sync::mpsc::channel();
             let h = app.clone();
             app.run_on_main_thread(move || {
-                let _ = tx.send(crate::tray::build(&h).map_err(|e| e.to_string()));
+                let _ = tx.send(crate::tray::build(&h, false).map_err(|e| e.to_string()));
             })
             .map_err(|e| e.to_string())?;
             rx.recv_timeout(std::time::Duration::from_secs(5))

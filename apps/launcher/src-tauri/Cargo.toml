@@ -2,7 +2,7 @@
 name = "asci-launcher"
 # Kept equal to apps/launcher/package.json (the one place the version is edited); the release
 # command refuses to build when they differ.
-version = "0.1.4"
+version = "0.1.5"
 description = "Zrak launcher"
 license = "MIT"
 repository = "https://github.com/L0GIN0UT/zrak"
@@ -43,6 +43,7 @@ windows = { version = "0.62", features = [
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
   "Win32_Security",
+  "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_JobObjects",

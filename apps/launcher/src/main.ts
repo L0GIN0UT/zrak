@@ -11,6 +11,7 @@ import './styles/app.css';
 import './styles/motion.css';
 import './styles/converter.css';
 import './styles/zones.css';
+import './styles/wizard.css';
 import { launchInfo, reportProbe, settingsGet } from './ipc';
 
 // The pages are imported only after the language is set: some modules read their texts while they

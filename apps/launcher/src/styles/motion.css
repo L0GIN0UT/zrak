@@ -373,39 +373,6 @@ body[data-drawer='closed'] .split > .side.leaving {
   background: var(--text);
 }
 
-/* ---- first-run card ---------------------------------------------------------------------------- */
-.firstrun {
-  display: grid;
-  gap: var(--sp-2);
-  padding: var(--sp-3);
-  border-bottom: 1px solid var(--line);
-  background: var(--raised);
-}
-.firstrun .fr-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-}
-.firstrun h2 {
-  font-size: var(--fs-sm);
-  font-weight: 700;
-}
-.firstrun p {
-  color: var(--text-2);
-  font-size: var(--fs-xs);
-  line-height: 16px;
-}
-.firstrun .row {
-  padding: 0;
-}
-.firstrun .privacy {
-  margin: 0 0 var(--sp-1) 0;
-}
-.firstrun .btn {
-  justify-self: end;
-}
-
 .privacy .link {
   margin-left: 2px;
 }
@@ -597,36 +564,14 @@ body[data-drawer='closed'] .split > .side.leaving {
   display: none;
 }
 
-/* first-run card: compact */
-.firstrun {
-  gap: var(--sp-1);
-  padding: var(--sp-2) var(--sp-3);
-}
-.fr-switches {
-  display: flex;
-  gap: var(--sp-3);
-}
-.fr-sw {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-.fr-sw span {
-  flex: 1;
-}
-.fr-foot {
-  display: flex;
-  justify-content: flex-end;
-}
-.firstrun .privacy {
-  margin: 0;
-  padding: var(--sp-1) var(--sp-2);
-}
 .privacy .link {
-  min-height: 24px;
+  position: relative;
   padding: 0 4px;
+}
+.privacy .link::after {
+  content: '';
+  position: absolute;
+  inset: -8px -4px; /* a 32 px hit area; the text line stays 16 px so the note is not pushed apart */
 }
 
 /* clean mode: panels that fade out are still copies; the ones that return rise above the preview */
@@ -906,12 +851,6 @@ body[data-drawer='closed'] .split > .side.leaving {
 }
 
 /* ---- floating pieces never sit between the pointer and a control ------------------------------ */
-.firstrun {
-  position: relative;
-  z-index: 3;
-  pointer-events: auto;
-  flex: none; /* a short window scrolls the list, it does not squash the card */
-}
 .list-head,
 .list-tools,
 .list-foot {

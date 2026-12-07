@@ -10,6 +10,7 @@
     "allow-pointer-sample",
     "allow-own-open",
     "allow-sound-claim",
-    "allow-sound-release"
+    "allow-sound-release",
+    "allow-accent-report"
   ]
 }

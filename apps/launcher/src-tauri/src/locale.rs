@@ -25,6 +25,10 @@ pub enum Text {
     /// Tray caption prefix: "Wallpaper running: A, B".
     TrayCaption,
     TrayOpen,
+    /// The launcher's sections, each opened straight from the tray.
+    TrayLibrary,
+    TrayConverter,
+    TraySettings,
     TrayStop,
     TrayQuit,
     /// Shown by a damaged player before it exits.
@@ -96,6 +100,12 @@ pub fn text_in(lang: Lang, which: Text) -> &'static str {
         (Lang::En, Text::TrayCaption) => "Wallpaper running",
         (Lang::Ru, Text::TrayOpen) => "Открыть Zrak",
         (Lang::En, Text::TrayOpen) => "Open Zrak",
+        (Lang::Ru, Text::TrayLibrary) => "Библиотека",
+        (Lang::En, Text::TrayLibrary) => "Library",
+        (Lang::Ru, Text::TrayConverter) => "Конвертер",
+        (Lang::En, Text::TrayConverter) => "Converter",
+        (Lang::Ru, Text::TraySettings) => "Настройки",
+        (Lang::En, Text::TraySettings) => "Settings",
         (Lang::Ru, Text::TrayStop) => "Остановить обои",
         (Lang::En, Text::TrayStop) => "Stop wallpaper",
         (Lang::Ru, Text::TrayQuit) => "Выйти",
@@ -133,6 +143,9 @@ mod tests {
         for t in [
             Text::TrayCaption,
             Text::TrayOpen,
+            Text::TrayLibrary,
+            Text::TrayConverter,
+            Text::TraySettings,
             Text::TrayStop,
             Text::TrayQuit,
             Text::PlayerDamaged,
