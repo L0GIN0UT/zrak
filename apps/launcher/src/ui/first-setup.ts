@@ -1,8 +1,9 @@
 /**
  * First-start setup: a short dialog over the launcher, four steps. Every choice applies at once
  * (the same settings path as the Settings screen); closing it by the cross or Esc counts as
- * finishing, so nothing here can trap the user. The language switch reloads the page, which is
- * why the step lives in `sessionStorage`.
+ * finishing, so nothing here can trap the user. The language switch reloads the page (hidden: the
+ * window fades out and comes back with the dialog already on its step), which is why the step
+ * lives in `sessionStorage`.
  */
 import { currentLanguage, t, type Lang } from '../copy';
 import type { Settings } from '../ipc';

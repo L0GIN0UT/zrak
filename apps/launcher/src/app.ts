@@ -115,9 +115,11 @@ async function converterBackend(): Promise<ConverterBackend> {
 
 const REPORT_EVERY_MS = 250;
 const RESUME_TAB_KEY = 'zrak.resumeTab';
-// After a language change the window reloads straight into Settings: nothing is shown until that
-// tab is selected, so the library never flashes in between.
-const RESUMING = sessionStorage.getItem(RESUME_TAB_KEY) === 'settings';
+// After a language change the window reloads straight into where the language was changed (the
+// Settings tab, or the first-start setup): nothing is shown until that is on screen again, so the
+// window never shows itself being rebuilt in between.
+const RESUME_AT = sessionStorage.getItem(RESUME_TAB_KEY);
+const RESUMING = RESUME_AT === 'settings' || RESUME_AT === 'setup';
 /** Shows the window again with a short fade; the tab switch itself is not animated. */
 function revealAfterResume(): void {
   const body = document.body;
@@ -579,7 +581,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
    * builds its texts once). `tab` is the tab to come back to; running themes are the shell's and
    * are not touched.
    */
-  const changeLanguage = (next: Lang, resume: boolean): void => {
+  const changeLanguage = (next: Lang, resume: 'settings' | 'setup'): void => {
     if (next === currentLanguage()) return;
     if (converter.busy) {
       dispatch({ type: 'notice', text: t('set.language.busy') });
@@ -588,7 +590,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     changeSettings((s) => ({ ...s, language: next }));
     void saveNow()
       .then(() => {
-        if (resume) sessionStorage.setItem(RESUME_TAB_KEY, 'settings');
+        sessionStorage.setItem(RESUME_TAB_KEY, resume);
         // The old language fades out, the new one fades in: no reload is seen.
         document.body.classList.add('lang-out');
         setTimeout(() => location.reload(), 150);
@@ -604,13 +606,13 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       updaterInstall,
     },
     change: changeSettings,
-    setLanguage: (next: Lang) => changeLanguage(next, true),
+    setLanguage: (next: Lang) => changeLanguage(next, 'settings'),
     startup,
   });
   const firstSetup = new FirstSetup({
     change: changeSettings,
     toggleReaction: (row: ReactionRow) => changeSettings((s) => toggleReaction(s, row)),
-    setLanguage: (next: Lang) => changeLanguage(next, false),
+    setLanguage: (next: Lang) => changeLanguage(next, 'setup'),
     startup,
   });
 
@@ -619,6 +621,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   win.append(titleBar.root, library.root, converter.root, settings.root, statusBar.root);
   root.append(win, dialog.root, exportDialog.root, setupFlow.dialog.root, firstSetup.root);
 
+  let setupResume = RESUME_AT === 'setup';
   let pagePaused = false;
   const pages = { library: library.root, converter: converter.root, settings: settings.root };
   const render = (s: AppState, prev: AppState | null): void => {
@@ -637,6 +640,11 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     converter.setActive(s.tab === 'converter' && !pagePaused);
     // While the dialog is open nothing behind it can take focus (not even by a click).
     firstSetup.render(s);
+    // Back from a language change made in the setup: shown again only once the setup is open.
+    if (setupResume && firstSetup.isOpen) {
+      setupResume = false;
+      revealAfterResume();
+    }
     if (s.dialog === null) win.inert = false;
     dialog.render(s, prev);
     exportDialog.render(s, prev);
@@ -852,8 +860,8 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   if (boot.settings.language === null) {
     changeSettings((cur) => ({ ...cur, language: currentLanguage() }));
   }
-  if (sessionStorage.getItem(RESUME_TAB_KEY) === 'settings') {
-    sessionStorage.removeItem(RESUME_TAB_KEY);
+  if (RESUMING) sessionStorage.removeItem(RESUME_TAB_KEY);
+  if (RESUME_AT === 'settings') {
     dispatch({ type: 'tab', tab: 'settings' });
     revealAfterResume();
   }
