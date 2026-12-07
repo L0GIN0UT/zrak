@@ -139,6 +139,8 @@ export interface InputSample {
   inVirtualScreen: boolean;
   /** The window's client area in the same coordinates; null when it cannot be read. */
   client: { x: number; y: number; width: number; height: number } | null;
+  /** The cursor is over this window and nothing covers it there; absent = not known (counts as over). */
+  over?: boolean;
   /** Peak level of the default output device, 0..1 (0 without a device). */
   audioPeak: number;
   /**

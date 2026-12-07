@@ -856,6 +856,23 @@ describe('click gating in the launcher', () => {
     expect(p.input.pointerDown).toBe(true);
   });
 
+  it('the preview ignores the cursor and a press while another window is under the cursor', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    const canvas = { width: 800, height: 450 };
+    const grid = { originX: 0, originY: 0, width: 800, height: 450 };
+    const covered = { ...sample(at.inside[0], at.inside[1], true), over: false };
+    p.apply(covered, canvas, grid, 0, undefined, origin);
+    expect(p.input.clicks).toBe(0);
+    p.easeStep(0);
+    p.easeStep(2000);
+    p.easeStep(4000);
+    expect(Math.hypot(p.input.pointerX, p.input.pointerY)).toBeLessThan(0.05); // at rest
+    // A theme window (no origin) follows wherever the cursor is.
+    const w = new PointerInput({ pointerX: 0, pointerY: 0 });
+    w.apply(covered, canvas, grid, 0);
+    expect(w.input.clicks).toBe(1);
+  });
+
   it('a press that began outside and is dragged onto the picture never counts', () => {
     const c = new ClickCounter();
     c.update(true, false);

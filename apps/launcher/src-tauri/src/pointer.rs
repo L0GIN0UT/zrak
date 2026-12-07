@@ -12,8 +12,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetSystemMetrics, GA_ROOT,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetSystemMetrics, WindowFromPoint,
+    GA_ROOT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
 };
 
 use crate::util::CmdResult;
@@ -36,6 +37,9 @@ pub struct PointerSample {
     /// The window's client area in the same coordinates (so the page can place the cursor on its
     /// canvas without knowing where the window is); `None` when it cannot be read.
     pub client: Option<ClientArea>,
+    /// The cursor is over this window and no other window covers it there. Always true for a
+    /// wallpaper and while the cursor is not read.
+    pub over: bool,
 }
 
 /// Client area of a window: top-left corner in virtual-screen coordinates and size, physical pixels.
@@ -133,6 +137,15 @@ fn is_wallpaper_window(window: HWND) -> bool {
     root != window && is_desktop_class(&root_class(window))
 }
 
+/// True when the window under the cursor belongs to `window` (only handles are compared).
+fn is_over(window: HWND, p: POINT) -> bool {
+    // SAFETY: plain calls; a point over nothing gives a null handle and a null root.
+    unsafe {
+        let hit = GetAncestor(WindowFromPoint(p), GA_ROOT);
+        !hit.is_invalid() && hit == GetAncestor(window, GA_ROOT)
+    }
+}
+
 /// Decides whether the held press counts for a wallpaper: latched when the press begins. Pure.
 fn press_counts(any_down: bool, was_down: bool, latched: bool, on_desktop_now: bool) -> bool {
     if any_down && !was_down {
@@ -170,7 +183,9 @@ pub fn sample_gated(window: Option<HWND>, cursor: bool, clicks: bool) -> CmdResu
     // A wallpaper reacts only to presses made on the desktop itself: a click inside an application
     // that happens to be above it is not a click on the wallpaper. Needs the cursor position, so
     // with the cursor switched off every press counts as before.
-    let (left, right, middle) = if clicks && cursor && window.is_some_and(is_wallpaper_window) {
+    let wallpaper = window.is_some_and(is_wallpaper_window);
+    let over = !cursor || wallpaper || window.is_none_or(|w| is_over(w, p));
+    let (left, right, middle) = if clicks && cursor && wallpaper {
         let any = left || right || middle;
         let mut press = PRESS
             .lock()
@@ -205,6 +220,7 @@ pub fn sample_gated(window: Option<HWND>, cursor: bool, clicks: bool) -> CmdResu
         secondary,
         in_virtual_screen: cursor && p.x >= vx && p.x < vx + vw && p.y >= vy && p.y < vy + vh,
         client: window.and_then(client_area),
+        over,
     })
 }
 

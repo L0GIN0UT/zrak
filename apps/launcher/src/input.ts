@@ -44,6 +44,7 @@ export function mapPointer(
   canvas: { width: number; height: number },
   grid: GridRect,
   origin?: CanvasOrigin | null,
+  wide = false,
 ): SurfacePointer | null {
   const client = sample.client;
   if (!client || client.width <= 0 || client.height <= 0) return null;
@@ -56,16 +57,24 @@ export function mapPointer(
   const py = (sample.y - client.y - box.top) * (canvas.height / box.height);
   const halfW = grid.width / 2;
   const halfH = grid.height / 2;
+  // The span the gaze is spread over, in canvas pixels: the canvas itself, or (`wide`, a zone of a
+  // wallpaper) the whole window, so the zone keeps following the cursor over its neighbours.
+  const sx = canvas.width / box.width;
+  const sy = canvas.height / box.height;
+  const left = wide ? -box.left * sx : 0;
+  const right = wide ? (client.width - box.left) * sx : canvas.width;
+  const top = wide ? -box.top * sy : 0;
+  const bottom = wide ? (client.height - box.top) * sy : canvas.height;
   return {
     x: reach(
       (px - grid.originX - halfW) / halfW,
-      (0 - grid.originX - halfW) / halfW,
-      (canvas.width - grid.originX - halfW) / halfW,
+      (left - grid.originX - halfW) / halfW,
+      (right - grid.originX - halfW) / halfW,
     ),
     y: reach(
       (py - grid.originY - halfH) / halfH,
-      (0 - grid.originY - halfH) / halfH,
-      (canvas.height - grid.originY - halfH) / halfH,
+      (top - grid.originY - halfH) / halfH,
+      (bottom - grid.originY - halfH) / halfH,
     ),
   };
 }
@@ -77,10 +86,12 @@ export function mapPointer(
  * When the window reaches farther (a tall monitor under a wide picture: bars above and below), the
  * value is scaled so that the window edge is exactly 1: the full turn of every theme (the eyes stop
  * at 1), reached at the very edge of the screen and not somewhere inside it. Past the window
- * (another monitor) it keeps growing; themes that can turn farther use that. Pure.
+ * (another monitor) it keeps growing; themes that can turn farther use that. Each side is scaled
+ * by its own edge, so a picture that is not in the middle of the window (a wallpaper zone) turns
+ * fully towards the near edge and towards the far one alike. Pure.
  */
 export function reach(u: number, lo: number, hi: number): number {
-  const edge = Math.max(Math.abs(lo), Math.abs(hi));
+  const edge = Math.abs(u < 0 ? lo : hi);
   if (!(edge > 1) || !Number.isFinite(edge)) return u;
   return u / edge;
 }
@@ -517,8 +528,11 @@ export class PointerInput {
   ): void {
     if (ticket !== this.epoch) return;
     const gate = this.gate;
-    const p = gate.cursor ? mapPointer(sample, canvas, grid, origin) : null;
-    if (!gate.cursor) this.target = null;
+    const p = gate.cursor ? mapPointer(sample, canvas, grid, origin, anyClick) : null;
+    // The launcher's preview follows the cursor only while it is over the launcher itself: over
+    // another window (or one covering the launcher) the gaze glides to rest and a press is not ours.
+    const away = origin !== null && !anyClick && sample.over === false;
+    if (!gate.cursor || away) this.target = null;
     else if (p) {
       this.input.pointerX = p.x;
       this.input.pointerY = p.y;
@@ -535,7 +549,7 @@ export class PointerInput {
     // A zone of a wallpaper counts every press, as a whole wallpaper does (`anyClick`).
     const clicks = this.counter.update(
       sample.primary,
-      anyClick || !origin || pointerInside(sample, origin),
+      anyClick || !origin || (!away && pointerInside(sample, origin)),
     );
     this.input.clicks = gate.clicks ? clicks : 0;
     this.input.pointerDown = gate.clicks && this.counter.down;

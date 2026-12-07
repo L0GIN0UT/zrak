@@ -183,6 +183,19 @@ describe('pointer remapping', () => {
     expect(seenByLeft?.x).toBeGreaterThan(1.5);
   });
 
+  it('a zone keeps following the cursor over its neighbour: the monitor edge is the full turn', () => {
+    const left = origin(leftRect);
+    const canvas = { width: left.width, height: left.height };
+    const see = (x: number) => mapPointer(sample(x, 500), canvas, grid, left, true)?.x ?? NaN;
+    expect(see(0)).toBeCloseTo(-1, 2); // its own outer edge
+    expect(see(500)).toBeCloseTo(0, 1);
+    const mid = see(1500); // the middle of the other zone
+    expect(mid).toBeGreaterThan(0.5);
+    expect(mid).toBeLessThan(0.8);
+    expect(see(1999)).toBeCloseTo(1, 2); // the far edge of the monitor
+    expect(see(1700)).toBeGreaterThan(mid); // still moving there, not stuck
+  });
+
   it('a click anywhere on the wallpaper counts for a zone, as it does for a whole wallpaper', () => {
     const right = origin(rightRect);
     const canvas = { width: right.width, height: right.height };

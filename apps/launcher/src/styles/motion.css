@@ -734,11 +734,11 @@ body[data-drawer='closed'] .split > .side.leaving {
   text-overflow: ellipsis;
 }
 /* the video's own sound: beside the sound reaction, set apart as a block of its own */
+/* A plain row like its neighbours, set apart from the reaction above by air and a hairline. */
 .own-sound {
-  margin: var(--sp-1) 0 var(--sp-2);
-  padding: 0 var(--sp-3);
-  background: var(--raised);
-  box-shadow: inset 2px 0 0 var(--line-strong);
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--line-soft);
 }
 .own-sound[hidden] {
   display: none;
@@ -800,7 +800,7 @@ body[data-drawer='closed'] .split > .side.leaving {
   gap: var(--sp-1);
   min-width: 0;
   padding: var(--sp-2) 4px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--line-soft);
 }
 .lk-pair {
   display: grid;
