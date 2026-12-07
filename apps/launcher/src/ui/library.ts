@@ -98,6 +98,58 @@ const PEEK_STILL_SECONDS = 2;
 
 const CLEAN_REVEAL_MS = 2000;
 const THUMB_SECONDS = 3;
+const THUMBS_KEY = 'zrak.thumbs';
+
+interface KeptThumb {
+  /** What the still was drawn from (a look of an own picture); another key means "draw again". */
+  key: string;
+  url: string;
+}
+
+const PNG_DATA = 'data:image/png;base64,';
+
+/** A PNG data URL as an object URL (the page's policy shows pictures from object URLs only). */
+function pngObjectUrl(dataUrl: string): string | null {
+  if (!dataUrl.startsWith(PNG_DATA)) return null;
+  try {
+    const text = atob(dataUrl.slice(PNG_DATA.length));
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+  } catch {
+    return null;
+  }
+}
+
+function readKeptThumbs(): string | null {
+  try {
+    const raw = sessionStorage.getItem(THUMBS_KEY);
+    sessionStorage.removeItem(THUMBS_KEY);
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads and removes the stills a previous page left for this one; anything odd is dropped. */
+function takeKeptThumbs(): Map<string, KeptThumb> {
+  const out = new Map<string, KeptThumb>();
+  const raw = readKeptThumbs();
+  if (raw === null) return out;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) return out;
+    for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const v = value as Partial<KeptThumb> | null;
+      if (!v || typeof v.key !== 'string' || typeof v.url !== 'string') continue;
+      const url = pngObjectUrl(v.url);
+      if (url) out.set(id, { key: v.key, url });
+    }
+  } catch {
+    // not ours: nothing kept
+  }
+  return out;
+}
 /** How long "Убрано: …" with its undo stays. */
 const UNDO_MS = 8000;
 const THUMB_WIDTH_PX = 256;
@@ -255,6 +307,8 @@ export class LibraryView {
   private thumbQueue: ThemeItem[] = [];
   private thumbBusy = false;
   private readonly thumbKeys = new Map<string, string>();
+  /** Stills kept across a reload by `stashThumbs`, taken out of the storage right away. */
+  private readonly keptThumbs = takeKeptThumbs();
   private readonly undoBar = el('div', { class: 'collapse undo-bar' });
   private readonly undoText = el('span', { class: 'undo-text' });
   private undoFor: { id: string; name: string } | null = null;
@@ -891,6 +945,13 @@ export class LibraryView {
       const key = item.own ? `${item.own.missing}|${lookKey(item.own.style)}` : 'static';
       if (this.thumbKeys.get(item.id) === key) continue;
       this.thumbKeys.set(item.id, key);
+      // Back from a reload (a language change): the still drawn before it is shown at once.
+      const kept = this.keptThumbs.get(item.id);
+      this.keptThumbs.delete(item.id);
+      if (kept && kept.key === key) {
+        this.setThumb(item.id, kept.url);
+        continue;
+      }
       this.thumbQueue = this.thumbQueue.filter((q) => q.id !== item.id);
       this.thumbQueue.push(item);
     }
@@ -954,6 +1015,32 @@ export class LibraryView {
     // toBlob snapshots the canvas when it is called, in the task that drew it.
     const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
     return blob ? URL.createObjectURL(blob) : null;
+  }
+
+  /**
+   * Keeps the list's stills for the page that loads next (the language change reloads the
+   * window), so the list does not draw them again in front of the user. They live in the session
+   * storage only across that reload: the next page takes them out as it starts.
+   */
+  stashThumbs(): void {
+    const kept: Record<string, KeptThumb> = {};
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    for (const [id, refs] of this.items) {
+      const img = refs.th.querySelector('img');
+      const key = this.thumbKeys.get(id);
+      if (!img || key === undefined || !img.complete || img.naturalWidth === 0) continue;
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      ctx.drawImage(img, 0, 0);
+      kept[id] = { key, url: canvas.toDataURL('image/png') };
+    }
+    try {
+      sessionStorage.setItem(THUMBS_KEY, JSON.stringify(kept));
+    } catch {
+      sessionStorage.removeItem(THUMBS_KEY); // too large: the stills are simply drawn again
+    }
   }
 
   private setThumb(id: string, url: string | null): void {

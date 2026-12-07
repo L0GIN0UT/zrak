@@ -633,6 +633,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     void saveNow()
       .then(() => {
         sessionStorage.setItem(RESUME_TAB_KEY, resume);
+        library.stashThumbs(); // the list keeps its stills across the reload
         // The old language fades out, the new one fades in: no reload is seen.
         document.body.classList.add('lang-out');
         setTimeout(() => location.reload(), 150);
