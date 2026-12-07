@@ -529,19 +529,16 @@ export class PointerInput {
     if (ticket !== this.epoch) return;
     const gate = this.gate;
     const p = gate.cursor ? mapPointer(sample, canvas, grid, origin, anyClick) : null;
-    // The launcher's preview follows the cursor only while it is over the launcher itself: over
-    // another window (or one covering the launcher) the gaze glides to rest and a press is not ours.
-    const away = origin !== null && !anyClick && sample.over === false;
+    // The launcher's preview follows the cursor only while it is over the preview itself: over the
+    // rest of the launcher, another window (or one covering the launcher) the gaze glides to rest
+    // and a press is not ours.
+    const away =
+      origin !== null && !anyClick && (sample.over === false || !pointerInside(sample, origin));
     if (!gate.cursor || away) this.target = null;
     else if (p) {
       this.input.pointerX = p.x;
       this.input.pointerY = p.y;
-      // A bounded picture (the launcher's preview) keeps following the cursor past its frame: the
-      // value beyond the edge keeps growing, ever more slowly, so the gaze never stops dead at the
-      // frame and never over-turns when the cursor is far away. A whole window or a wallpaper zone
-      // follows as it is.
-      const bounded = origin !== null && !anyClick;
-      this.target = bounded ? { x: softBeyond(p.x), y: softBeyond(p.y) } : { x: p.x, y: p.y };
+      this.target = { x: p.x, y: p.y };
     }
     // Followers always see the sample (their smoothing stays continuous); the gate decides what
     // reaches the theme. `primary` follows the user's "swap mouse buttons" setting.
