@@ -398,7 +398,7 @@ fn task_exists(name: &str) -> bool {
 /// Registers the task from its definition: first with this program's rights, and only when that
 /// is refused (`elevate`) through the consent prompt.
 fn create_task(name: &str, xml: &str, elevate: bool) -> CmdResult<()> {
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::os::windows::fs::OpenOptionsExt;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -407,17 +407,33 @@ fn create_task(name: &str, xml: &str, elevate: bool) -> CmdResult<()> {
         std::env::temp_dir().join(format!("zrak-autostart-{}-{stamp}.xml", std::process::id()));
     let mut bytes = vec![0xFF, 0xFE]; // UTF-16, as the definition says
     bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
-    // A new file that stays open until the tool has read it: while it is open nobody else can
-    // write, replace or remove it, so what an administrator consents to is this definition.
+    // A new file, written and closed, then held open for READING until the tool has read it.
+    // A handle that only reads lets the tool read too, while nobody can write, replace or remove
+    // the file; what is held is checked to be what was written. (Holding it open for writing
+    // would lock the tool itself out.)
+    {
+        let mut new = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)
+            .map_err(|e| format!("task file: {e}"))?;
+        new.write_all(&bytes)
+            .and_then(|()| new.flush())
+            .map_err(|e| format!("task file: {e}"))?;
+    }
     let mut held = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+        .read(true)
         .share_mode(SHARE_READ_ONLY)
         .open(&file)
         .map_err(|e| format!("task file: {e}"))?;
-    held.write_all(&bytes)
-        .and_then(|()| held.flush())
+    let mut back = Vec::with_capacity(bytes.len());
+    held.read_to_end(&mut back)
         .map_err(|e| format!("task file: {e}"))?;
+    if back != bytes {
+        drop(held);
+        let _ = std::fs::remove_file(&file);
+        return Err("the task file was changed by another program".into());
+    }
     let path = file.to_string_lossy().into_owned();
     let done = if run_plain(&["/create", "/tn", name, "/xml", &path, "/f"]) {
         Ok(())
@@ -521,6 +537,34 @@ mod tests {
         let removed = run_plain(&["/delete", "/tn", &name, "/f"]);
         assert!(existed && removed);
         assert!(!task_exists(&name));
+    }
+
+    /// The same with no way to skip: where this program may register a task (an administrator's
+    /// session, as the build and the checks of this project run), registering MUST work. Run it
+    /// by name with `--ignored`; it is not part of the ordinary run because an ordinary user's
+    /// session is refused by Windows and that is not a defect.
+    #[test]
+    #[ignore = "needs a session that may register scheduler tasks"]
+    fn a_throwaway_task_is_registered_from_its_definition_file() {
+        let sid = user_sid().unwrap_or_default();
+        let name = format!("ZrakTestStrict{} {sid}", std::process::id());
+        let xml = task_xml(
+            &PathBuf::from(
+                r"C:
+one.exe",
+            ),
+            &sid,
+        )
+        .unwrap_or_default();
+        let made = create_task(&name, &xml, false);
+        let existed = task_exists(&name);
+        let _ = run_plain(&["/delete", "/tn", &name, "/f"]);
+        assert_eq!(
+            made,
+            Ok(()),
+            "the scheduler could not read the definition file"
+        );
+        assert!(existed);
     }
 
     /// Writes, reads and removes a throw-away entry in the real per-user key.
