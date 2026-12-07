@@ -571,6 +571,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       relinkOwn,
       shareSetup: setupFlow.share,
       setLockScreen: (id) => setLockScreen(id),
+      clearLockScreen: () => restoreLock(),
       lock: lockModel,
       setOwnStyle,
       setOwnLinks,

@@ -1996,15 +1996,16 @@ body[data-clean] .split > .side {
 .info-top {
   align-items: flex-start;
 }
-.info-top .btn {
-  flex: none;
+/* The actions of the selected theme: a line of their own at the left edge, like the run
+   controls under them, so a long theme name never squeezes them. */
+.info-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-3);
+  min-width: 0;
 }
-/* a very narrow window (a large zoom): the buttons go to the next line instead of being cut off */
-@media (max-width: 640px) {
-  .info-top {
-    flex-wrap: wrap;
-    row-gap: var(--sp-2);
-  }
+.info-acts .btn {
+  flex: none;
 }
 .info h1 {
   white-space: normal;

@@ -70,6 +70,8 @@ export interface LibraryActions {
   shareSetup(id: string): void;
   /** Puts a still frame of a theme on the Windows lock screen. */
   setLockScreen(id: string): void;
+  /** Takes the frame off the lock screen: the picture that was there before comes back. */
+  clearLockScreen(): void;
   /** What the lock screen shows (the button reflects it). */
   lock: LockScreenModel;
   setOwnStyle(id: string, patch: Partial<OwnStyle>): void;
@@ -213,6 +215,7 @@ export class LibraryView {
   private readonly lockButton = el('button', {
     type: 'button',
     class: 'btn small',
+    'aria-pressed': 'false',
     title: t('lock.btn.title'),
   });
   private readonly segInd = el('span', { class: 'slide-ind seg-ind', 'aria-hidden': 'true' });
@@ -541,20 +544,21 @@ export class LibraryView {
     });
     this.lockButton.addEventListener('click', () => {
       const id = this.state?.selectedId;
-      if (id && this.lockButton.getAttribute('aria-busy') !== 'true') {
-        this.actions.setLockScreen(id);
-      }
+      if (!id || this.lockButton.getAttribute('aria-busy') === 'true') return;
+      // A switch: the first press puts this theme's frame on, the next one takes it off again.
+      if (this.actions.lock.state.themeId === id) this.actions.clearLockScreen();
+      else this.actions.setLockScreen(id);
     });
     this.actions.lock.subscribe(() => this.renderLock());
     this.drawerButton.append(icon('panel'), t('preview.reactions'));
     this.drawerButton.addEventListener('click', () =>
       this.actions.dispatch({ type: 'drawer-toggle' }),
     );
-    const top = el(
+    const top = el('div', { class: 'info-top' }, this.name);
+    // What can be done with the selected theme, on a line of its own under its description.
+    const acts = el(
       'div',
-      { class: 'info-top' },
-      this.name,
-      el('span', { class: 'sp' }),
+      { class: 'info-acts' },
       this.shareButton,
       this.lockButton,
       this.cleanButton,
@@ -636,7 +640,7 @@ export class LibraryView {
       el('div', { class: 'collapse-in note-line' }, this.mainOffText, ' ', this.mainOffLink),
     );
     this.desc.className = 'desc';
-    this.info.append(top, this.desc, this.mainOff, runctl, this.zones.root);
+    this.info.append(top, this.desc, acts, this.mainOff, runctl, this.zones.root);
     this.cleanChip.append(icon('close'), t('preview.cleanExit'));
     this.cleanChip.addEventListener('click', () =>
       this.actions.dispatch({ type: 'clean', on: false }),
@@ -825,8 +829,8 @@ export class LibraryView {
   }
 
   /**
-   * The lock-screen button. It is an action, not a toggle: it says what a press does, and names
-   * the state when this theme's frame is already there (a press then renews the frame).
+   * The lock-screen button, a switch: pressed while this theme's frame is on the lock screen, and
+   * a press then takes it off (the previous picture comes back).
    */
   private renderLock(): void {
     const lock = this.actions.lock.state;
@@ -843,6 +847,7 @@ export class LibraryView {
       : item?.own?.code !== undefined
         ? t('lock.why.code')
         : t(mine ? 'lock.on.title' : 'lock.btn.title');
+    this.lockButton.setAttribute('aria-pressed', String(mine));
     this.lockButton.setAttribute('aria-busy', String(lock.busy));
   }
 
@@ -1390,10 +1395,9 @@ export class LibraryView {
     const shown = missing || failed || notice;
     this.alert.toggleAttribute('data-open', shown);
     this.alert.inert = !shown;
-    // Good news is not a warning: no amber, and announced politely.
-    const calm = notice && s.noticeDone;
-    this.alert.classList.toggle('done', calm);
-    this.alert.setAttribute('role', calm ? 'status' : 'alert');
+    // Every notice looks the same (the owner's rule: a notice is amber); good news is only
+    // announced politely instead of interrupting.
+    this.alert.setAttribute('role', notice && s.noticeDone ? 'status' : 'alert');
     if (!shown) return; // the old text stays while the banner fades out
     this.alertTitle.textContent = missing
       ? t('own.missing.title')

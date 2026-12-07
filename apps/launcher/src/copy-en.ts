@@ -75,7 +75,8 @@ export const en: Readonly<Record<CopyKey, string>> = {
   'lock.btn.title':
     'Set a frame of this theme as the Windows lock screen picture (a still: Windows shows no animation there)',
   'lock.on': 'On lock screen',
-  'lock.on.title': 'A frame of this theme is already on the lock screen. Press to renew the frame',
+  'lock.on.title':
+    'A frame of this theme is on the lock screen. Press again to take it off and bring the previous picture back',
   'lock.why.missing': 'The file is missing: there is nothing to put on the lock screen',
   'lock.why.code': 'A scene with code gives no frame for the lock screen',
   'lock.done': 'A frame of “{name}” is on the lock screen.',
