@@ -93,6 +93,12 @@
 .wiz-foot .btns {
   margin-top: 0;
 }
+/* Back and Next are one size, whatever the language and whichever is the primary one */
+.wiz-foot .btn {
+  height: var(--hit-primary);
+  min-width: 104px;
+  padding: 0 var(--sp-4);
+}
 .wiz-dots {
   display: flex;
   align-items: center;

@@ -10,7 +10,7 @@ import {
   type LaunchInfo,
   type PowerSaver,
 } from './ipc';
-import { NEUTRAL_ACCENT } from './model/accent';
+import { NEUTRAL_ACCENT, type Rgb } from './model/accent';
 import { NO_SAVER, saverFps } from './model/power';
 import { gpuName, ThemeView } from './theme-view';
 import { resolveThemeId } from './theme-select';
@@ -24,6 +24,7 @@ const REPORT_EVERY_MS = 250;
 /** When a wallpaper reads the colour of its picture: after it (or its theme) appeared, then rarely. */
 const ACCENT_AFTER_CHANGE_MS = [1500, 5000] as const;
 const ACCENT_EVERY_MS = 60_000;
+const ACCENT_AFTER_RESUME_MS = 700;
 
 /** What a player adds to a theme window: it hears the shell's events and reports the scene's state. */
 export interface ThemeWindowHooks {
@@ -105,13 +106,22 @@ export async function startThemeWindow(
   let accentLooks = 0;
   const tellAccent = (): void => {
     if (!wall || current.systemAccent === 'off') return;
-    reported()?.requestAccent((rgb) => {
+    const view = reported();
+    if (!view) return;
+    const tell = (rgb: Rgb): void => {
       accentLooks++;
       if (rgb === NEUTRAL_ACCENT && (accentTold || accentLooks < ACCENT_AFTER_CHANGE_MS.length))
         return;
       accentTold = rgb !== NEUTRAL_ACCENT;
       accentReport(rgb[0], rgb[1], rgb[2]).catch(() => undefined);
-    });
+    };
+    // A wallpaper covered by windows does not draw: its colour is read from one frame drawn for
+    // this, so the Windows colour changes when the wallpaper is chosen, not when it is uncovered.
+    if (view.isRunning) view.requestAccent(tell);
+    else {
+      const rgb = view.accentNow();
+      if (rgb) tell(rgb);
+    }
   };
   const tellAccentSoon = (): void => {
     accentTold = false;
@@ -154,7 +164,11 @@ export async function startThemeWindow(
     document.documentElement.style.background = colour;
   }
 
-  installPause((paused) => target.setPaused(paused));
+  installPause((paused) => {
+    target.setPaused(paused);
+    // Seen again: what it shows now may differ from the frame its colour was read from.
+    if (!paused) setTimeout(tellAccent, ACCENT_AFTER_RESUME_MS);
+  });
   target.setActive(true);
   if (wall) {
     tellAccentSoon();

@@ -5,6 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Zrak</title>
     <link rel="icon" href="data:," />
+    <!-- Dark before any stylesheet arrives, so a reload never flashes white. The stylesheets
+         that load later set the real background and win over this rule. -->
+    <meta name="color-scheme" content="dark" />
+    <style>
+      html {
+        background: #06080a;
+      }
+    </style>
   </head>
   <body data-state="idle" data-drawer="open" data-monitors="1">
     <div id="app"></div>

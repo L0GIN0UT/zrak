@@ -828,6 +828,25 @@ export class ThemeView {
     this.accentWanted = done;
   }
 
+  /**
+   * The colour of the picture right now, for a view that is not drawing (a wallpaper covered by
+   * windows is paused): one frame is drawn for it without advancing the theme. `null` when there
+   * is nothing to draw yet.
+   */
+  accentNow(): Rgb | null {
+    const renderer = this.renderer;
+    const canvas = this.canvas;
+    if (!renderer || !canvas || this.themeBroken) return null;
+    const t = this.clock.time;
+    this.step(renderer, t);
+    try {
+      renderer.draw(t);
+    } catch {
+      return null;
+    }
+    return sampleAccent(canvas);
+  }
+
   private answerAccent(): void {
     const done = this.accentWanted;
     if (!done || !this.canvas) return;
