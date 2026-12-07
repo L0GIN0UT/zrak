@@ -30,6 +30,8 @@ const SLEEP_GAP_MS: u64 = 8_000;
 /// After sign-in the shell needs a moment after Progman exists before a wallpaper can be attached.
 /// Kept short: a wallpaper attached too early is found and put back by the monitor loop.
 const AUTOSTART_SETTLE: Duration = Duration::from_secs(1);
+/// How long the exit waits for the user's Windows colours to be put back.
+const ACCENT_EXIT_WAIT: Duration = Duration::from_secs(3);
 
 /// The user asked to quit: a closed window is not a reason to keep running then.
 static QUITTING: AtomicBool = AtomicBool::new(false);
@@ -950,12 +952,18 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
                 std::thread::spawn(move || recover(&app, false));
             } else {
                 detach_for_exit(app);
+                // Started now, while the windows still answer; `Exit` waits for the rest.
+                if let Some(accent) = app.try_state::<crate::accent::AccentSync>() {
+                    accent.restore();
+                }
             }
         }
         RunEvent::Exit => {
             detach_for_exit(app);
+            // The user's Windows colours come back before the process ends. The windows of this
+            // app no longer answer Windows' notification here, so the wait is bounded.
             if let Some(accent) = app.try_state::<crate::accent::AccentSync>() {
-                accent.restore();
+                accent.restore_and_wait(ACCENT_EXIT_WAIT);
             }
             tray::remove(app);
         }

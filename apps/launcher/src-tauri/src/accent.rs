@@ -8,7 +8,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
 use std::sync::Mutex;
+use std::time::Duration;
 use windows::core::{w, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{ERROR_SUCCESS, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::{
@@ -51,10 +53,36 @@ struct Inner {
     switches_set: bool,
 }
 
-/// Managed state: one per app.
-pub struct AccentSync {
-    inner: Mutex<Inner>,
+/// The state and the Windows calls; lives on its own thread (see [`AccentSync`]).
+struct Worker {
+    inner: Inner,
     file: Option<PathBuf>,
+}
+
+/// What the app asks of the worker thread.
+enum Msg {
+    Report {
+        label: String,
+        rgb: [u8; 3],
+        mode: SystemAccent,
+        /// Labels of the wallpaper windows that run right now.
+        alive: Vec<String>,
+    },
+    Mode(SystemAccent),
+    Runs {
+        alive: Vec<String>,
+    },
+    /// Put the user's colours back; the sender, when given, is told once that is done.
+    Restore(Option<SyncSender<()>>),
+}
+
+/// Managed state: one per app. Changing the system colours makes Windows notify every window and
+/// wait for their answers, this app's own windows included, so none of it may run on the thread
+/// that owns those windows: the calls are queued to a thread of their own and nothing here blocks.
+pub struct AccentSync {
+    tx: Mutex<Sender<Msg>>,
+    /// Colours of the user's were found waiting when the app started.
+    leftover: bool,
 }
 
 /// `0xFFBBGGRR` for a colour. Pure.
@@ -161,41 +189,143 @@ impl AccentSync {
     /// `file` is where the user's colours are kept while ours are shown; a file found there was
     /// left by a run that could not put them back.
     pub fn new(file: Option<PathBuf>) -> Self {
+        let mut worker = Worker::new(file);
+        let leftover = worker.inner.saved.is_some();
+        let (tx, rx) = channel::<Msg>();
+        let spawned = std::thread::Builder::new()
+            .name("accent".into())
+            .spawn(move || {
+                for msg in rx {
+                    worker.handle(msg);
+                }
+            });
+        if let Err(e) = spawned {
+            eprintln!("asci-launcher: the Windows colour cannot follow the wallpaper: {e}");
+        }
+        Self {
+            tx: Mutex::new(tx),
+            leftover,
+        }
+    }
+
+    fn send(&self, msg: Msg) {
+        // A worker that is gone (no thread) leaves the colours alone: nothing to do.
+        let _ = lock(&self.tx).send(msg);
+    }
+
+    /// The user's colours were waiting to be put back when the app started.
+    pub fn pending(&self) -> bool {
+        self.leftover
+    }
+
+    /// A wallpaper window reports the colour of its picture; `alive` lists the wallpaper windows
+    /// that run now. Returns at once.
+    pub fn report(&self, label: &str, rgb: [u8; 3], mode: SystemAccent, alive: Vec<String>) {
+        if mode == SystemAccent::Off {
+            return;
+        }
+        self.send(Msg::Report {
+            label: label.to_owned(),
+            rgb,
+            mode,
+            alive,
+        });
+    }
+
+    /// The setting changed: off puts everything back, another mode re-applies what is shown.
+    pub fn mode_changed(&self, mode: SystemAccent) {
+        self.send(Msg::Mode(mode));
+    }
+
+    /// The list of wallpapers changed (`alive` = the windows that run now): without any the user's
+    /// colours come back; without the owner the next window that reports takes over.
+    pub fn runs_changed(&self, alive: Vec<String>) {
+        self.send(Msg::Runs { alive });
+    }
+
+    /// Puts the user's colours and switches back, without waiting for it.
+    pub fn restore(&self) {
+        self.send(Msg::Restore(None));
+    }
+
+    /// The same, waiting until it is done but no longer than `wait` (the app is about to exit).
+    pub fn restore_and_wait(&self, wait: Duration) {
+        let (done, finished) = sync_channel::<()>(1);
+        self.send(Msg::Restore(Some(done)));
+        let _ = finished.recv_timeout(wait);
+    }
+}
+
+impl Worker {
+    fn new(file: Option<PathBuf>) -> Self {
         let saved = file
             .as_ref()
             .and_then(|f| std::fs::read(f).ok())
             .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok());
         Self {
-            inner: Mutex::new(Inner {
+            inner: Inner {
                 saved,
                 // Unknown after a crash: put the switches back as well.
                 switches_set: saved.is_some(),
                 ..Inner::default()
-            }),
+            },
             file,
         }
     }
 
-    /// The user's colours are waiting to be put back.
-    pub fn pending(&self) -> bool {
-        lock(&self.inner).saved.is_some()
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Report {
+                label,
+                rgb,
+                mode,
+                alive,
+            } => {
+                if let Err(e) = self.report(&label, rgb, mode, &alive) {
+                    eprintln!("asci-launcher: Windows colour not changed: {e}");
+                }
+            }
+            Msg::Mode(SystemAccent::Off) => self.restore(),
+            Msg::Mode(mode) => {
+                if let Some((rgb, _)) = self.inner.applied {
+                    apply_switches(&mut self.inner, mode);
+                    self.inner.applied = Some((rgb, mode));
+                }
+            }
+            Msg::Runs { alive } => {
+                if alive.is_empty() {
+                    self.restore();
+                } else if self
+                    .inner
+                    .owner
+                    .as_ref()
+                    .is_some_and(|o| !alive.contains(o))
+                {
+                    self.inner.owner = None;
+                }
+            }
+            Msg::Restore(done) => {
+                self.restore();
+                if let Some(done) = done {
+                    let _ = done.try_send(());
+                }
+            }
+        }
     }
 
-    /// A wallpaper window reports the colour of its picture. `alive` tells whether a window label
-    /// still belongs to a running wallpaper.
-    pub fn report(
-        &self,
+    fn report(
+        &mut self,
         label: &str,
         rgb: [u8; 3],
         mode: SystemAccent,
-        alive: impl Fn(&str) -> bool,
+        alive: &[String],
     ) -> CmdResult<()> {
         if mode == SystemAccent::Off {
             return Ok(());
         }
-        let mut s = lock(&self.inner);
+        let s = &mut self.inner;
         match &s.owner {
-            Some(owner) if owner != label && alive(owner) => return Ok(()),
+            Some(owner) if owner != label && alive.contains(owner) => return Ok(()),
             _ => s.owner = Some(label.to_owned()),
         }
         if let Some((was, was_mode)) = s.applied {
@@ -221,40 +351,14 @@ impl AccentSync {
         let colour = colorref(rgb);
         // Windows derives the start colour and the shades from the accent itself.
         write_pref(colour, colour)?;
-        apply_switches(&mut s, mode);
+        apply_switches(s, mode);
         s.applied = Some((rgb, mode));
         Ok(())
     }
 
-    /// The setting changed: off puts everything back, another mode re-applies what is shown.
-    pub fn mode_changed(&self, mode: SystemAccent) {
-        if mode == SystemAccent::Off {
-            self.restore();
-            return;
-        }
-        let mut s = lock(&self.inner);
-        if let Some((rgb, _)) = s.applied {
-            apply_switches(&mut s, mode);
-            s.applied = Some((rgb, mode));
-        }
-    }
-
-    /// The list of wallpapers changed: without any the user's colours come back; without the
-    /// owner the next window that reports takes over.
-    pub fn runs_changed(&self, any_wallpaper: bool, alive: impl Fn(&str) -> bool) {
-        if !any_wallpaper {
-            self.restore();
-            return;
-        }
-        let mut s = lock(&self.inner);
-        if s.owner.as_deref().is_some_and(|o| !alive(o)) {
-            s.owner = None;
-        }
-    }
-
     /// Puts the user's colours and switches back and forgets them.
-    pub fn restore(&self) {
-        let mut s = lock(&self.inner);
+    fn restore(&mut self) {
+        let s = &mut self.inner;
         s.owner = None;
         s.applied = None;
         let Some(saved) = s.saved.take() else { return };
@@ -314,10 +418,14 @@ mod tests {
 
     #[test]
     fn off_changes_nothing_and_keeps_nothing() {
-        let sync = AccentSync::new(None);
-        assert!(sync
-            .report("wall-1", [200, 30, 40], SystemAccent::Off, |_| true)
+        let mut worker = Worker::new(None);
+        assert!(worker
+            .report("wall-1", [200, 30, 40], SystemAccent::Off, &[])
             .is_ok());
+        assert!(worker.inner.saved.is_none() && worker.inner.owner.is_none());
+        // The public side returns at once and keeps nothing either.
+        let sync = AccentSync::new(None);
+        sync.report("wall-1", [200, 30, 40], SystemAccent::Off, Vec::new());
         assert!(!sync.pending());
     }
 

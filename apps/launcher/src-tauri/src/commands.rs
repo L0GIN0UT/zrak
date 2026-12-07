@@ -191,7 +191,8 @@ pub async fn autostart_fast_set(enabled: bool) -> CmdResult<bool> {
 }
 
 /// A wallpaper page reports one colour of its picture; while the setting is on it becomes the
-/// Windows accent colour. Ignored from any window that is not a running wallpaper.
+/// Windows accent colour. Ignored from any window that is not a running wallpaper. Returns at
+/// once: the change itself happens on a thread of its own.
 #[tauri::command]
 pub fn accent_report(
     window: WebviewWindow,
@@ -201,20 +202,11 @@ pub fn accent_report(
     r: u8,
     g: u8,
     b: u8,
-) -> CmdResult<()> {
-    let is_wallpaper = |label: &str| {
-        runs.by_label(label)
-            .is_some_and(|run| run.kind == crate::runs::RunKind::Wallpaper)
-    };
-    if !is_wallpaper(window.label()) {
-        return Ok(());
+) {
+    let alive: Vec<String> = runs.wallpapers().iter().map(|r| r.label.clone()).collect();
+    if alive.iter().any(|l| l == window.label()) {
+        accent.report(window.label(), [r, g, b], store.get().system_accent, alive);
     }
-    accent.report(
-        window.label(),
-        [r, g, b],
-        store.get().system_accent,
-        is_wallpaper,
-    )
 }
 
 #[tauri::command]

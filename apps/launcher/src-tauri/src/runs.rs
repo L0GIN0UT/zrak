@@ -276,11 +276,14 @@ pub fn notify(app: &AppHandle) {
 /// come back, a moment later so that swapping one wallpaper for another does not flash them.
 fn accent_runs_changed(app: &AppHandle) {
     let check = |app: &AppHandle| {
-        let runs = app.state::<Runs>();
+        let alive: Vec<String> = app
+            .state::<Runs>()
+            .wallpapers()
+            .iter()
+            .map(|r| r.label.clone())
+            .collect();
         if let Some(accent) = app.try_state::<crate::accent::AccentSync>() {
-            accent.runs_changed(!runs.wallpapers().is_empty(), |label| {
-                runs.by_label(label).is_some()
-            });
+            accent.runs_changed(alive);
         }
     };
     if app.state::<Runs>().wallpapers().is_empty() {

@@ -22,7 +22,7 @@ import { ZoneWall } from './zone-wall';
 
 const REPORT_EVERY_MS = 250;
 /** When a wallpaper reads the colour of its picture: after it (or its theme) appeared, then rarely. */
-const ACCENT_AFTER_CHANGE_MS = [1500, 5000] as const;
+const ACCENT_AFTER_CHANGE_MS = [250, 1500, 5000] as const;
 const ACCENT_EVERY_MS = 60_000;
 const ACCENT_AFTER_RESUME_MS = 700;
 
