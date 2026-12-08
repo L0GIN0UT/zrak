@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
     focus: false,
     audioSensitivity: 50,
   }),
+  themeReactions: Object.freeze({}),
   typingAllowed: true,
   audioAllowed: true,
   pauseFullscreen: true,
@@ -32,21 +33,33 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   zones: Object.freeze({}),
 });
 
+type Reactions = Settings['reactions'];
+
 /**
- * What themes may see: a reaction needs its drawer toggle AND, for sound and typing, the master
- * switch of the Settings screen. Pure.
+ * The reaction choices that hold for a theme: its own where the user made one, else the choices
+ * for all themes. Without a theme: the choices for all themes. Pure.
  */
-export function gateFromSettings(s: Settings): InputGate {
+export function reactionsFor(s: Settings, themeId?: string | null): Reactions {
+  const own = themeId ? s.themeReactions[themeId] : undefined;
+  return own ? { ...s.reactions, ...own } : s.reactions;
+}
+
+/**
+ * What a theme may see: a reaction needs its toggle (the theme's own, or the one for all themes)
+ * AND, for sound and typing, the master switch of the Settings screen. Pure.
+ */
+export function gateFromSettings(s: Settings, themeId?: string | null): InputGate {
+  const r = reactionsFor(s, themeId);
   return {
-    cursor: s.reactions.cursor,
-    clicks: s.reactions.clicks,
-    audio: s.audioAllowed && s.reactions.audio,
-    typing: s.typingAllowed && s.reactions.typing,
-    time: s.reactions.time,
-    load: s.reactions.load,
-    battery: s.reactions.battery,
-    focus: s.reactions.focus,
-    audioGain: sensitivityToGain(s.reactions.audioSensitivity),
+    cursor: r.cursor,
+    clicks: r.clicks,
+    audio: s.audioAllowed && r.audio,
+    typing: s.typingAllowed && r.typing,
+    time: r.time,
+    load: r.load,
+    battery: r.battery,
+    focus: r.focus,
+    audioGain: sensitivityToGain(r.audioSensitivity),
   };
 }
 
@@ -75,50 +88,77 @@ export interface RowState {
 }
 
 /**
- * State of a reaction switch, the same everywhere it is shown (drawer, first-start dialog, Settings).
- * Sound and typing count as on only when both the toggle and the master are on.
+ * State of a reaction switch. With a theme: that theme's switch (the drawer). Without: the switch
+ * for all themes (the first-start dialog, Settings). Sound and typing count as on only when both
+ * the toggle and the master are on.
  */
-export function rowState(s: Settings, row: ReactionRow): RowState {
-  switch (row) {
-    case 'cursor':
-      return { checked: s.reactions.cursor, disabled: false };
-    case 'clicks':
-      return { checked: s.reactions.clicks, disabled: false };
-    case 'audio':
-      return { checked: s.audioAllowed && s.reactions.audio, disabled: false };
-    case 'typing':
-      return { checked: s.typingAllowed && s.reactions.typing, disabled: false };
-    case 'time':
-      return { checked: s.reactions.time, disabled: false };
-    case 'load':
-      return { checked: s.reactions.load, disabled: false };
-    case 'battery':
-      return { checked: s.reactions.battery, disabled: false };
-    case 'focus':
-      return { checked: s.reactions.focus, disabled: false };
+export function rowState(s: Settings, row: ReactionRow, themeId?: string | null): RowState {
+  const r = reactionsFor(s, themeId);
+  const master = row === 'audio' ? s.audioAllowed : row === 'typing' ? s.typingAllowed : true;
+  return { checked: master && r[row], disabled: false };
+}
+
+/** `themes` without `key` in any theme's own choices (and without themes left with none). */
+function withoutOwn(
+  themes: Settings['themeReactions'],
+  key: keyof Reactions,
+): Settings['themeReactions'] {
+  const out: Record<string, Partial<Reactions>> = {};
+  for (const [id, own] of Object.entries(themes)) {
+    const rest: Partial<Reactions> = { ...own };
+    delete rest[key];
+    if (Object.keys(rest).length > 0) out[id] = rest;
   }
+  return out;
 }
 
-/** One switch, one setting: for sound and typing the toggle and the master move together. */
-export function toggleReaction(s: Settings, row: ReactionRow): Settings {
-  const next = !rowState(s, row).checked;
+/**
+ * Flips a reaction switch.
+ *
+ * With a theme (the drawer): only that theme's choice changes. Switching sound or typing on also
+ * switches the master of the Settings screen on, since without it the theme would get nothing.
+ *
+ * Without a theme (Settings, the first-start dialog): the switch is for all themes, so it also
+ * takes that reaction out of every theme's own choices; for sound and typing the toggle and the
+ * master move together.
+ */
+export function toggleReaction(s: Settings, row: ReactionRow, themeId?: string | null): Settings {
+  const next = !rowState(s, row, themeId).checked;
+  if (themeId) {
+    const own = { ...s.themeReactions[themeId], [row]: next };
+    const out: Settings = { ...s, themeReactions: { ...s.themeReactions, [themeId]: own } };
+    if (next && row === 'audio') return { ...out, audioAllowed: true };
+    if (next && row === 'typing') return { ...out, typingAllowed: true };
+    return out;
+  }
   const reactions = { ...s.reactions, [row]: next };
-  if (row === 'audio') return { ...s, reactions, audioAllowed: next };
-  if (row === 'typing') return { ...s, reactions, typingAllowed: next };
-  return { ...s, reactions };
+  const themeReactions = withoutOwn(s.themeReactions, row);
+  if (row === 'audio') return { ...s, reactions, themeReactions, audioAllowed: next };
+  if (row === 'typing') return { ...s, reactions, themeReactions, typingAllowed: next };
+  return { ...s, reactions, themeReactions };
 }
 
-export function withSensitivity(s: Settings, value: number): Settings {
+/** The sound sensitivity: a theme's own with a theme, else the one for all themes. */
+export function withSensitivity(s: Settings, value: number, themeId?: string | null): Settings {
   const v = Number.isFinite(value) ? Math.round(Math.min(100, Math.max(0, value))) : 50;
-  return { ...s, reactions: { ...s.reactions, audioSensitivity: v } };
+  if (themeId) {
+    const own = { ...s.themeReactions[themeId], audioSensitivity: v };
+    return { ...s, themeReactions: { ...s.themeReactions, [themeId]: own } };
+  }
+  return {
+    ...s,
+    reactions: { ...s.reactions, audioSensitivity: v },
+    themeReactions: withoutOwn(s.themeReactions, 'audioSensitivity'),
+  };
 }
 
 /** Whether a reaction used by a theme is currently reaching it (for the strip's off-state). */
 export function reactionActive(
   s: Settings,
   reaction: 'pointer' | 'click' | 'audio' | 'typing' | 'time' | 'load',
+  themeId?: string | null,
 ): boolean {
-  const g = gateFromSettings(s);
+  const g = gateFromSettings(s, themeId);
   switch (reaction) {
     case 'pointer':
       return g.cursor;
@@ -146,6 +186,7 @@ export function normalizeSettings(raw: Settings): Settings {
     ...DEFAULT_SETTINGS,
     ...raw,
     zones: raw.zones ?? {},
+    themeReactions: raw.themeReactions ?? {},
     reactions: {
       cursor: r.cursor ?? d.cursor,
       clicks: r.clicks ?? d.clicks,

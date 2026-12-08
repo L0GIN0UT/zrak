@@ -262,7 +262,7 @@ export const en: Readonly<Record<CopyKey, string>> = {
   'status.batteryStopped': 'Wallpaper stopped: battery at {n}%, waiting for power',
   'status.monitorLost': 'Monitor {n} disconnected, its wallpaper stopped',
   // drawer
-  'drawer.label': 'Reactions',
+  'drawer.label': 'This theme’s reactions',
   'drawer.close': 'Close panel',
   'drawer.cursor': 'Cursor',
   'drawer.clicks': 'Clicks',
@@ -602,7 +602,8 @@ export const en: Readonly<Record<CopyKey, string>> = {
   'set.batteryStop.off': 'Off',
   'set.battery': 'Battery level',
   'set.focus': 'Window in front',
-  'set.privacy.note': 'Reactions that are off are not read at all.',
+  'set.privacy.note':
+    'The switches here act on all themes at once. A reaction that is off for every theme is not read at all. For one theme only: the “Reactions” panel in the library.',
   'set.updates': 'Updates',
   'set.updates.check': 'Check for updates',
   'set.updates.check.hint': 'When the app starts.',

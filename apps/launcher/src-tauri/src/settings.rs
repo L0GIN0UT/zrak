@@ -39,7 +39,8 @@ pub enum SystemAccent {
     All,
 }
 
-/// The reaction toggles of the drawer: they apply to every theme.
+/// The reaction toggles for all themes: what a theme uses unless it has a choice of its own (see
+/// `Settings::theme_reactions`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct Reactions {
@@ -88,6 +89,9 @@ pub struct Settings {
     /// Interface language (`ru` or `en`); `None` until the page has stored the system's.
     pub language: Option<String>,
     pub reactions: Reactions,
+    /// A theme's own reaction choices (key = theme id): only the switches the user set for that
+    /// theme; everything else follows `reactions`.
+    pub theme_reactions: BTreeMap<String, ReactionsPatch>,
     /// Settings screen: the typing rate may be measured at all (master switch).
     pub typing_allowed: bool,
     /// Settings screen: the sound may be analysed at all (master switch).
@@ -140,6 +144,7 @@ impl Default for Settings {
             last_theme: None,
             language: None,
             reactions: Reactions::default(),
+            theme_reactions: BTreeMap::new(),
             typing_allowed: true,
             audio_allowed: true,
             pause_fullscreen: true,
@@ -224,20 +229,40 @@ struct FileForm<'a> {
     ffmpeg_path: &'a Option<String>,
 }
 
-/// The fields of [`Reactions`] a page wants to change.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+/// Some of the fields of [`Reactions`]: what a page wants to change, and also a theme's own
+/// choices (only the switches that the user set for that theme).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReactionsPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clicks: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battery: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_sensitivity: Option<u32>,
 }
+
+impl ReactionsPatch {
+    /// Nothing is set: a theme with such choices simply follows the ones for all themes.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Most themes that can have reaction choices of their own.
+const MAX_THEME_REACTIONS: usize = 512;
 
 /// The fields a page wants to change. The page sends only what the user changed, so a value set
 /// elsewhere in the meantime (the close dialog's "do not ask again") is never overwritten by a
@@ -248,6 +273,8 @@ pub struct SettingsPatch {
     pub last_theme: Option<String>,
     pub language: Option<String>,
     pub reactions: Option<ReactionsPatch>,
+    /// Themes whose own choices changed (the whole set for that theme); `null` removes them.
+    pub theme_reactions: Option<BTreeMap<String, Option<ReactionsPatch>>>,
     pub typing_allowed: Option<bool>,
     pub audio_allowed: Option<bool>,
     pub pause_fullscreen: Option<bool>,
@@ -299,6 +326,18 @@ impl Settings {
         self.battery_fps30 = p.battery_fps30.unwrap_or(self.battery_fps30);
         self.battery_stop_below = p.battery_stop_below.unwrap_or(self.battery_stop_below);
         self.check_updates = p.check_updates.unwrap_or(self.check_updates);
+        if let Some(themes) = &p.theme_reactions {
+            for (id, own) in themes {
+                match own {
+                    Some(own) if !own.is_empty() => {
+                        self.theme_reactions.insert(id.clone(), own.clone());
+                    }
+                    _ => {
+                        self.theme_reactions.remove(id);
+                    }
+                }
+            }
+        }
         if let Some(zones) = &p.zones {
             for (key, cfg) in zones {
                 match cfg {
@@ -313,14 +352,21 @@ impl Settings {
         }
     }
 
+    /// Whether some theme uses a reaction: the choice for all themes, or a theme's own. An input
+    /// is read when at least one theme may use it; each page then gives a theme only what that
+    /// theme has switched on.
+    fn used(&self, for_all: bool, own: impl Fn(&ReactionsPatch) -> Option<bool>) -> bool {
+        for_all || self.theme_reactions.values().any(|r| own(r) == Some(true))
+    }
+
     /// Whether the pointer position may be read right now.
     pub fn cursor_on(&self) -> bool {
-        self.reactions.cursor
+        self.used(self.reactions.cursor, |r| r.cursor)
     }
 
     /// Whether the mouse buttons may be read right now.
     pub fn clicks_on(&self) -> bool {
-        self.reactions.clicks
+        self.used(self.reactions.clicks, |r| r.clicks)
     }
 
     /// Rejects values the app never writes itself.
@@ -330,6 +376,13 @@ impl Settings {
         }
         if self.reactions.audio_sensitivity > 100 {
             return Err("audioSensitivity must be 0..=100".into());
+        }
+        if self.theme_reactions.len() > MAX_THEME_REACTIONS
+            || self.theme_reactions.iter().any(|(id, own)| {
+                !crate::cli::valid_theme_id(id) || own.audio_sensitivity.is_some_and(|v| v > 100)
+            })
+        {
+            return Err("themeReactions is not valid".into());
         }
         if ![0, 30, 60].contains(&self.frame_rate) {
             return Err("frameRate must be 0, 30 or 60".into());
@@ -371,27 +424,27 @@ impl Settings {
 
     /// Whether the keyboard may be looked at (to count presses) right now.
     pub fn keys_on(&self) -> bool {
-        self.typing_allowed && self.reactions.typing
+        self.typing_allowed && self.used(self.reactions.typing, |r| r.typing)
     }
 
     /// Whether the machine load may be read right now.
     pub fn load_on(&self) -> bool {
-        self.reactions.load
+        self.used(self.reactions.load, |r| r.load)
     }
 
     /// Whether the battery charge may be read for themes right now.
     pub fn battery_on(&self) -> bool {
-        self.reactions.battery
+        self.used(self.reactions.battery, |r| r.battery)
     }
 
     /// Whether the foreground kind (desktop or application) may be read right now.
     pub fn focus_on(&self) -> bool {
-        self.reactions.focus
+        self.used(self.reactions.focus, |r| r.focus)
     }
 
     /// Whether the output sound may be analysed right now.
     pub fn audio_on(&self) -> bool {
-        self.audio_allowed && self.reactions.audio
+        self.audio_allowed && self.used(self.reactions.audio, |r| r.audio)
     }
 }
 
@@ -1043,5 +1096,49 @@ mod tests {
                 .as_deref(),
             Some("ru")
         );
+    }
+
+    #[test]
+    fn a_theme_keeps_its_own_reaction_choices_and_an_input_is_read_when_any_theme_uses_it() {
+        let mut s = Settings::default();
+        s.reactions.cursor = false;
+        assert!(!s.cursor_on());
+        let own = ReactionsPatch {
+            cursor: Some(true),
+            ..ReactionsPatch::default()
+        };
+        let patch = SettingsPatch {
+            theme_reactions: Some(BTreeMap::from([("skull".to_owned(), Some(own.clone()))])),
+            ..SettingsPatch::default()
+        };
+        s.apply(&patch);
+        assert_eq!(s.theme_reactions.get("skull"), Some(&own));
+        assert!(s.cursor_on(), "one theme uses the cursor: it is read");
+        assert!(s.validate().is_ok());
+        // Typing needs the master switch of the Settings screen whatever a theme chose.
+        s.theme_reactions.insert(
+            "eye".to_owned(),
+            ReactionsPatch {
+                typing: Some(true),
+                ..ReactionsPatch::default()
+            },
+        );
+        s.typing_allowed = false;
+        assert!(!s.keys_on());
+        s.typing_allowed = true;
+        assert!(s.keys_on());
+        // An empty set or `null` takes a theme's own choices away again.
+        let clear = SettingsPatch {
+            theme_reactions: Some(BTreeMap::from([
+                ("skull".to_owned(), None),
+                ("eye".to_owned(), Some(ReactionsPatch::default())),
+            ])),
+            ..SettingsPatch::default()
+        };
+        s.apply(&clear);
+        assert!(s.theme_reactions.is_empty() && !s.cursor_on());
+        // The file keeps only what a theme set.
+        let text = serde_json::to_string(&own).unwrap_or_default();
+        assert_eq!(text, r#"{"cursor":true}"#);
     }
 }

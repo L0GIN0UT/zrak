@@ -56,6 +56,7 @@ export function installMock(): void {
       focus: false,
       audioSensitivity: 50,
     },
+    themeReactions: {},
     typingAllowed: q.get('typing') !== 'off',
     audioAllowed: true,
     pauseFullscreen: true,

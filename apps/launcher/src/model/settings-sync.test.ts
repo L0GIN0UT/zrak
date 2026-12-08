@@ -83,3 +83,19 @@ describe('settings patches', () => {
     expect(sync.pending(shown)).toBeNull();
   });
 });
+
+describe('a theme’s own reaction choices in a patch', () => {
+  it('only the changed theme travels, and a theme without choices is removed', () => {
+    const one = { ...DEFAULT_SETTINGS, themeReactions: { skull: { cursor: false } } };
+    expect(diffSettings(DEFAULT_SETTINGS, one)).toEqual({
+      themeReactions: { skull: { cursor: false } },
+    });
+    const two = { ...one, themeReactions: { skull: { cursor: false }, eye: { audio: true } } };
+    expect(diffSettings(one, two)).toEqual({ themeReactions: { eye: { audio: true } } });
+    expect(diffSettings(two, one)).toEqual({ themeReactions: { eye: null } });
+    expect(applyPatch(two, { themeReactions: { eye: null } }).themeReactions).toEqual({
+      skull: { cursor: false },
+    });
+    expect(applyPatch(DEFAULT_SETTINGS, null).themeReactions).toEqual({});
+  });
+});

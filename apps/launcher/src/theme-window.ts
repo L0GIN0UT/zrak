@@ -94,7 +94,9 @@ export async function startThemeWindow(
     info.monitor ? current.zones[monitorKey(info.monitor)] : undefined;
   let zonesKey = JSON.stringify(zonesOf() ?? null);
   const apply = (): void => {
-    target.setGate(gateFromSettings(current));
+    // Each theme has its own reaction choices: a zone gets what its theme has switched on.
+    if (wall) wall.setGates((id) => gateFromSettings(current, id));
+    else single?.setGate(gateFromSettings(current, choice.id));
     target.setMaxFps(saverFps(current.frameRate || undefined, saver));
   };
   apply();

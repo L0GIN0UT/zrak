@@ -15,6 +15,7 @@ import { themeRunState } from '../model/run-state';
 import {
   IDLE_GATE,
   gateFromSettings,
+  reactionsFor,
   reactionActive,
   rowState,
   type ReactionRow,
@@ -1394,7 +1395,7 @@ export class LibraryView {
       refs.root.tabIndex = selected || (s.selectedId === null && id === visible[0]?.id) ? 0 : -1;
       const onNames: string[] = [];
       for (const [rid, span] of refs.rx) {
-        const live = reactionActive(s.settings, rid);
+        const live = reactionActive(s.settings, rid, id);
         const cls = `rx ${live ? 'on' : 'off'}`;
         if (span.className !== cls) span.className = cls;
         span.title = live ? reactionName(rid) : `${reactionName(rid)}: ${t('rx.offTitle')}`;
@@ -1536,7 +1537,7 @@ export class LibraryView {
     const mainOff =
       mainRow !== undefined &&
       item.reacts.includes(mainRow) &&
-      !rowState(s.settings, rowFor).checked;
+      !rowState(s.settings, rowFor, item.id).checked;
     this.mainOff.toggleAttribute('data-open', mainOff);
     this.mainOff.inert = !mainOff;
     if (mainOff && mainRow) {
@@ -1604,7 +1605,7 @@ export class LibraryView {
     this.clockNotes.time.hidden = !(hasTime && !hasLoad);
     this.clockNotes.load.hidden = !(hasLoad && !hasTime);
     for (const [id, refs] of this.rows) {
-      const st = rowState(s.settings, id);
+      const st = rowState(s.settings, id, s.selectedId);
       refs.sw.setAttribute('aria-checked', String(st.checked));
       refs.sw.setAttribute('aria-disabled', String(st.disabled));
       refs.root.classList.toggle('na', st.disabled);
@@ -1615,12 +1616,12 @@ export class LibraryView {
       refs.hint.hidden = text === '';
       if (refs.link) refs.link.hidden = !st.disabled;
     }
-    const v = s.settings.reactions.audioSensitivity;
+    const v = reactionsFor(s.settings, s.selectedId).audioSensitivity;
     if (document.activeElement !== this.sensRange) this.sensRange.value = String(v);
     if (document.activeElement !== this.sensNumber) this.sensNumber.value = String(v);
     setText(this.sensValue, String(v));
     this.sensRange.style.setProperty('--fill', `${v}%`);
-    const sensOn = rowState(s.settings, 'audio').checked;
+    const sensOn = rowState(s.settings, 'audio', s.selectedId).checked;
     this.sensWrap.toggleAttribute('data-open', sensOn);
     this.sensWrap.inert = !sensOn;
     this.pauseSwitch.setAttribute('aria-checked', String(s.settings.pauseFullscreen));
@@ -1635,7 +1636,7 @@ export class LibraryView {
     const own = item?.own?.code === undefined ? item?.own : undefined;
     this.linksEd.root.hidden = !own;
     if (item && own) {
-      this.linksEd.render(item.id, own.links, (row) => rowState(s.settings, row).checked);
+      this.linksEd.render(item.id, own.links, (row) => rowState(s.settings, row, item.id).checked);
     }
     const watch =
       own !== undefined && !own.missing && drawerOpen(s) && !s.clean && s.tab === 'library';
@@ -1672,7 +1673,10 @@ export class LibraryView {
     }
     const view = this.preview;
     if (!view) return;
-    if (!prev || prev.settings !== s.settings) view.setGate(gateFromSettings(s.settings));
+    // The preview shows the selected theme with that theme's own reaction choices.
+    if (!prev || prev.settings !== s.settings || prev.selectedId !== s.selectedId) {
+      view.setGate(gateFromSettings(s.settings, s.selectedId));
+    }
     // An own card restarts when its look changes; the player stays (see `ThemeView.setOwn`).
     const key = item && !missing ? `${item.id}|${item.own ? lookKey(item.own.style) : ''}` : null;
     if (item && key !== null && this.previewKey !== key) {

@@ -240,6 +240,11 @@ export interface Settings {
     /** 0..100, 50 = unchanged. */
     audioSensitivity: number;
   };
+  /**
+   * A theme's own reaction choices (key = theme id): only the switches the user set for that
+   * theme; everything else follows `reactions`, the choices for all themes.
+   */
+  themeReactions: Readonly<Record<string, ThemeReactions>>;
   /** Settings screen master switches. */
   typingAllowed: boolean;
   audioAllowed: boolean;
@@ -270,12 +275,16 @@ export interface Settings {
 }
 
 export type SystemAccent = 'off' | 'accent' | 'all';
+/** Some of the reaction switches: a theme's own choices. */
+export type ThemeReactions = Partial<Settings['reactions']>;
 
 /** The fields of `Settings` that changed (what `settings_save` takes; see `SettingsPatch` in Rust). */
 export interface SettingsPatch {
   lastTheme?: string;
   language?: 'ru' | 'en';
   reactions?: Partial<Settings['reactions']>;
+  /** Changed themes only (the whole set of a theme's own choices); null removes them. */
+  themeReactions?: Record<string, ThemeReactions | null>;
   typingAllowed?: boolean;
   audioAllowed?: boolean;
   pauseFullscreen?: boolean;

@@ -565,8 +565,10 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       zoneMove,
       zoneClear,
       zoneAssign,
-      toggleReaction: (row: ReactionRow) => changeSettings((s) => toggleReaction(s, row)),
-      setSensitivity: (v) => changeSettings((s) => withSensitivity(s, v)),
+      // The drawer belongs to the selected theme: its switches change that theme only.
+      toggleReaction: (row: ReactionRow) =>
+        changeSettings((s) => toggleReaction(s, row, store.state.selectedId)),
+      setSensitivity: (v) => changeSettings((s) => withSensitivity(s, v, store.state.selectedId)),
       setPause: (on) => changeSettings((s) => ({ ...s, pauseFullscreen: on })),
       openSettings: () => dispatch({ type: 'tab', tab: 'settings' }),
       dismissFailure: (themeId) => dispatch({ type: 'dismiss-failure', themeId }),

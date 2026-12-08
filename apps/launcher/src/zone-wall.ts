@@ -29,7 +29,8 @@ interface Slot {
 export class ZoneWall {
   private readonly slots: Slot[] = [];
   private cfg: ZoneConfig;
-  private gate: InputGate | null = null;
+  /** What a theme may see, by theme id (every theme has its own reaction choices). */
+  private gateFor: ((themeId: string) => InputGate) | null = null;
   private fps: number | undefined;
   private paused = false;
   private wanted = false;
@@ -56,9 +57,11 @@ export class ZoneWall {
     return run;
   }
 
-  setGate(gate: InputGate): void {
-    this.gate = gate;
-    for (const s of this.slots) s.view?.setGate(gate);
+  setGates(gateFor: (themeId: string) => InputGate): void {
+    this.gateFor = gateFor;
+    for (const s of this.slots) {
+      if (s.view && s.themeId !== null) s.view.setGate(gateFor(s.themeId));
+    }
   }
 
   setMaxFps(fps: number | undefined): void {
@@ -131,9 +134,10 @@ export class ZoneWall {
         onError: (err) => this.o.onError(err, slot.themeId),
       });
       slot.view.setZone(this.cfg.preset !== 'one');
-      if (this.gate) slot.view.setGate(this.gate);
       slot.view.setMaxFps(this.fps);
     }
+    // The zone may have had another theme: the new one comes with its own reaction choices.
+    if (this.gateFor) slot.view.setGate(this.gateFor(themeId));
     const bg = THEMES[themeId]?.theme.background;
     slot.el.style.background = bg ? `rgb(${bg.join(' ')})` : '#000';
     const view = slot.view;

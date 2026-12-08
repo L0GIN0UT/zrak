@@ -45,6 +45,8 @@ export function diffSettings(base: Settings, next: Settings): SettingsPatch | nu
   if (next.language !== null && base.language !== next.language) patch['language'] = next.language;
   const zones = diffZones(base.zones, next.zones);
   if (zones) patch['zones'] = zones;
+  const themes = diffByKey(base.themeReactions, next.themeReactions);
+  if (themes) patch['themeReactions'] = themes;
   return Object.keys(patch).length === 0 ? null : patch;
 }
 
@@ -63,6 +65,33 @@ function diffZones(
     out[key] = now ?? null;
   }
   return Object.keys(out).length === 0 ? null : out;
+}
+
+/** The keys whose value differs (null = removed); null when none does. */
+function diffByKey<T>(
+  base: Readonly<Record<string, T>> | undefined,
+  next: Readonly<Record<string, T>> | undefined,
+): Record<string, T | null> | null {
+  const a = base ?? {};
+  const b = next ?? {};
+  const out: Record<string, T | null> = {};
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (JSON.stringify(a[key]) === JSON.stringify(b[key])) continue;
+    out[key] = b[key] ?? null;
+  }
+  return Object.keys(out).length === 0 ? null : out;
+}
+
+function mergeByKey<T>(
+  current: Readonly<Record<string, T>> | undefined,
+  patch: Record<string, T | null>,
+): Record<string, T> {
+  const out: Record<string, T> = { ...current };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete out[key];
+    else out[key] = value;
+  }
+  return out;
 }
 
 function mergeZones(
@@ -100,6 +129,9 @@ export function applyPatch(s: Settings, patch: SettingsPatch | null): Settings {
     batteryStopBelow: patch.batteryStopBelow ?? s.batteryStopBelow,
     checkUpdates: patch.checkUpdates ?? s.checkUpdates,
     zones: patch.zones ? mergeZones(s.zones, patch.zones) : (s.zones ?? {}),
+    themeReactions: patch.themeReactions
+      ? mergeByKey(s.themeReactions, patch.themeReactions)
+      : (s.themeReactions ?? {}),
   };
 }
 

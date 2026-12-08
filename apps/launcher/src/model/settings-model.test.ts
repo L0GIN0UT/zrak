@@ -5,6 +5,7 @@ import {
   normalizeSettings,
   reactionActive,
   rowState,
+  reactionsFor,
   toggleReaction,
   withSensitivity,
 } from './settings-model';
@@ -122,5 +123,47 @@ describe('settings gate', () => {
     expect(withSensitivity(DEFAULT_SETTINGS, 150).reactions.audioSensitivity).toBe(100);
     expect(withSensitivity(DEFAULT_SETTINGS, Number.NaN).reactions.audioSensitivity).toBe(50);
     expect(gateFromSettings(withSensitivity(DEFAULT_SETTINGS, 100)).audioGain).toBeCloseTo(4);
+  });
+});
+
+describe('reactions of one theme', () => {
+  it('a switch flipped for a theme changes that theme only', () => {
+    const s = toggleReaction(DEFAULT_SETTINGS, 'cursor', 'skull');
+    expect(rowState(s, 'cursor', 'skull').checked).toBe(false);
+    expect(rowState(s, 'cursor', 'eye').checked).toBe(true);
+    expect(rowState(s, 'cursor').checked).toBe(true); // the switch for all themes
+    expect(gateFromSettings(s, 'skull').cursor).toBe(false);
+    expect(gateFromSettings(s, 'eye').cursor).toBe(true);
+    expect(reactionsFor(s, 'skull').clicks).toBe(true); // what it did not touch follows the rest
+    expect(s.reactions).toEqual(DEFAULT_SETTINGS.reactions);
+  });
+
+  it('sound switched on for one theme opens the master and leaves the other themes silent', () => {
+    const off = { ...DEFAULT_SETTINGS, audioAllowed: false };
+    const s = toggleReaction(off, 'audio', 'signal');
+    expect(s.audioAllowed).toBe(true);
+    expect(gateFromSettings(s, 'signal').audio).toBe(true);
+    expect(gateFromSettings(s, 'eye').audio).toBe(false);
+    // Off again for that theme: the master stays, nothing else changes.
+    const back = toggleReaction(s, 'audio', 'signal');
+    expect(gateFromSettings(back, 'signal').audio).toBe(false);
+    expect(back.audioAllowed).toBe(true);
+  });
+
+  it('the switch for all themes also resets every theme’s own choice of that reaction', () => {
+    let s = toggleReaction(DEFAULT_SETTINGS, 'time', 'skull'); // off for one theme
+    s = toggleReaction(s, 'clicks', 'skull');
+    expect(rowState(s, 'time', 'skull').checked).toBe(false);
+    s = toggleReaction(s, 'time'); // for all: off
+    s = toggleReaction(s, 'time'); // for all: on again
+    expect(rowState(s, 'time', 'skull').checked).toBe(true);
+    expect(s.themeReactions['skull']).toEqual({ clicks: false }); // the other choice stays
+  });
+
+  it('the sound sensitivity is a theme’s own', () => {
+    const s = withSensitivity(DEFAULT_SETTINGS, 80, 'signal');
+    expect(reactionsFor(s, 'signal').audioSensitivity).toBe(80);
+    expect(reactionsFor(s, 'eye').audioSensitivity).toBe(50);
+    expect(withSensitivity(s, 20).themeReactions).toEqual({}); // for all: one value again
   });
 });
