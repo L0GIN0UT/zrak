@@ -586,6 +586,8 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     },
     names,
   );
+  // Started hidden (by Windows, for the wallpapers): the page waits with its heavy work.
+  if (info.hidden) library.sleepUntilShown();
   const converter = new ConverterView(await converterBackend(), {
     showConverter: () => dispatch({ type: 'tab', tab: 'converter' }),
   });

@@ -29,7 +29,7 @@ const POWER_EVERY_TICKS: u32 = 10;
 const SLEEP_GAP_MS: u64 = 8_000;
 /// After sign-in the shell needs a moment after Progman exists before a wallpaper can be attached.
 /// Kept short: a wallpaper attached too early is found and put back by the monitor loop.
-const AUTOSTART_SETTLE: Duration = Duration::from_secs(1);
+const AUTOSTART_SETTLE: Duration = Duration::from_millis(300);
 /// How long the exit waits for the user's Windows colours to be put back.
 const ACCENT_EXIT_WAIT: Duration = Duration::from_secs(3);
 
@@ -176,6 +176,11 @@ fn hide_main(app: &AppHandle) {
 /// The launcher stays hidden from the start (`--wallpaper`).
 pub fn start_hidden() {
     LAUNCHER_HIDDEN.store(true, Ordering::SeqCst);
+}
+
+/// The launcher window is hidden right now (started for the wallpapers, or sent to the tray).
+pub fn launcher_hidden() -> bool {
+    LAUNCHER_HIDDEN.load(Ordering::SeqCst)
 }
 
 /// A `--wallpaper` start failed: the launcher window is shown instead, with the reason.
@@ -382,7 +387,8 @@ pub fn restore_wallpapers(app: AppHandle, list: Vec<LastWallpaper>) {
         .name("autostart-restore".into())
         .spawn(move || {
             if wait_for_explorer().is_ok() {
-                sleep(u64::try_from(AUTOSTART_SETTLE.as_millis()).unwrap_or(1000));
+                crate::startup::mark("desktop ready");
+                sleep(u64::try_from(AUTOSTART_SETTLE.as_millis()).unwrap_or(300));
                 for w in &list {
                     if let Err(e) = runs::start_wallpaper(&app, &w.theme_id, w.monitor, &w.theme_id)
                     {
@@ -396,6 +402,9 @@ pub fn restore_wallpapers(app: AppHandle, list: Vec<LastWallpaper>) {
                 eprintln!("asci-launcher: the desktop did not appear, wallpapers not restored");
             }
             RESTORING.store(false, Ordering::SeqCst);
+            crate::startup::mark("wallpapers restored");
+            // Colours shown ahead of the wallpapers go back when none of them came up.
+            runs::accent_runs_changed(&app);
         });
     if let Err(e) = spawned {
         RESTORING.store(false, Ordering::SeqCst);

@@ -46,6 +46,8 @@ export interface LaunchInfo {
   theme: string | null;
   /** Something the user should be told, e.g. why wallpaper mode did not start. */
   notice: string | null;
+  /** The launcher window is hidden (started for the wallpapers): heavy work waits until it is shown. */
+  hidden?: boolean;
   /** A player (a shared program): the name of the setup it shows. */
   playerName?: string | null;
 }

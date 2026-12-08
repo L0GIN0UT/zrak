@@ -57,6 +57,9 @@ pub struct LaunchInfo {
     notice: Option<String>,
     /// A player: the name of the setup it shows.
     player_name: Option<String>,
+    /// The launcher window is hidden (started for the wallpapers): its page keeps the heavy work
+    /// (stills, the preview) for when it is shown.
+    hidden: bool,
 }
 
 #[tauri::command]
@@ -88,6 +91,7 @@ pub fn launch_info(
         theme: flags.theme.clone(),
         notice: notice.get(),
         player_name: player.as_ref().map(|p| p.name.clone()),
+        hidden: run.is_none() && lifecycle::launcher_hidden(),
     }
 }
 

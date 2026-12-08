@@ -42,6 +42,7 @@ mod setup;
 mod shellwatch;
 mod shm;
 mod spectrum;
+mod startup;
 mod stats;
 mod sysload;
 #[cfg(feature = "spike")]
@@ -76,6 +77,7 @@ fn key_counter(cli: &cli::Cli) -> keys::KeyCounter {
 }
 
 pub fn run() {
+    startup::begin();
     // This program's own tail comes first: a shared program (a setup appended to a copy of this
     // exe) runs as a player, and a damaged one says so before anything else starts.
     let timed = std::env::args().any(|a| a == "--duration");
@@ -391,6 +393,11 @@ pub fn run() {
                 });
             }
             let settings = store.get();
+            startup::mark(if autostart {
+                "setup (started by Windows)"
+            } else {
+                "setup"
+            });
             // The Windows accent colour: colours left changed by a run that could not put them
             // back are restored now, unless wallpapers are about to show their own again.
             let accent_file = if selftest || is_player {
@@ -408,6 +415,11 @@ pub fn run() {
                     || settings.system_selection);
             if accent_sync.pending() && !wallpapers_return {
                 accent_sync.restore();
+            }
+            if wallpapers_return {
+                // The colour the wallpaper had last time is shown at once, long before its page
+                // has loaded; the page then confirms it (or tells another).
+                accent_sync.resume(settings.system_accent, settings.system_selection);
             }
             app.manage(accent_sync);
             app.state::<ffmpeg::FfmpegManager>().set_configured(

@@ -274,7 +274,7 @@ pub fn notify(app: &AppHandle) {
 
 /// The Windows accent colour follows the wallpapers: when the last one is gone the user's colours
 /// come back, a moment later so that swapping one wallpaper for another does not flash them.
-fn accent_runs_changed(app: &AppHandle) {
+pub(crate) fn accent_runs_changed(app: &AppHandle) {
     let check = |app: &AppHandle| {
         let alive: Vec<String> = app
             .state::<Runs>()
@@ -467,6 +467,7 @@ pub(crate) fn start_wallpaper_locked(
         Ok(w) => w,
         Err(e) => return abort(app, format!("could not create the window: {e}")),
     };
+    crate::startup::mark(format!("wallpaper {monitor}: window created"));
     let raw = match window.hwnd() {
         Ok(h) => h.0 as isize,
         Err(e) => return abort(app, format!("no native window: {e}")),
@@ -480,7 +481,11 @@ pub(crate) fn start_wallpaper_locked(
         return abort(app, e);
     }
     wallpaper::sync_webview(&window);
+    crate::startup::mark(format!("wallpaper {monitor}: attached"));
     lifecycle::wait_first_frame(app, &label);
+    crate::startup::mark(format!(
+        "wallpaper {monitor}: first frame (or the wait ended)"
+    ));
     if let Err(e) = on_main(app, move || wallpaper::show(hwnd_from(raw))).and_then(|r| r) {
         return abort(app, e);
     }

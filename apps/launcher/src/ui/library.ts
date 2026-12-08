@@ -391,6 +391,12 @@ export class LibraryView {
   private peekFor: string | null = null;
   private peekShown = false;
   private paused = false;
+  /**
+   * The launcher was started hidden (by Windows, for the wallpapers): nobody sees this page, so
+   * the stills of the list and the preview are not drawn until it is shown. At sign-in that work
+   * would only compete with the wallpapers that are starting.
+   */
+  private asleep = false;
   private state: AppState | null = null;
 
   constructor(
@@ -940,6 +946,7 @@ export class LibraryView {
    * card is rendered again when its look or its file changes.
    */
   private queueThumbnails(items: readonly ThemeItem[]): void {
+    if (this.asleep) return;
     for (const item of items) {
       // A code theme is never run just for a thumbnail: it gets the neutral placeholder.
       if (item.own?.code) continue;
@@ -1344,7 +1351,20 @@ export class LibraryView {
 
   // ---- shell hooks ----------------------------------------------------------------------------
 
+  /** Call before the first render when the window starts hidden. */
+  sleepUntilShown(): void {
+    this.asleep = true;
+  }
+
   setPaused(paused: boolean): void {
+    if (!paused && this.asleep) {
+      // Shown for the first time: now the list gets its stills and the preview its theme.
+      this.asleep = false;
+      if (this.state) {
+        this.queueThumbnails(this.state.themes);
+        this.syncPreview(this.state, null);
+      }
+    }
     this.paused = paused;
     if (this.state) this.renderLinks(this.state, selectedItem(this.state));
     this.preview?.setPaused(paused);
@@ -1659,6 +1679,7 @@ export class LibraryView {
   }
 
   private syncPreview(s: AppState, prev: AppState | null): void {
+    if (this.asleep) return;
     const item = selectedItem(s);
     const missing = item?.own?.missing === true;
     if (!this.preview && item && !missing) {

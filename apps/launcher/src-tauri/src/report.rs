@@ -59,6 +59,8 @@ pub struct WallpaperFacts {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportData {
+    /// How the start went: step names and milliseconds since the process began.
+    pub startup: Vec<(String, u64)>,
     pub version: String,
     pub os: String,
     pub process_dpi_awareness: &'static str,
@@ -236,6 +238,7 @@ pub fn collect(app: &AppHandle) -> ReportData {
         .iter()
         .find_map(|r| wallpaper::current_layout(&r.wp));
     ReportData {
+        startup: crate::startup::marks(),
         version: app.package_info().version.to_string(),
         os: os_text(),
         process_dpi_awareness: process_awareness(),
@@ -304,6 +307,15 @@ pub fn render(d: &ReportData) -> String {
     let _ = writeln!(t, "version: {}", d.version);
     let _ = writeln!(t, "os: {}", d.os);
     let _ = writeln!(t, "process dpi awareness: {}", d.process_dpi_awareness);
+    if !d.startup.is_empty() {
+        // Seconds since the program began: where a slow start spent its time.
+        let steps: Vec<String> = d
+            .startup
+            .iter()
+            .map(|(step, ms)| format!("{step} {}.{:01} s", ms / 1000, (ms % 1000) / 100))
+            .collect();
+        let _ = writeln!(t, "start: {}", steps.join(" | "));
+    }
     let _ = writeln!(
         t,
         "desktop layer: {}",
@@ -419,6 +431,7 @@ mod tests {
 
     fn sample() -> ReportData {
         ReportData {
+            startup: vec![("setup".into(), 120), ("desktop ready".into(), 1840)],
             version: "0.1.1".into(),
             os: "Windows 10.0 build 26300".into(),
             process_dpi_awareness: "per-monitor v2",

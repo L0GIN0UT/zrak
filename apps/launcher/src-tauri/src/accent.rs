@@ -34,6 +34,8 @@ const PERSONALIZE_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\T
 /// Title bars and window borders switch.
 const DWM_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\DWM");
 const PREVALENCE: PCWSTR = w!("ColorPrevalence");
+/// The colour the wallpaper had when it was last applied: three numbers, nothing else.
+const LAST_FILE: &str = "accent-last.json";
 
 /// What the user had before the first change: the two colours of the preference (as Windows keeps
 /// them, `0xAABBGGRR`) and the two "show the accent colour" switches (absent = the value did not
@@ -97,6 +99,12 @@ enum Msg {
     },
     /// The system colours changed (or may have): put our selection colour back if it is gone.
     Reassert,
+    /// The app started and its wallpapers are about to come back: show the colour they had last
+    /// time now, without waiting for a page to load and tell it.
+    Resume {
+        mode: SystemAccent,
+        selection: bool,
+    },
     /// Put the user's colours back; the sender, when given, is told once that is done.
     Restore(Option<SyncSender<()>>),
 }
@@ -277,6 +285,13 @@ impl AccentSync {
         self.send(Msg::Runs { alive });
     }
 
+    /// Shows the colour of the last session's wallpaper at once (the wallpapers are coming back).
+    pub fn resume(&self, mode: SystemAccent, selection: bool) {
+        if mode != SystemAccent::Off || selection {
+            self.send(Msg::Resume { mode, selection });
+        }
+    }
+
     /// Windows said its colours changed: a selection colour of ours that was reset comes back.
     pub fn reassert(&self) {
         self.send(Msg::Reassert);
@@ -360,6 +375,18 @@ impl Worker {
                 }
             }
             Msg::Reassert => self.reassert(),
+            Msg::Resume { mode, selection } => {
+                if let Some(rgb) = self.last_colour() {
+                    let want = Applied {
+                        rgb,
+                        mode,
+                        selection,
+                    };
+                    if let Err(e) = self.apply(want) {
+                        eprintln!("asci-launcher: Windows colour not resumed: {e}");
+                    }
+                }
+            }
             Msg::Restore(done) => {
                 self.restore();
                 if let Some(done) = done {
@@ -452,7 +479,26 @@ impl Worker {
             s.selection_set = false;
         }
         s.applied = Some(want);
+        self.remember_colour(want.rgb);
         Ok(())
+    }
+
+    /// Where the colour of the wallpaper is remembered between runs (next to the restore file).
+    fn last_file(&self) -> Option<PathBuf> {
+        self.file.as_ref().map(|f| f.with_file_name(LAST_FILE))
+    }
+
+    fn remember_colour(&self, rgb: [u8; 3]) {
+        if let Some(file) = self.last_file() {
+            if let Ok(text) = serde_json::to_vec(&rgb) {
+                let _ = std::fs::write(file, text);
+            }
+        }
+    }
+
+    fn last_colour(&self) -> Option<[u8; 3]> {
+        let bytes = std::fs::read(self.last_file()?).ok()?;
+        serde_json::from_slice(&bytes).ok()
     }
 
     /// Puts the user's colours and switches back and forgets them. Each part is put back on its
