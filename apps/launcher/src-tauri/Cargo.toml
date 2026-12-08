@@ -2,7 +2,7 @@
 name = "asci-launcher"
 # Kept equal to apps/launcher/package.json (the one place the version is edited); the release
 # command refuses to build when they differ.
-version = "0.1.5"
+version = "0.1.6"
 description = "Zrak launcher"
 license = "MIT"
 repository = "https://github.com/L0GIN0UT/zrak"

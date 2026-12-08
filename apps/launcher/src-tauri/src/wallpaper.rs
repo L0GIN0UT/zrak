@@ -586,6 +586,8 @@ pub struct TopWindow {
     pub cloaked: bool,
     /// The desktop, the shell or the taskbar.
     pub is_shell: bool,
+    /// The desktop layer itself (not the taskbar).
+    pub desktop: bool,
     /// A window of this very program (the launcher, a wallpaper).
     pub is_own: bool,
     pub maximized: bool,
@@ -667,25 +669,51 @@ fn fill_of(r: [i32; 4], monitor: [i32; 4]) -> f64 {
     share
 }
 
-/// Whether the monitor's picture is hidden by one of `windows` (every top-level window, any order).
-/// Minimised, hidden, cloaked, shell, own and overlay windows never count; of the rest a window
-/// counts when it fills the monitor: maximised (`MAXIMIZED_FILL`) or frameless full-screen
-/// (`FULLSCREEN_FILL`). Windows on other monitors do not reach this monitor's rectangle. Pure.
+/// Whether the monitor's picture is hidden by one of `windows` (the top-level windows from the
+/// front to the back, as the system lists them). Minimised, hidden, cloaked, shell, own and overlay
+/// windows never count; of the rest a window counts when it fills the monitor: maximised
+/// (`MAXIMIZED_FILL`) or frameless full-screen (`FULLSCREEN_FILL`). Windows on other monitors do
+/// not reach this monitor's rectangle.
+///
+/// Only windows in front of the desktop layer can hide it: "show desktop" (Win+D, the touchpad
+/// gesture) minimises nothing, it raises the desktop above the windows, and they stay "visible"
+/// behind it. So the walk ends at the desktop layer. Pure.
 pub fn covering_rule(monitor: [i32; 4], windows: &[TopWindow]) -> Option<CoverRule> {
-    windows.iter().find_map(|w| {
-        let overlay = w.tool || w.click_through || w.no_activate || w.see_through;
-        if !w.visible || w.minimized || w.cloaked || w.is_shell || w.is_own || overlay {
-            return None;
+    for w in windows {
+        if !w.visible || w.cloaked {
+            continue;
         }
         let fill = fill_of(w.rect, monitor);
-        if w.maximized && fill >= MAXIMIZED_FILL {
-            Some(CoverRule::Maximized)
-        } else if fill >= FULLSCREEN_FILL {
-            Some(CoverRule::FullScreen)
-        } else {
-            None
+        if w.desktop {
+            if fill >= FULLSCREEN_FILL {
+                return None; // everything further back is behind the desktop
+            }
+            continue;
         }
-    })
+        let overlay = w.tool || w.click_through || w.no_activate || w.see_through;
+        if w.minimized || w.is_shell || w.is_own || overlay {
+            continue;
+        }
+        if w.maximized && fill >= MAXIMIZED_FILL {
+            return Some(CoverRule::Maximized);
+        }
+        if fill >= FULLSCREEN_FILL {
+            return Some(CoverRule::FullScreen);
+        }
+    }
+    None
+}
+
+/// The desktop layer by its window class. Pure.
+fn is_desktop_class(class: &str) -> bool {
+    matches!(class, "Progman" | "WorkerW")
+}
+
+/// The desktop itself is the window in front (the user pressed on it, or asked to see it).
+fn desktop_in_front() -> bool {
+    // SAFETY: plain call; a null result means "no foreground window".
+    let fg = unsafe { GetForegroundWindow() };
+    !fg.is_invalid() && is_desktop_class(&class_of(fg))
 }
 
 /// Everything that can hide one wallpaper, as read from the system.
@@ -776,13 +804,15 @@ unsafe extern "system" fn collect_top(hwnd: HWND, lparam: LPARAM) -> BOOL {
     // SAFETY: `pid` is a valid out parameter.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
     let see_through = ex & WS_EX_LAYERED.0 != 0 && layered_see_through(hwnd);
+    let class = class_of(hwnd);
     c.out.push(TopWindow {
         rect,
         visible: true,
         // SAFETY: plain call; an invalid handle yields false.
         minimized: unsafe { IsIconic(hwnd) }.as_bool(),
         cloaked: cloaked != 0,
-        is_shell: is_shell_class(&class_of(hwnd)),
+        is_shell: is_shell_class(&class),
+        desktop: is_desktop_class(&class),
         is_own: pid == c.own_pid,
         maximized: style & WS_MAXIMIZE.0 != 0,
         tool: ex & WS_EX_TOOLWINDOW.0 != 0,
@@ -953,8 +983,14 @@ pub fn focus_level() -> f32 {
 /// monitor: a full-screen window on another monitor, or none at all, never hides this one.
 pub fn query_covered(monitor: [i32; 4]) -> Option<HiddenBy> {
     let _dpi = PhysicalScope::enter();
+    // With the desktop in front nothing covers it, whatever the list of windows says.
+    let covering = if desktop_in_front() {
+        None
+    } else {
+        covering_rule(monitor, &top_windows(monitor))
+    };
     desktop_hidden(&DesktopFacts {
-        covering: covering_rule(monitor, &top_windows(monitor)),
+        covering,
         session_locked: session_locked(),
         display_off: crate::shellwatch::display_off(),
     })
@@ -1633,6 +1669,7 @@ mod tests {
             minimized: false,
             cloaked: false,
             is_shell: false,
+            desktop: false,
             is_own: false,
             maximized: false,
             tool: false,
@@ -1642,6 +1679,32 @@ mod tests {
         };
         f(&mut w);
         w
+    }
+
+    #[test]
+    fn a_window_behind_the_raised_desktop_does_not_cover_it() {
+        const M: [i32; 4] = [0, 0, 1920, 1080];
+        let full = top(M, |_| {});
+        let desktop = top([0, -420, 3000, 1500], |w| {
+            w.is_shell = true;
+            w.desktop = true;
+        });
+        // The usual order: windows in front, the desktop at the back.
+        assert_eq!(
+            covering_rule(M, &[full, desktop]),
+            Some(CoverRule::FullScreen)
+        );
+        // "Show desktop": the desktop is raised above the windows, which stay where they were.
+        assert_eq!(covering_rule(M, &[desktop, full]), None);
+        // A hidden desktop helper window in front changes nothing.
+        let hidden = top([0, -420, 3000, 1500], |w| {
+            w.desktop = true;
+            w.visible = false;
+        });
+        assert_eq!(
+            covering_rule(M, &[hidden, full, desktop]),
+            Some(CoverRule::FullScreen)
+        );
     }
 
     #[test]

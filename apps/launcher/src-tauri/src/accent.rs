@@ -95,6 +95,8 @@ enum Msg {
     Runs {
         alive: Vec<String>,
     },
+    /// The system colours changed (or may have): put our selection colour back if it is gone.
+    Reassert,
     /// Put the user's colours back; the sender, when given, is told once that is done.
     Restore(Option<SyncSender<()>>),
 }
@@ -275,6 +277,11 @@ impl AccentSync {
         self.send(Msg::Runs { alive });
     }
 
+    /// Windows said its colours changed: a selection colour of ours that was reset comes back.
+    pub fn reassert(&self) {
+        self.send(Msg::Reassert);
+    }
+
     /// Puts the user's colours and switches back, without waiting for it.
     pub fn restore(&self) {
         self.send(Msg::Restore(None));
@@ -352,6 +359,7 @@ impl Worker {
                     self.restore();
                 }
             }
+            Msg::Reassert => self.reassert(),
             Msg::Restore(done) => {
                 self.restore();
                 if let Some(done) = done {
@@ -374,10 +382,27 @@ impl Worker {
                 && was.selection == want.selection
                 && !differs(was.rgb, want.rgb)
             {
+                // Nothing new, but the selection colour lives only in this Windows session and
+                // Windows resets it now and then (at sign-in, with a theme): it is checked.
+                self.reassert();
                 return Ok(());
             }
         }
         self.apply(want)
+    }
+
+    /// Puts our selection colour back when it is the one that should show and Windows shows
+    /// another. Changes nothing when it is already there, so our own change does not echo.
+    fn reassert(&mut self) {
+        let s = &self.inner;
+        let Some(applied) = s.applied else { return };
+        if !s.selection_set || !applied.selection {
+            return;
+        }
+        let want = [colorref(applied.rgb) & 0x00FF_FFFF; 2];
+        if read_selection() != want {
+            write_selection(want);
+        }
     }
 
     /// Shows `want`: what it asks for is set, what it no longer asks for goes back to the user's.

@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
     RegisterWindowMessageW, TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, MSG,
     PBT_POWERSETTINGCHANGE, WINDOW_EX_STYLE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST,
-    WM_QUERYENDSESSION, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_QUERYENDSESSION, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 #[cfg(feature = "spike")]
@@ -102,6 +102,17 @@ unsafe extern "system" fn watcher_proc(
             .and_then(|app| app.try_state::<crate::accent::AccentSync>())
         {
             accent.restore_and_wait(END_SESSION_WAIT);
+        }
+        return LRESULT(0);
+    }
+    // The system colours changed (a theme was applied, Windows finished signing in): a selection
+    // colour of ours that this reset is put back. Only a message to the worker: nothing waits here.
+    if msg == WM_SYSCOLORCHANGE || msg == WM_THEMECHANGED {
+        if let Some(accent) = APP
+            .get()
+            .and_then(|app| app.try_state::<crate::accent::AccentSync>())
+        {
+            accent.reassert();
         }
         return LRESULT(0);
     }
