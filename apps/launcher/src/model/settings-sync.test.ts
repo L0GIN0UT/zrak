@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS } from './settings-model';
+import { withTone, type SchemeChoice } from './scheme';
 import { SettingsSync, applyPatch, diffSettings } from './settings-sync';
 
 describe('settings patches', () => {
@@ -108,5 +109,34 @@ describe('a theme’s own reaction choices in a patch', () => {
       skull: { cursor: false },
     });
     expect(applyPatch(DEFAULT_SETTINGS, null).themeReactions).toEqual({});
+  });
+});
+
+describe('a scheme edited tone by tone', () => {
+  it('is saved once, echoed by the shell, and then gives way to an outside change', () => {
+    let choice = withTone(undefined, 'background', '#101010');
+    choice = withTone(choice ?? undefined, 'shadows', '#202020');
+    expect(Object.keys(choice ?? {})).toEqual(['main', 'shadows', 'background']);
+    const local = { ...DEFAULT_SETTINGS, themeSchemes: { eye: choice as SchemeChoice } };
+    const sync = new SettingsSync(DEFAULT_SETTINGS);
+    const echo = {
+      ...DEFAULT_SETTINGS,
+      themeSchemes: { eye: { main: choice!.main, shadows: '#202020', background: '#101010' } },
+    };
+    const shown = sync.receive(echo, local);
+    expect(sync.pending(shown)).toBeNull();
+    const outside = { ...echo, themeSchemes: { eye: { main: '#00ff00' } } };
+    expect(sync.receive(outside, shown).themeSchemes).toEqual(outside.themeSchemes);
+  });
+
+  it('does not take another key order for a change', () => {
+    const a = { main: '#111111', shadows: '#222222', background: '#333333' };
+    const b = { main: '#111111', background: '#333333', shadows: '#222222' };
+    expect(
+      diffSettings(
+        { ...DEFAULT_SETTINGS, themeSchemes: { eye: a } },
+        { ...DEFAULT_SETTINGS, themeSchemes: { eye: b } },
+      ),
+    ).toBeNull();
   });
 });

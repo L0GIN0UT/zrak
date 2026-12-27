@@ -75,8 +75,10 @@ export class ZoneWall {
     }
   }
 
-  applyOwnLook(id: string, style: OwnStyle): void {
-    for (const s of this.slots) s.view?.applyOwnLook(id, style);
+  applyOwnLook(id: string, style: OwnStyle): boolean {
+    let changed = false;
+    for (const s of this.slots) changed = s.view?.applyOwnLook(id, style) === true || changed;
+    return changed;
   }
 
   private paintSlot(el: HTMLElement, themeId: string): void {

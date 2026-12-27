@@ -88,11 +88,13 @@ describe('reaction switches', () => {
     expect(whole[0]).toEqual(x);
   });
 
-  it('owns one of two identical links and removes both when switched off', () => {
+  it('removes only the link it owns and turns an identical one of the user off', () => {
     const [click] = setSwitch([], 'click', true);
     const twice = [click as ReactionLink, { ...(click as ReactionLink), id: 'copy' }];
     expect(readSwitches(twice).custom.map((l) => l.id)).toEqual(['copy']);
-    expect(setSwitch(twice, 'click', false)).toEqual([]);
+    const off = setSwitch(twice, 'click', false);
+    expect(off).toEqual([{ ...(twice[1] as ReactionLink), enabled: false }]);
+    expect(onOf(off)).toEqual([]);
   });
 
   it('adds nothing when the list is full', () => {

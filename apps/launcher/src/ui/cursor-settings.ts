@@ -5,7 +5,7 @@ import { CARD_ROLES, globalSet, type CursorChoice, type CursorSet } from '../mod
 import { cursorCanvas, paintCursors } from './cursor-picture';
 import { el, setAttr, setText } from './dom';
 import { icon } from './icons';
-import { reducedMotion } from './motion';
+import { duration, flipFrom, reducedMotion } from './motion';
 import { settingRow, switchButton } from './rows';
 
 export interface CursorSettingsActions {
@@ -84,7 +84,8 @@ export class CursorSettings {
   private async import(): Promise<void> {
     const id = await this.actions.importCursors();
     const card = id === null ? undefined : this.cards.get(id);
-    if (!card) return;
+    if (id === null || !card) return;
+    this.choose(id);
     card.pick.focus({ preventScroll: true });
     card.root.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
   }
@@ -103,8 +104,8 @@ export class CursorSettings {
     for (const [id, card] of this.cards) {
       if (sets.some((s) => s.id === id)) continue;
       const held = card.root.contains(document.activeElement);
-      card.root.remove();
       this.cards.delete(id);
+      this.leave(card.root);
       // The removed card had the focus: it goes to the next thing to do, not to the page.
       if (held) this.importButton.focus();
     }
@@ -121,6 +122,21 @@ export class CursorSettings {
       setAttr(card.pick, 'aria-checked', on);
       card.pick.tabIndex = on ? 0 : -1;
     }
+  }
+
+  /** A removed card fades out, then the others slide into its place. */
+  private leave(card: HTMLElement): void {
+    const ms = duration('--t-exit', 120);
+    const drop = (): void => {
+      const boxes = [...this.cards.values()].map((c) => [c.root, c.root.getBoundingClientRect()]);
+      card.remove();
+      for (const [other, before] of boxes as [HTMLElement, DOMRect][]) flipFrom(other, before);
+    };
+    card.inert = true;
+    if (ms === 0) drop();
+    else
+      card.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, fill: 'forwards' }).onfinish =
+        drop;
   }
 
   private choose(id: string): void {

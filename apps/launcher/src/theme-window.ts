@@ -156,8 +156,8 @@ export async function startThemeWindow(
     hooks.onShell?.(e);
     if (e.type === 'accent-ask') tellAccent();
     if (e.type === 'own-look') {
-      target.applyOwnLook(e.entry, normalizeOwnStyle(e.style));
-      if (wall) tellAccentSoon();
+      const changed = target.applyOwnLook(e.entry, normalizeOwnStyle(e.style));
+      if (wall && changed) tellAccentSoon();
     }
     if (e.type !== 'settings') return;
     const was = `${current.systemAccent} ${current.systemSelection}`;

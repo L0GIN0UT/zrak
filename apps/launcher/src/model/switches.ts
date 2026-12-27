@@ -91,7 +91,8 @@ export function canSwitchOn(links: readonly ReactionLink[], id: SwitchId): boole
 
 /**
  * The list with the switch on or off. On adds only the parts that are not there yet; off removes
- * every link with the switch's ready parameters. Custom links stay as they are.
+ * the links the switch owns. An identical link of the user's own stays in the list but is turned
+ * off, or it would hold the switch on. Other custom links stay as they are.
  */
 export function setSwitch(
   links: readonly ReactionLink[],
@@ -100,7 +101,10 @@ export function setSwitch(
 ): ReactionLink[] {
   if (!on) {
     if (!readSwitches(links).on[id]) return [...links];
-    return links.filter((l) => !PARTS[id].some((p) => fits(l, p)));
+    const owned = new Set(found(links, id));
+    return links
+      .filter((l) => !owned.has(l))
+      .map((l) => (PARTS[id].some((p) => fits(l, p)) ? { ...l, enabled: false } : l));
   }
   if (!canSwitchOn(links, id)) return [...links];
   const next = [...links];

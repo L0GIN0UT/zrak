@@ -19,6 +19,7 @@ const ru = {
   'win.maximize': 'Развернуть',
   'win.restore': 'Восстановить',
   'win.close': 'Закрыть',
+  'common.reset': 'Сбросить',
   'common.dismiss': 'Скрыть',
   'common.more': 'Подробнее',
   'common.less': 'Свернуть',
@@ -60,7 +61,7 @@ const ru = {
   'rs.typing': 'Печать рвёт строки',
   'rs.night': 'Ночью темнее и холоднее',
   'rs.strength': 'Сила реакций, %',
-  'rs.strength.reset': 'Сила реакций 100 %',
+  'rs.strength.reset': 'Сбросить силу реакций',
   'rs.more': 'ещё {links}',
   'lib.search.title': 'Найти в библиотеке (Ctrl F)',
   'lib.search.clear': 'Очистить поиск',
@@ -72,7 +73,7 @@ const ru = {
   'lib.tag.wallpaperOn': 'На обоях · монитор {n}',
   'lib.reactsOn': 'Реагирует на: {names}',
   // cursor sets
-  'cur.title': 'Курсоры',
+  'cur.title': 'Вид курсора',
   'cur.enable': 'Свои курсоры, пока идут обои',
   'cur.enable.hint': 'Останавливаете обои — возвращаются ваши. Настройки Windows не меняются.',
   'cur.sets': 'Набор курсоров',
@@ -95,7 +96,7 @@ const ru = {
   'cur.err.unreadable': 'Не удалось прочитать файлы набора',
   'cur.err.limit': 'Наборов уже 32 — уберите лишний',
   'cur.err.internal': 'Не получилось сохранить набор',
-  'cur.panel.title': 'Курсор',
+  'cur.panel.title': 'Вид курсора',
   'cur.panel.label': 'Набор курсоров для этой темы',
   'cur.panel.same': 'Как в настройках',
   // own photos and videos
@@ -122,7 +123,7 @@ const ru = {
   'own.volume': 'Громкость',
   'own.volume.number': 'Громкость, число',
   'own.fit.cover': 'Заполнить',
-  'own.fit.contain': 'Целиком',
+  'own.fit.contain': 'Вписать',
   'own.loadFailed': 'Не удалось показать файл',
   'own.desc.code':
     'Тема с кодом. Он работает в изолированной среде: не читает файлы и не выходит в сеть. Видит только входы из списка «Реагирует на».',
@@ -330,7 +331,6 @@ const ru = {
   'drawer.offInSettings': 'Выключено в Настройках',
   'rx.offSr': 'выключено',
   'rx.noneTitle': 'Тема на это не реагирует',
-  'drawer.settingsLink': 'Настройки',
   'drawer.wallpapers': 'Обои',
   // privacy: a short line, the full sentence behind "Подробнее"
   'privacy.typing': 'Только скорость, не клавиши.',
@@ -449,12 +449,11 @@ const ru = {
   'st.pal.custom': 'Своя',
   'own.hue': 'Оттенок, °',
   'own.saturation': 'Насыщенность, %',
-  'own.hue.reset': 'Оттенок как в файле',
-  'own.saturation.reset': 'Насыщенность как в файле',
+  'own.hue.reset': 'Сбросить оттенок',
+  'own.saturation.reset': 'Сбросить насыщенность',
   'own.tone.dark': 'Тёмное',
   'own.tone.mid': 'Среднее',
   'own.tone.light': 'Светлое',
-  'own.tone.reset': 'Сбросить',
   'own.dark': 'Тёмный цвет почти сливается с фоном: редкие символы не видны.',
   'sch.title': 'Цвет схемы',
   'sch.note': 'чёрное и белое остаются',
@@ -465,11 +464,9 @@ const ru = {
   'sch.set.acid': 'Кислота',
   'sch.set.mono': 'Моно',
   'sch.set.ultra': 'Ультра',
-  'sch.swatch': 'Свой цвет: {hex}',
+  'sch.swatch': 'Выбрать любой цвет · {hex}',
   'sch.more': 'Расширенно: четыре цвета',
-  'sch.reset': 'Сбросить цвета',
   'sch.designed': 'Как задумано',
-  'sch.auto': 'Авто',
   'sch.tone.shadows': 'Тени',
   'sch.tone.main': 'Основной',
   'sch.tone.highlights': 'Блики',
@@ -500,8 +497,9 @@ const ru = {
   'st.fx': 'Помехи',
   'st.fx.amount': 'Сила помех',
   'st.fx.amount.number': 'Сила помех, число',
+  'st.fx.needed': 'Работают, когда «Сила помех» больше нуля',
   'st.fx.zero': '0 — чисто',
-  'st.more': 'Ещё: чёткость, смягчить светлое, плавные переходы, цвет фона',
+  'st.more': 'Тонкая настройка',
   'st.moreLess': 'Скрыть тонкие настройки',
   'st.detail': 'Чёткость',
   'st.shoulder': 'Смягчить светлое',
@@ -815,8 +813,7 @@ export function t(key: CopyKey, params?: CopyParams): string {
   });
 }
 
-export type Noun =
-  'theme' | 'file' | 'monitor' | 'symbol' | 'frame' | 'link' | 'customLink' | 'cursor';
+export type Noun = 'theme' | 'file' | 'monitor' | 'frame' | 'link' | 'customLink' | 'cursor';
 
 type Forms = Readonly<Record<Noun, Readonly<Partial<Record<Intl.LDMLPluralRule, string>>>>>;
 
@@ -825,7 +822,6 @@ const FORMS: Readonly<Record<Lang, Forms>> = {
     theme: { one: 'тема', few: 'темы', many: 'тем', other: 'тем' },
     file: { one: 'файл', few: 'файла', many: 'файлов', other: 'файла' },
     monitor: { one: 'монитор', few: 'монитора', many: 'мониторов', other: 'монитора' },
-    symbol: { one: 'символ', few: 'символа', many: 'символов', other: 'символа' },
     frame: { one: 'кадр', few: 'кадра', many: 'кадров', other: 'кадра' },
     link: { one: 'связь', few: 'связи', many: 'связей', other: 'связи' },
     cursor: { one: 'курсор', few: 'курсора', many: 'курсоров', other: 'курсора' },
@@ -861,7 +857,7 @@ const RU_THEME_NAMES: Readonly<Record<string, string>> = {
 
 /** What each theme is, one sentence. Only what the theme really does; no entry, no sentence. */
 const RU_THEME_DESCRIPTIONS: Readonly<Record<string, string>> = {
-  'eye-photo': 'Красный глаз из фотографии: следит за курсором, рвётся помехами при щелчке.',
+  'eye-photo': 'Глаз из фотографии: следит за курсором, рвётся помехами при щелчке.',
   eye: 'Глаз из символов: зрачок идёт за курсором, при щелчке моргает и рвётся помехами.',
   signal: 'Спектр звука из символов: столбцы растут в такт тому, что играет на компьютере.',
   rain: 'Ливень над тёмной водой.',
@@ -909,7 +905,7 @@ const RU_REACTION_TEXT: Readonly<
     pointer: 'Зрачок следит за курсором',
     click: 'Глаз моргает, помехи на весь кадр',
     time: 'Ночью холоднее и темнее, на закате теплее',
-    load: 'Краснее радужка, дрожит зрачок',
+    load: 'Радужка ярче, дрожит зрачок',
   },
   'eye-photo': {
     pointer: 'Зрачок следит за курсором',

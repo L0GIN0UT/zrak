@@ -1,13 +1,14 @@
 /** The "Стиль" panel: the look of the ASCII picture. Every change reaches the preview at once. */
-import { plural, t, type CopyKey } from '../../copy';
+import { t, type CopyKey } from '../../copy';
 import { el, setAttr } from '../dom';
-import { ColorPopover } from '../library/color-popover';
+import { ColorPopover, type PickerRequest } from '../library/color-popover';
 import { ColourControls } from '../library/colour-controls';
 import { Disclosure, Segmented, Slider, nextId, resetButton, type SegItem } from './controls';
 import {
   CHARSET_IDS,
   COLS_MAX,
   COLS_MIN,
+  DEFAULT_STYLE_SETTINGS,
   DENSITIES,
   WEIGHTS,
   densityOf,
@@ -15,7 +16,6 @@ import {
   effectiveFine,
   gridFor,
   groupChanged,
-  isHex,
   type ResetGroup,
   type StyleSettings,
 } from './style-model';
@@ -56,7 +56,10 @@ export class StylePanel {
   /** The part that is locked as one (dimmed and inert). */
   readonly scroll = el('div', { class: 'style-scroll' });
   private frame: Dims = { width: 16, height: 9 };
-  private readonly picker = new ColorPopover();
+  private readonly picker = new ColorPopover((anchor) =>
+    // The swatch row goes to the top, so the popover hangs under it with the picture uncovered.
+    (anchor.closest('.four, .bgrow') ?? anchor).scrollIntoView({ block: 'start' }),
+  );
   private readonly colours: ColourControls;
   /** The background of every palette but the user's own, which has it among its tones. */
   private readonly background = el('div', { class: 'collapse' });
@@ -72,12 +75,14 @@ export class StylePanel {
   private readonly tear: Slider;
   private readonly split: Slider;
   private readonly scan: Slider;
-  private readonly colour: HTMLInputElement;
-  private readonly hex: HTMLInputElement;
+  private readonly swatch = el('button', { type: 'button', class: 'swatch' });
+  private backgroundValue = DEFAULT_STYLE_SETTINGS.background;
+  /** Why the three glitch sliders are dimmed. */
+  private readonly fxOff = el('div', { class: 'collapse' });
   private readonly resets = new Map<ResetGroup, HTMLButtonElement>();
   private readonly more: Disclosure;
 
-  constructor(a: StylePanelActions) {
+  constructor(private readonly a: StylePanelActions) {
     const slider = (
       name: CopyKey,
       min: number,
@@ -128,7 +133,7 @@ export class StylePanel {
       (density) => a.change({ density }),
       (v) => {
         const g = gridFor(v, this.frame);
-        return `${g.width} × ${plural(g.height, 'symbol')}`;
+        return t('st.grid', { cols: g.width, rows: g.height });
       },
     );
     this.charset = new Segmented(
@@ -166,56 +171,35 @@ export class StylePanel {
     this.split = described('st.split', (split) => a.change({ split }));
     this.scan = described('st.scan', (scan) => a.change({ scan }));
 
-    const colourId = nextId('bg');
-    this.colour = el('input', {
-      id: colourId,
-      type: 'color',
-      'aria-label': t('st.background.title'),
-    });
-    this.hex = el('input', {
-      type: 'text',
-      class: 'hex',
-      maxlength: 7,
-      spellcheck: false,
-      autocomplete: 'off',
-      'aria-label': t('st.background'),
-    });
-    this.colour.addEventListener('input', () => a.change({ background: this.colour.value }));
-    this.hex.addEventListener('input', () => {
-      const v = this.hex.value.trim();
-      const text = v.startsWith('#') ? v : `#${v}`;
-      if (isHex(text)) a.change({ background: text.toLowerCase() });
-    });
-    this.hex.addEventListener('change', () => {
-      this.hex.value = this.colour.value;
-    });
+    this.picker.attach(this.swatch, () => this.backgroundRequest());
     const bgRow = el(
       'div',
       { class: 'bgrow' },
       el(
         'div',
         { class: 'bgname' },
-        el('label', { for: colourId }, t('st.background')),
+        el('span', {}, t('st.background')),
         hint('st.background.hint'),
       ),
-      this.colour,
-      this.hex,
+      this.swatch,
     );
     this.background.append(el('div', { class: 'collapse-in' }, bgRow));
 
     this.more = new Disclosure(t('st.more'), t('st.moreLess'));
     this.more.body.append(
-      titleRow(t('st.reset.fine'), reset('fine', t('st.reset.fine'))),
+      titleRow(t('st.more'), reset('fine', t('st.reset.fine'))),
       this.detail.root,
       this.shoulder.root,
       this.dither.root,
       this.gamma.root,
       this.background,
       el('h3', {}, t('st.fx')),
+      this.fxOff,
       this.tear.root,
       this.split.root,
       this.scan.root,
     );
+    this.fxOff.append(el('div', { class: 'collapse-in' }, hint('st.fx.needed')));
     // The disclosure's own title row is a heading with a reset; the first h3 row reads as the group.
     this.scroll.append(
       titleRow(t('st.palette'), reset('look', t('st.reset.look'))),
@@ -231,6 +215,19 @@ export class StylePanel {
     );
     // The picker stays outside the part that locks, in the top layer when it is open.
     this.root.append(el('h2', { id: 'st-title' }, t('st.title')), this.scroll, this.picker.root);
+  }
+
+  private backgroundRequest(): PickerRequest {
+    const before = this.backgroundValue;
+    const set = (background: string): void => this.a.change({ background });
+    return {
+      owner: OWNER,
+      title: t('st.background'),
+      value: before,
+      set,
+      reset: { label: t('common.reset'), run: () => set(DEFAULT_STYLE_SETTINGS.background) },
+      restore: () => set(before),
+    };
   }
 
   render(m: StylePanelModel): void {
@@ -255,10 +252,15 @@ export class StylePanel {
     const ownBackground = s.palette === 'custom';
     this.background.toggleAttribute('data-open', !ownBackground);
     this.background.inert = ownBackground;
-    if (this.colour.value !== s.background) this.colour.value = s.background;
-    if (document.activeElement !== this.hex && this.hex.value !== s.background) {
-      this.hex.value = s.background;
-    }
+    this.fxOff.toggleAttribute('data-open', s.fx === 0);
+    this.fxOff.inert = s.fx !== 0;
+    this.backgroundValue = s.background;
+    this.swatch.disabled = locked;
+    this.swatch.style.background = s.background;
+    const name = `${t('st.background.title')} · ${s.background.toUpperCase()}`;
+    this.swatch.title = name;
+    setAttr(this.swatch, 'aria-label', name);
+    this.picker.refresh(this.swatch, this.backgroundRequest());
     for (const [group, b] of this.resets) {
       const changed = groupChanged(s, group);
       b.disabled = !changed || locked;

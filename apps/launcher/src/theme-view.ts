@@ -27,7 +27,7 @@ import {
 } from './input';
 import { accentFromPixels, type Rgb } from './model/accent';
 import { pointerSample, ownOpen, soundClaim, soundRelease, type InputSample } from './ipc';
-import { audibleGain, isOwnId, ownRenderConfig, type OwnStyle } from './model/own';
+import { audibleGain, isOwnId, lookKey, ownRenderConfig, type OwnStyle } from './model/own';
 import { themeBackground, themeScheme, type SchemeChoices } from './model/scheme';
 import { onOwnSound, soundOwnerOf } from './own-sound';
 import { densityCols, type ReactionLink, type SourceValues } from './model/reactions';
@@ -658,10 +658,16 @@ export class ThemeView {
     return this.recolourOwn(id, style);
   }
 
-  /** The saved look of an own entry changed elsewhere: a window that shows it takes it over. */
-  applyOwnLook(id: string, style: OwnStyle): void {
-    if (this.setOwnStyle(id, style) || this.own?.id !== id) return;
-    this.setTheme(id).catch((err: unknown) => this.fail(err));
+  /**
+   * The saved look of an own entry changed elsewhere: a window that shows it takes it over. True
+   * when the picture on screen looks different for it (not for the sound or the strength).
+   */
+  applyOwnLook(id: string, style: OwnStyle): boolean {
+    const shown = this.own?.id === id ? lookKey(this.own.style) : null;
+    if (!this.setOwnStyle(id, style) && this.own?.id === id) {
+      this.setTheme(id).catch((err: unknown) => this.fail(err));
+    }
+    return shown !== null && shown !== lookKey(style);
   }
 
   /** Puts new colours on the own picture on screen; false when the change needs a reload. */

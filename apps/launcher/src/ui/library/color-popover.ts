@@ -1,9 +1,11 @@
 /**
  * The colour picker of the panel: one popover, anchored to the swatch that opened it. Every change
- * is applied at once; Enter or a click outside keeps it, Escape puts back what was there.
+ * is applied at once; Enter, a click outside or a scroll that moves the swatch keeps it, Escape
+ * puts back what was there.
  */
 import { t } from '../../copy';
 import { hexToHsv, hsvToHex, normalizeHex, type Hsv } from '../../model/color';
+import { nextStop, pickerKey } from '../../model/picker-keys';
 import type { SchemePresetId } from '@asci/themes';
 import { el, setAttr, setText } from '../dom';
 import { icon } from '../icons';
@@ -26,7 +28,8 @@ const ANCHOR = '--colour-anchor';
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
 
 export class ColorPopover {
-  readonly root = el('div', { class: 'colorpop', popover: 'auto', role: 'dialog' });
+  /** Focusable, so a click on a title or a gap keeps the keys (Escape above all) in the popover. */
+  readonly root = el('div', { class: 'colorpop', popover: 'auto', role: 'dialog', tabindex: -1 });
   private readonly title = el('h3');
   private readonly area = el('div', {
     class: 'sv',
@@ -67,8 +70,11 @@ export class ColorPopover {
   private colour = '#000000';
   /** The swatch whose popover was open when it was pressed: that press closes it. */
   private pressedOpen: HTMLElement | null = null;
+  /** Where the swatch stood when the popover opened. */
+  private anchorTop = 0;
 
-  constructor() {
+  /** `reveal` scrolls a swatch to where the popover has room, before it opens. */
+  constructor(private readonly reveal?: (anchor: HTMLElement) => void) {
     const close = el('button', {
       type: 'button',
       class: 'x',
@@ -126,9 +132,19 @@ export class ColorPopover {
     this.bad.hidden = true;
     this.colour = '';
     this.update(request);
+    this.reveal?.(anchor);
     this.root.showPopover();
-    this.area.focus();
+    this.area.focus({ preventScroll: true });
+    this.anchorTop = anchor.getBoundingClientRect().top;
+    document.addEventListener('scroll', this.onScroll, { capture: true, passive: true });
   }
+
+  /** The popover does not follow its swatch: once a scroll moves it away, the colour is kept. */
+  private readonly onScroll = (e: Event): void => {
+    const anchor = this.anchor;
+    if (!anchor || !(e.target instanceof Node) || !e.target.contains(anchor)) return;
+    if (Math.abs(anchor.getBoundingClientRect().top - this.anchorTop) > 1) this.close();
+  };
 
   close(): void {
     if (!this.request) return;
@@ -136,10 +152,11 @@ export class ColorPopover {
     const focused = this.root.contains(document.activeElement);
     this.root.hidePopover();
     this.closed();
-    if (focused) anchor?.focus();
+    if (focused) anchor?.focus({ preventScroll: true });
   }
 
   private closed(): void {
+    document.removeEventListener('scroll', this.onScroll, { capture: true });
     this.anchor?.setAttribute('aria-expanded', 'false');
     this.anchor = null;
     this.request = null;
@@ -279,24 +296,25 @@ export class ColorPopover {
   private onKey(e: KeyboardEvent): void {
     // The page's shortcuts do not act on keys meant for the picker.
     if (!e.ctrlKey && !e.metaKey) e.stopPropagation();
-    if (e.code === 'Escape') {
-      e.preventDefault();
+    const target = e.target;
+    const action = pickerKey(
+      e.code,
+      target instanceof HTMLButtonElement ? 'button' : target === this.hex ? 'hex' : 'other',
+    );
+    if (action === null) return;
+    e.preventDefault();
+    if (action === 'restore') {
       this.request?.restore();
       this.close();
-    } else if (e.code === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
-      e.preventDefault();
-      if (e.target !== this.hex || this.typed(true)) this.close();
-    } else if (e.code === 'Tab') {
+    } else if (action === 'keep') {
+      if (target !== this.hex || this.typed(true)) this.close();
+    } else {
       // Focus stays inside while the popover is open.
       const stops = [
         ...this.root.querySelectorAll<HTMLElement>('[tabindex], button, input'),
       ].filter((n) => n.tabIndex >= 0 && n.offsetParent !== null);
       const at = stops.indexOf(document.activeElement as HTMLElement);
-      const next = stops[(at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length];
-      if (next) {
-        e.preventDefault();
-        next.focus();
-      }
+      stops[nextStop(at, stops.length, e.shiftKey)]?.focus();
     }
   }
 }

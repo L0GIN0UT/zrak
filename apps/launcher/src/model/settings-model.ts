@@ -92,15 +92,42 @@ export interface RowState {
   disabled: boolean;
 }
 
+/** Whether a theme asks for that reaction on its own, apart from the choice for all themes. */
+function wantedByATheme(s: Settings, row: ReactionRow): boolean {
+  return Object.values(s.themeReactions).some((own) => own[row] === true);
+}
+
 /**
  * State of a reaction switch. With a theme: that theme's switch (the drawer). Without: the switch
  * for all themes (the first-start dialog, Settings). Sound and typing count as on only when both
- * the toggle and the master are on.
+ * the toggle and the master are on; their switch for all themes is on whenever the app takes that
+ * input at all, which one theme asking for it is enough for.
  */
 export function rowState(s: Settings, row: ReactionRow, themeId?: string | null): RowState {
   const r = reactionsFor(s, themeId);
-  const master = row === 'audio' ? s.audioAllowed : row === 'typing' ? s.typingAllowed : true;
-  return { checked: master && r[row], disabled: false };
+  if (row !== 'audio' && row !== 'typing') return { checked: r[row], disabled: false };
+  const master = row === 'audio' ? s.audioAllowed : s.typingAllowed;
+  const wanted = r[row] || (!themeId && wantedByATheme(s, row));
+  return { checked: master && wanted, disabled: false };
+}
+
+/**
+ * A theme's reaction switch as shown. `on`: the theme's reaction is wanted (its own choice, else
+ * the one for all themes). `offInSettings`: wanted, but its input is switched off for all themes.
+ */
+export function themeSwitch(
+  s: Settings,
+  row: ReactionRow,
+  themeId?: string | null,
+): { on: boolean; offInSettings: boolean } {
+  const on = reactionsFor(s, themeId)[row];
+  return { on, offInSettings: on && !rowState(s, row, themeId).checked };
+}
+
+/** Switches one theme's reaction off, whether or not its input is on. */
+export function withReactionOff(s: Settings, row: ReactionRow, themeId: string): Settings {
+  const own = { ...s.themeReactions[themeId], [row]: false };
+  return { ...s, themeReactions: { ...s.themeReactions, [themeId]: own } };
 }
 
 /** `themes` without `key` in any theme's own choices (and without themes left with none). */
@@ -124,8 +151,10 @@ function withoutOwn(
  * switches the master of the Settings screen on, since without it the theme would get nothing.
  *
  * Without a theme (Settings, the first-start dialog): the switch is for all themes, so it also
- * takes that reaction out of every theme's own choices; for sound and typing the toggle and the
- * master move together.
+ * takes that reaction out of every theme's own choices. Sound and typing are different: their
+ * switch is the master. Off moves only the master, so a theme that had the reaction on still says
+ * so and can point to Settings; on opens the master and, when no theme asks for the input yet,
+ * switches the reaction on for all themes.
  */
 export function toggleReaction(s: Settings, row: ReactionRow, themeId?: string | null): Settings {
   const next = !rowState(s, row, themeId).checked;
@@ -136,11 +165,13 @@ export function toggleReaction(s: Settings, row: ReactionRow, themeId?: string |
     if (next && row === 'typing') return { ...out, typingAllowed: true };
     return out;
   }
+  if (row === 'audio' || row === 'typing') {
+    const master = row === 'audio' ? { audioAllowed: next } : { typingAllowed: next };
+    if (!next || s.reactions[row] || wantedByATheme(s, row)) return { ...s, ...master };
+    return { ...s, ...master, reactions: { ...s.reactions, [row]: true } };
+  }
   const reactions = { ...s.reactions, [row]: next };
-  const themeReactions = withoutOwn(s.themeReactions, row);
-  if (row === 'audio') return { ...s, reactions, themeReactions, audioAllowed: next };
-  if (row === 'typing') return { ...s, reactions, themeReactions, typingAllowed: next };
-  return { ...s, reactions, themeReactions };
+  return { ...s, reactions, themeReactions: withoutOwn(s.themeReactions, row) };
 }
 
 /** The sound sensitivity: a theme's own with a theme, else the one for all themes. */

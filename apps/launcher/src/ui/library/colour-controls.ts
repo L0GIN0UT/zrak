@@ -43,7 +43,7 @@ export class ColourControls {
   /** "Custom": the four colour swatches. */
   private readonly custom = el('div', { class: 'collapse' });
   private readonly tones = new Map<CustomTone, HTMLButtonElement>();
-  private readonly dim = el('p', { class: 'col-bad', role: 'status', hidden: true }, t('own.dark'));
+  private readonly dim = el('div', { class: 'collapse' });
   private value: ColourSettings = DEFAULT_STYLE_SETTINGS;
   private owner: string | null = null;
 
@@ -98,6 +98,13 @@ export class ColourControls {
       this.tones.set(tone, b);
       four.append(b);
     }
+    this.dim.append(
+      el(
+        'div',
+        { class: 'collapse-in' },
+        el('p', { class: 'col-bad', role: 'status' }, t('own.dark')),
+      ),
+    );
     this.custom.append(el('div', { class: 'collapse-in' }, four, this.dim));
     this.root.append(this.palette.root, this.source, this.custom);
   }
@@ -113,7 +120,7 @@ export class ColourControls {
       title: toneLabel(tone),
       value: this.value.custom[tone],
       set,
-      reset: { label: t('own.tone.reset'), run: () => set(DEFAULT_CUSTOM_COLORS[tone]) },
+      reset: { label: t('common.reset'), run: () => set(DEFAULT_CUSTOM_COLORS[tone]) },
       restore: () => this.change(owner, { custom: before }),
     };
   }
@@ -136,7 +143,9 @@ export class ColourControls {
     this.saturationReset.disabled =
       disabled || value.saturation === DEFAULT_STYLE_SETTINGS.saturation;
     this.palette.setGradient('custom', customGradient(value.custom));
-    this.dim.hidden = contrast(value.custom.dark, value.custom.background) >= DARK_MIN_CONTRAST;
+    const dim = contrast(value.custom.dark, value.custom.background) < DARK_MIN_CONTRAST;
+    this.dim.toggleAttribute('data-open', dim);
+    this.dim.inert = !dim;
     for (const [tone, b] of this.tones) {
       b.disabled = disabled;
       (b.firstElementChild as HTMLElement).style.background = value.custom[tone];

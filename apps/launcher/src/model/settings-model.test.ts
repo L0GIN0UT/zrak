@@ -6,7 +6,9 @@ import {
   reactionActive,
   rowState,
   reactionsFor,
+  themeSwitch,
   toggleReaction,
+  withReactionOff,
   withSensitivity,
 } from './settings-model';
 import type { Settings } from '../ipc';
@@ -165,5 +167,49 @@ describe('reactions of one theme', () => {
     expect(reactionsFor(s, 'signal').audioSensitivity).toBe(80);
     expect(reactionsFor(s, 'eye').audioSensitivity).toBe(50);
     expect(withSensitivity(s, 20).themeReactions).toEqual({}); // for all: one value again
+  });
+});
+
+describe('the sound switch for all themes', () => {
+  it('back on keeps which themes asked for sound', () => {
+    const wanted = toggleReaction(DEFAULT_SETTINGS, 'audio', 'signal');
+    const back = toggleReaction(toggleReaction(wanted, 'audio'), 'audio');
+    expect(back.audioAllowed).toBe(true);
+    expect(back.themeReactions['signal']).toEqual({ audio: true });
+    expect(back.reactions.audio).toBe(DEFAULT_SETTINGS.reactions.audio);
+    expect(gateFromSettings(back, 'signal').audio).toBe(true);
+  });
+
+  it('on with no theme asking switches the reaction on for all themes', () => {
+    const silent = {
+      ...DEFAULT_SETTINGS,
+      audioAllowed: false,
+      reactions: { ...DEFAULT_SETTINGS.reactions, audio: false },
+    };
+    const on = toggleReaction(silent, 'audio');
+    expect(on.audioAllowed && on.reactions.audio).toBe(true);
+    expect(gateFromSettings(on, 'eye').audio).toBe(true);
+  });
+});
+
+describe('a theme reaction as its switch shows it', () => {
+  it('is off without a line while the reaction was never wanted', () => {
+    expect(themeSwitch(DEFAULT_SETTINGS, 'audio', 'signal')).toEqual({
+      on: false,
+      offInSettings: false,
+    });
+  });
+
+  it('says the input is off only after it was switched off for all themes', () => {
+    const wanted = toggleReaction(DEFAULT_SETTINGS, 'audio', 'signal');
+    expect(themeSwitch(wanted, 'audio', 'signal')).toEqual({ on: true, offInSettings: false });
+    expect(rowState(wanted, 'audio').checked).toBe(true); // Settings shows the app is listening
+    const global = toggleReaction(wanted, 'audio'); // and one click there stops it
+    expect(global.audioAllowed).toBe(false);
+    expect(rowState(global, 'audio').checked).toBe(false);
+    expect(themeSwitch(global, 'audio', 'signal')).toEqual({ on: true, offInSettings: true });
+    const dropped = withReactionOff(global, 'audio', 'signal');
+    expect(dropped.audioAllowed).toBe(false);
+    expect(themeSwitch(dropped, 'audio', 'signal')).toEqual({ on: false, offInSettings: false });
   });
 });

@@ -63,7 +63,8 @@ export class Slider {
       if (raw === '' || !Number.isFinite(Number(raw))) return;
       this.commit(Number(raw), false);
     });
-    this.number.addEventListener('change', () => this.set(this.value)); // normalise what was typed
+    // Enter or leaving the field shows the value in effect, not what was typed (999 -> the maximum).
+    this.number.addEventListener('change', () => this.paint(this.value));
   }
 
   private commit(v: number, syncNumber = true): void {

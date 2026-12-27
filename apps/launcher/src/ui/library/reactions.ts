@@ -9,6 +9,7 @@ import {
   reactionActive,
   reactionsFor,
   rowState,
+  themeSwitch,
   type ReactionRow,
 } from '../../model/settings-model';
 import { selectedItem, type AppState } from '../../model/state';
@@ -17,7 +18,6 @@ import {
   canSwitchOn,
   readSwitches,
   setSwitch,
-  switchCount,
   switchRow,
   type SwitchId,
 } from '../../model/switches';
@@ -28,8 +28,8 @@ import type { OwnActions } from './own-settings';
 
 export interface ReactionsActions {
   toggleReaction(row: ReactionRow): void;
+  switchReactionOff(row: ReactionRow): void;
   setSensitivity(value: number): void;
-  openSettings(): void;
 }
 
 interface Spec {
@@ -83,17 +83,12 @@ const SPECS: Readonly<Record<ThemeReactionId, Spec>> = {
 
 interface Row {
   group: HTMLElement;
-  line: HTMLElement;
   sw: HTMLButtonElement;
   hint: HTMLElement;
-  link: HTMLButtonElement;
+  /** "Off in Settings — turn on": the reaction is on, its input was switched off for all themes. */
+  off: HTMLElement;
   why: HTMLButtonElement | null;
   note: HTMLElement | null;
-}
-
-interface SwitchRow extends Row {
-  /** "Off in Settings — turn on", while the input of the switch is off. */
-  off: HTMLElement;
 }
 
 type RowKey = ThemeReactionId | `switch-${SwitchId}`;
@@ -106,7 +101,7 @@ export class ReactionsSection {
   private readonly mainOffText = el('span');
   private mainOffRow: ReactionRow | null = null;
   private readonly rows = new Map<ThemeReactionId, Row>();
-  private readonly switches = new Map<SwitchId, SwitchRow>();
+  private readonly switches = new Map<SwitchId, Row>();
   private readonly sensRange = el('input', { id: 'sens', type: 'range', min: '0', max: '100' });
   private readonly sensNumber = el('input', {
     type: 'number',
@@ -148,6 +143,14 @@ export class ReactionsSection {
     this.sensNumber.addEventListener('input', () => {
       if (this.sensNumber.value !== '') this.actions.setSensitivity(Number(this.sensNumber.value));
     });
+    // Enter or leaving the field shows the value in effect, not what was typed.
+    this.sensNumber.addEventListener('change', () => {
+      const { state } = this;
+      if (!state) return;
+      this.sensNumber.value = String(
+        reactionsFor(state.settings, state.selectedId).audioSensitivity,
+      );
+    });
     this.root.append(
       el('header', {}, this.title, this.count),
       this.mainOff,
@@ -161,9 +164,8 @@ export class ReactionsSection {
   private buildRow(
     key: RowKey,
     spec: Omit<Spec, 'row'>,
-    linkText: CopyKey,
-    onSwitch: () => void,
-    onLink: () => void,
+    onSwitch: (checked: boolean) => void,
+    enable: () => void,
   ): Row {
     const label = t(spec.label);
     const sw = el('button', {
@@ -173,68 +175,17 @@ export class ReactionsSection {
       'aria-label': label,
     });
     sw.addEventListener('click', () => {
-      if (sw.getAttribute('aria-disabled') !== 'true') onSwitch();
+      if (sw.getAttribute('aria-disabled') !== 'true') {
+        onSwitch(sw.getAttribute('aria-checked') === 'true');
+      }
     });
     const hint = el('small', {});
-    const link = el('button', { type: 'button', class: 'link', hidden: true }, t(linkText));
-    link.addEventListener('click', onLink);
     const line = el(
       'div',
       { class: 'row' },
       icon(spec.icon),
-      el('div', { class: 'lbl' }, el('span', {}, label), hint, link),
+      el('div', { class: 'lbl' }, el('span', {}, label), hint),
     );
-    const group = el('div', { class: 'rgroup' }, line);
-    let why: HTMLButtonElement | null = null;
-    let note: HTMLElement | null = null;
-    if (spec.note) {
-      const button = el('button', {
-        type: 'button',
-        class: 'x why',
-        'aria-expanded': 'false',
-        'aria-label': t('rx.why', { name: label }),
-        title: t(spec.note[0]),
-      });
-      button.append(icon('info'));
-      button.addEventListener('click', () => this.toggleNote(key));
-      line.append(button);
-      why = button;
-      note = el(
-        'div',
-        { class: 'collapse' },
-        el('div', { class: 'collapse-in' }, privacyNote(spec.note[0], spec.note[1])),
-      );
-      note.inert = true;
-      group.append(note);
-    }
-    line.append(sw);
-    return { group, line, sw, hint, link, why, note };
-  }
-
-  private build(id: ThemeReactionId): HTMLElement {
-    const spec = SPECS[id];
-    const row = this.buildRow(
-      id,
-      spec,
-      'drawer.settingsLink',
-      () => this.actions.toggleReaction(spec.row),
-      () => this.actions.openSettings(),
-    );
-    if (id === 'audio') row.group.append(this.sensWrap);
-    this.rows.set(id, row);
-    return row.group;
-  }
-
-  private buildSwitch(id: SwitchId): HTMLElement {
-    const enable = (): void => this.actions.toggleReaction(switchRow(id));
-    const row = this.buildRow(
-      `switch-${id}`,
-      SWITCH_SPECS[id],
-      'main.enable',
-      () => this.flip(id),
-      enable,
-    );
-    row.hint.hidden = true;
     const button = el('button', { type: 'button', class: 'link' }, t('main.enable'));
     button.addEventListener('click', enable);
     const off = el(
@@ -247,22 +198,72 @@ export class ReactionsSection {
       ),
     );
     off.inert = true;
-    row.line.after(off);
-    this.switches.set(id, { ...row, off });
+    const group = el('div', { class: 'rgroup' }, line, off);
+    let why: HTMLButtonElement | null = null;
+    let note: HTMLElement | null = null;
+    if (spec.note) {
+      const info = el('button', {
+        type: 'button',
+        class: 'x why',
+        'aria-expanded': 'false',
+        'aria-label': t('rx.why', { name: label }),
+        title: t(spec.note[0]),
+      });
+      info.append(icon('info'));
+      info.addEventListener('click', () => this.toggleNote(key));
+      line.append(info);
+      why = info;
+      note = el(
+        'div',
+        { class: 'collapse' },
+        el('div', { class: 'collapse-in' }, privacyNote(spec.note[0], spec.note[1])),
+      );
+      note.inert = true;
+      group.append(note);
+    }
+    line.append(sw);
+    return { group, sw, hint, off, why, note };
+  }
+
+  private build(id: ThemeReactionId): HTMLElement {
+    const spec = SPECS[id];
+    const row = this.buildRow(
+      id,
+      spec,
+      (checked) => {
+        if (checked) this.actions.switchReactionOff(spec.row);
+        else this.actions.toggleReaction(spec.row);
+      },
+      () => this.actions.toggleReaction(spec.row),
+    );
+    if (id === 'audio') row.group.append(this.sensWrap);
+    this.rows.set(id, row);
+    return row.group;
+  }
+
+  private buildSwitch(id: SwitchId): HTMLElement {
+    const row = this.buildRow(
+      `switch-${id}`,
+      SWITCH_SPECS[id],
+      (checked) => this.flip(id, !checked),
+      () => this.actions.toggleReaction(switchRow(id)),
+    );
+    row.hint.hidden = true;
+    this.switches.set(id, row);
     return row.group;
   }
 
   /** A switch of an own file: its links come or go; switching on also switches its input on. */
-  private flip(id: SwitchId): void {
+  private flip(id: SwitchId, on: boolean): void {
     const s = this.state;
     const item = s ? selectedItem(s) : null;
     if (!s || !item?.own) return;
     const links = item.own.links;
-    const on = !readSwitches(links).on[id];
-    if (on && !canSwitchOn(links, id)) return;
+    const linked = readSwitches(links).on[id];
+    if (on && !linked && !canSwitchOn(links, id)) return;
     const row = switchRow(id);
     const inputOff = !rowState(s.settings, row, item.id).checked;
-    this.actions.setOwnLinks(item.id, setSwitch(links, id, on));
+    if (on !== linked) this.actions.setOwnLinks(item.id, setSwitch(links, id, on));
     if (on && inputOff) this.actions.toggleReaction(row);
   }
 
@@ -302,33 +303,30 @@ export class ReactionsSection {
       const shown = declared.includes(id);
       row.group.hidden = !shown;
       if (!shown) continue;
-      const key = SPECS[id].row;
-      const st = rowState(s.settings, key, s.selectedId);
+      const shownAs = themeSwitch(s.settings, SPECS[id].row, s.selectedId);
       if (reactionActive(s.settings, id, s.selectedId ?? '')) on++;
-      setAttr(row.sw, 'aria-checked', st.checked);
-      setAttr(row.sw, 'aria-disabled', st.disabled);
-      row.line.classList.toggle('na', st.disabled);
-      const theme = item ? reactionText(item.id, id) : null;
-      const text = st.disabled ? t('drawer.offInSettings') : (theme ?? '');
+      setAttr(row.sw, 'aria-checked', shownAs.on);
+      this.showOff(row, shownAs.offInSettings);
+      const text = (item ? reactionText(item.id, id) : null) ?? '';
       setText(row.hint, text);
       row.hint.hidden = text === '';
-      row.link.hidden = !st.disabled;
     }
     const view = own ? readSwitches(own.links) : null;
+    let ownOn = 0;
     for (const [id, row] of this.switches) {
       row.group.hidden = !own;
       if (!own || !view || !item) continue;
-      setAttr(row.sw, 'aria-checked', view.on[id]);
+      const shownAs = themeSwitch(s.settings, switchRow(id), item.id);
+      const checked = view.on[id] && shownAs.on;
+      if (checked && !shownAs.offInSettings) ownOn++;
+      setAttr(row.sw, 'aria-checked', checked);
       const full = !view.on[id] && !canSwitchOn(own.links, id);
       setAttr(row.sw, 'aria-disabled', full);
       row.sw.title = full ? t('lk.add.disabled') : '';
-      const off = !rowState(s.settings, switchRow(id), item.id).checked;
-      row.off.toggleAttribute('data-open', off);
-      row.off.inert = !off;
+      this.showOff(row, view.on[id] && shownAs.offInSettings);
     }
     setText(this.title, t(own ? 'rs.title' : 'drawer.label'));
-    if (own)
-      setText(this.count, t('rx.count', { on: switchCount(own.links), all: SWITCH_IDS.length }));
+    if (own) setText(this.count, t('rx.count', { on: ownOn, all: SWITCH_IDS.length }));
     else {
       setText(this.count, declared.length > 0 ? t('rx.count', { on, all: declared.length }) : '');
     }
@@ -343,6 +341,11 @@ export class ReactionsSection {
     const sens = rowState(s.settings, 'audio', s.selectedId).checked;
     this.sensWrap.toggleAttribute('data-open', sens);
     this.sensWrap.inert = !sens;
+  }
+
+  private showOff(row: Row, open: boolean): void {
+    row.off.toggleAttribute('data-open', open);
+    row.off.inert = !open;
   }
 
   /** A theme built around sound or typing says so when that reaction is off. */

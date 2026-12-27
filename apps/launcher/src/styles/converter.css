@@ -285,25 +285,13 @@
   flex: 1;
   min-width: 0;
 }
-.bgrow input[type='color'] {
+.bgrow .swatch {
+  flex: none;
   width: var(--hit);
   height: var(--hit);
-  padding: 2px;
-  border: 0;
-  border-radius: var(--r-md);
-  background: var(--bg);
-  box-shadow: 0 0 0 1px var(--line-strong);
 }
-.bgrow input.hex {
-  width: 84px;
-  height: var(--hit);
-  padding: 0 var(--sp-2);
-  text-align: right;
-  border: 0;
-  border-radius: var(--r-md);
-  background: var(--bg);
-  box-shadow: 0 0 0 1px var(--line-strong);
-  font-size: var(--fs-xs);
+.bgrow .swatch:disabled {
+  opacity: 0.45;
 }
 
 /* ---- export box ------------------------------------------------------------------------------- */
@@ -540,17 +528,13 @@
   white-space: normal;
 }
 
-/* the picker stands in the side column, so the picture it changes stays uncovered */
+/* the picker hangs under its swatch in the side column: the swatch and the picture stay uncovered */
 .c-side .colorpop {
-  top: auto;
+  top: anchor(bottom);
   right: var(--sp-2);
   bottom: calc(var(--statusbar-h) + var(--sp-2));
+  align-self: start;
+  max-height: calc(100% - var(--sp-2));
+  margin-top: var(--sp-2);
   position-try-fallbacks: none;
-  transform-origin: right bottom;
-}
-/* the long summary of "more" takes two lines */
-.style-scroll .disc {
-  height: auto;
-  min-height: var(--hit);
-  padding: var(--sp-1) 0;
 }

@@ -760,6 +760,21 @@ body[data-clean] .stagecol {
   padding: 0;
   transition: background-color var(--t-enter) var(--ease-out);
 }
+.scheme .swatch {
+  position: relative;
+}
+.swatch .ic {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  box-sizing: content-box;
+  width: 12px;
+  height: 12px;
+  padding: 2px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  color: var(--text);
+}
 .sets {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -928,9 +943,13 @@ body[data-clean] .stagecol {
   justify-content: space-between;
   gap: var(--sp-2);
 }
-.colorpop h3 {
+/* the same title wherever the picker stands, also inside a section with small caps headings */
+.colorpop header h3 {
   margin: 0;
+  color: var(--text);
   font-size: var(--fs-sm);
+  letter-spacing: normal;
+  text-transform: none;
 }
 .colorpop .sv {
   position: relative;

@@ -69,6 +69,14 @@ function diffZones(
   return Object.keys(out).length === 0 ? null : out;
 }
 
+/** JSON with the keys of every object sorted: equal values give equal text. */
+const canonical = (value: unknown): string | undefined =>
+  JSON.stringify(value, (_, v: unknown) =>
+    typeof v === 'object' && v !== null && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1)))
+      : v,
+  );
+
 /** The keys whose value differs (null = removed); null when none does. */
 function diffByKey<T>(
   base: Readonly<Record<string, T>> | undefined,
@@ -78,7 +86,7 @@ function diffByKey<T>(
   const b = next ?? {};
   const out: Record<string, T | null> = {};
   for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
-    if (JSON.stringify(a[key]) === JSON.stringify(b[key])) continue;
+    if (canonical(a[key]) === canonical(b[key])) continue;
     out[key] = b[key] ?? null;
   }
   return Object.keys(out).length === 0 ? null : out;

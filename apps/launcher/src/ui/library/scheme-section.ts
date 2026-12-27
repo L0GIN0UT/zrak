@@ -28,14 +28,14 @@ export interface SchemeActions {
 
 export class SchemeSection {
   readonly root = el('section', { class: 'sec scheme' });
-  private readonly swatch = el('button', { type: 'button', class: 'swatch' });
+  private readonly swatch = el('button', { type: 'button', class: 'swatch' }, icon('pencil'));
   private readonly sets = new SchemeSets((id) => this.pickSet(id));
   private readonly tones = new Map<SchemeTone, HTMLButtonElement>();
   private readonly reset = el(
     'button',
     { type: 'button', class: 'btn small quiet' },
     icon('refresh'),
-    t('sch.reset'),
+    t('sch.designed'),
   );
   private itemId: string | null = null;
   private choices: SchemeChoices = {};
@@ -86,7 +86,7 @@ export class SchemeSection {
       set,
       reset: main
         ? { label: t('sch.designed'), run: () => this.actions.setScheme(id, null) }
-        : { label: t('sch.auto'), run: () => set(null) },
+        : { label: t('common.reset'), run: () => set(null) },
       restore: () => this.actions.setScheme(id, before),
       ...(main
         ? {

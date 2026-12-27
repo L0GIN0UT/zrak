@@ -84,6 +84,7 @@ import {
   DEFAULT_SETTINGS,
   normalizeSettings,
   toggleReaction,
+  withReactionOff,
   withSensitivity,
   type ReactionRow,
 } from './model/settings-model';
@@ -656,8 +657,11 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       // The panel belongs to the selected theme: its switches change that theme only.
       toggleReaction: (row: ReactionRow) =>
         changeSettings((s) => toggleReaction(s, row, store.state.selectedId)),
+      switchReactionOff: (row: ReactionRow) => {
+        const id = store.state.selectedId;
+        if (id) changeSettings((s) => withReactionOff(s, row, id));
+      },
       setSensitivity: (v) => changeSettings((s) => withSensitivity(s, v, store.state.selectedId)),
-      openSettings: () => dispatch({ type: 'tab', tab: 'settings' }),
       cursors,
       setThemeCursor,
       enableCursors,

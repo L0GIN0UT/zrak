@@ -74,8 +74,11 @@ export class CursorSection {
     const shown = own ?? globalSet(s.settings.cursors, sets);
     if (sets.length === 0 || this.pictured === shown) return;
     this.pictured = shown;
-    void paintCursors(this.actions.cursors, shown, [[this.arrow, 'arrow']]).then((ok) => {
-      if (this.pictured === shown) this.arrow.hidden = !ok;
-    });
+    const isCurrent = (): boolean => this.pictured === shown;
+    void paintCursors(this.actions.cursors, shown, [[this.arrow, 'arrow']], isCurrent).then(
+      (ok) => {
+        if (isCurrent()) this.arrow.hidden = !ok;
+      },
+    );
   }
 }

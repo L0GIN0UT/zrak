@@ -122,7 +122,10 @@ export function shownColors(
   };
 }
 
-/** The choice with one tone set, or (null) back to automatic; `main` itself cannot be cleared. */
+/**
+ * The choice with one tone set, or (null) back to automatic; `main` itself cannot be cleared. The
+ * tones come out in the order the shell stores them, whatever order they were set in.
+ */
 export function withTone(
   choice: SchemeChoice | undefined,
   tone: SchemeTone,
@@ -131,7 +134,7 @@ export function withTone(
   const base: SchemeChoice = { ...(choice ?? { main: presetMain('carmine') }) };
   if (value !== null) base[tone] = value;
   else if (tone !== 'main') delete base[tone];
-  return matchingPreset(base) === 'carmine' ? null : base;
+  return matchingPreset(base) === 'carmine' ? null : parseSchemeChoice(base);
 }
 
 /** The map with a theme's choice replaced (null removes it). */
