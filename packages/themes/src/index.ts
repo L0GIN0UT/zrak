@@ -42,7 +42,5 @@ export { STATUE_SCRIPTS, statueTheme } from './statue';
 export type { StatueState } from './statue';
 export { SKULL_SCRIPTS, skullTheme } from './skull';
 export type { SkullState } from './skull';
-export { SPIDER_CHARSET, SPIDER_SCRIPTS, SpiderConstants, spiderTheme } from './spider';
-export type { SpiderState } from './spider';
 export { THEMES } from './registry';
 export type { ThemeEntry } from './registry';
