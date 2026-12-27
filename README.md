@@ -24,6 +24,14 @@ Privacy is a product feature:
 
 `eye`, `eye-photo`, `signal`, `swarm`, `skull`, `statue`, `rain`. A theme is plain data plus pure functions: it receives smoothed input values and draws character cells — no DOM, timers, clock, randomness or network.
 
+## Library, colours and cursors
+
+- **Library.** Themes are cards in a grid, with search, filters (All / Built-in / Mine) and sorting. The panel on the right shows the selected theme: a live preview, run in a window or as wallpaper, monitors and zones, sharing, the lock screen and the reactions. «Expand» enlarges the preview. Your own themes can be renamed (F2 or the pencil icon).
+- **Colour of built-in themes.** Scheme colour offers six ready sets (Carmine, Amber, Ice, Acid, Mono, Ultra) or any colour; black, white and greys stay. «Advanced» sets shadows, main tone, highlights and background separately. The scheme is saved per theme and used in the preview, windows, wallpaper, zones, setups and HTML export. It is not offered for `rain`, code themes and your own files.
+- **Colour of your own photos and videos.** The palette «Custom» takes dark, mid and light tones and a background. For «File colours» you can also set hue (−180…180°) and saturation (0…200 %).
+- **Reactions of your own themes.** Six switches turn on ready effects: the picture drifts after the cursor, clicks give glitches, bass pumps brightness, highs drive the bands, typing tears rows, and night makes it darker and colder. One strength control scales all of them. The link editor is under «Advanced: own links».
+- **Cursors.** Three cursor sets are drawn by the program (Glyph, Blade, Reticle) and tinted by the wallpaper colour. You can also load a downloaded cursor pack: a `.zip` archive or a folder with `.cur` / `.ani` files. Imported files are not handed to Windows as they are: Zrak decodes the pictures within strict limits and writes its own files. While a wallpaper runs, the cursors are replaced; when the last wallpaper stops or Zrak quits, your own cursors come back. Windows settings are not changed. Choose the set in Settings («Cursor look») or per theme in the panel.
+
 ## Install
 
 When a release is published: download `Zrak_<version>_x64-setup.exe` from the repository's Releases page and run it. It installs for the current user only (no administrator rights), the installer is available in English and Russian, and Zrak can be removed in Windows Settings, Apps; the data folder is deleted only if you tick the checkbox on the uninstall screen. A portable zip (`Zrak-<version>-portable-x64.zip`) is published next to it. Windows 10 or 11 is required; the WebView2 Runtime is downloaded by the installer if it is missing.
