@@ -756,6 +756,7 @@ const RU_THEME_NAMES: Readonly<Record<string, string>> = {
   swarm: 'Рой',
   statue: 'Статуя',
   skull: 'Череп',
+  spider: 'Паук',
 };
 
 /** What each theme is, one sentence. Only what the theme really does; no entry, no sentence. */
@@ -767,6 +768,7 @@ const RU_THEME_DESCRIPTIONS: Readonly<Record<string, string>> = {
   swarm: 'Стая частиц: летит за курсором и закручивается вокруг него.',
   statue: 'Мраморная голова следит за курсором, щелчок оставляет трещины.',
   skull: 'Череп поворачивается за курсором, челюсть клацает при щелчке.',
+  spider: 'Угловатая тварь с глазом крадётся за курсором и заражает поле, по которому идёт.',
 };
 
 /** Theme names, descriptions and per-reaction lines of one language, keyed by theme id. */
@@ -849,6 +851,14 @@ const RU_REACTION_TEXT: Readonly<
     typing: 'Зубы стучат в такт печати',
     time: 'Ночью холоднее и темнее, на закате теплее',
     load: 'Глаза жарче, дрожит челюсть',
+  },
+  spider: {
+    pointer: 'Паук ползёт за курсором',
+    click: 'Бросок к щелчку, вспышка заражения и помехи',
+    audio: 'Свечение пульсирует, на удары дёргаются лапы',
+    typing: 'Паук нервничает: шаг чаще, больше красных штрихов',
+    time: 'Ночью холоднее и темнее, на закате теплее',
+    load: 'Паук беспокойнее и быстрее',
   },
   rain: {
     pointer: 'Зонт: под курсором сухо',

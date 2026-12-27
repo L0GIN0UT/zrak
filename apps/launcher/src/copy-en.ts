@@ -689,6 +689,7 @@ export const enThemes: ThemeCopy = {
     swarm: 'Swarm',
     statue: 'Statue',
     skull: 'Skull',
+    spider: 'Spider',
   },
   descriptions: {
     'eye-photo': 'A red eye from a photograph: follows the cursor, tears into glitch on click.',
@@ -698,6 +699,7 @@ export const enThemes: ThemeCopy = {
     swarm: 'A flock of particles: chases the cursor and swirls around it.',
     statue: 'A marble head follows the cursor, a click leaves cracks.',
     skull: 'A skull turns to follow the cursor, the jaw snaps on click.',
+    spider: 'A spider of characters crawls after the cursor and infects the field it walks on.',
   },
   reactions: {
     eye: {
@@ -745,6 +747,14 @@ export const enThemes: ThemeCopy = {
       typing: 'The teeth chatter as you type',
       time: 'Colder and darker at night, warmer at dusk',
       load: 'Hotter eyes, the jaw trembles',
+    },
+    spider: {
+      pointer: 'The spider crawls after the cursor',
+      click: 'A lunge to the click, a burst of infection and glitch',
+      audio: 'The glow pulses, the legs twitch on beats',
+      typing: 'The spider gets nervous: quicker steps, more red strokes',
+      time: 'Colder and darker at night, warmer at dusk',
+      load: 'The spider gets restless and faster',
     },
     rain: {
       pointer: 'An umbrella: dry under the cursor',
