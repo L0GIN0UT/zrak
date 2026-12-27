@@ -8,7 +8,7 @@
 import type { FontSpec } from './atlas';
 import { createRenderer, type Renderer, type RendererOptions } from './renderer';
 import type { RawFrame } from './source';
-import { PRESETS } from './style';
+import { PRESETS, customPalette, shiftColor, type ColorMode } from './style';
 
 export interface GlCaseEnv {
   makeCanvas(width: number, height: number): HTMLCanvasElement | OffscreenCanvas;
@@ -120,6 +120,44 @@ function countCalls(gl: WebGL2RenderingContext): { count(): number } {
   return { count: () => n };
 }
 
+/** Cells of the test picture converted with the source preset and the given colour mode. */
+function cellsWith(env: GlCaseEnv, color: ColorMode): { glyphs: Uint16Array; colors: Uint8Array } {
+  const { renderer } = make(env, 640, 360, { style: { ...PRESETS.source, color } });
+  renderer.setSource(makeFrame(640, 360), { opaque: true });
+  renderer.draw(0);
+  const cells = renderer.readCells();
+  renderer.dispose();
+  return cells;
+}
+
+/**
+ * Same glyphs as the plain source mode, and every lit cell's colour equals the CPU `shiftColor` of
+ * the plain colour (3/255: the CPU side starts from the 8-bit rounded colour, and hue rotation
+ * with saturation 2 amplifies that half step, plus the rounding of the result).
+ */
+function checkShift(env: GlCaseEnv, hue: number, saturation: number): void {
+  const plain = cellsWith(env, { mode: 'source' });
+  const shifted = cellsWith(env, { mode: 'source', hue, saturation });
+  assertSame(shifted.glyphs, plain.glyphs, 'glyphs');
+  let lit = 0;
+  let changed = 0;
+  let worst = 0;
+  for (let i = 0; i < plain.glyphs.length; i++) {
+    if (plain.glyphs[i] === 0) continue;
+    lit++;
+    const [r, g, b] = [0, 1, 2].map((k) => (plain.colors[i * 3 + k] as number) / 255);
+    const expected = shiftColor(r as number, g as number, b as number, hue, saturation);
+    for (let k = 0; k < 3; k++) {
+      const actual = shifted.colors[i * 3 + k] as number;
+      worst = Math.max(worst, Math.abs(actual - (expected[k] as number) * 255));
+      if (actual !== plain.colors[i * 3 + k]) changed++;
+    }
+  }
+  assert(lit > 500, 'the frame is nearly empty');
+  assert(changed > lit / 2, 'the colours did not change');
+  assert(worst <= 3, `colour differs from shiftColor by ${worst.toFixed(2)}/255`);
+}
+
 const FX = { tear: 0.45, split: 0.6, scan: 0.35, seed: 3 } as const;
 
 const pause = (ms = 50): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -202,6 +240,67 @@ export const GL_CASES: readonly GlCase[] = [
         );
         renderer.dispose();
       }
+    },
+  },
+  {
+    name: 'source colour: hue 0 and saturation 1 are identical to the plain mode, also after a shift',
+    run(env) {
+      const { renderer } = make(env, 640, 360, { style: PRESETS.source });
+      renderer.setSource(makeFrame(640, 360), { opaque: true });
+      const plain = shot(renderer, 0);
+      renderer.setStyle({ color: { mode: 'source', hue: 90, saturation: 0.5 } });
+      assert(diff(shot(renderer, 0), plain) > 0, 'the shift had no effect');
+      renderer.setStyle({ color: { mode: 'source', hue: 0, saturation: 1 } });
+      assertSame(shot(renderer, 0), plain, 'pixels after returning to neutral');
+      // The shader maths itself (not only the skipped branch) is neutral near the identity.
+      renderer.setStyle({ color: { mode: 'source', saturation: 1.000001 } });
+      assertSame(shot(renderer, 0), plain, 'pixels through the shift maths');
+      renderer.dispose();
+    },
+  },
+  {
+    name: 'source colour: saturation 0 gives white cells with unchanged glyphs',
+    run(env) {
+      checkShift(env, 0, 0);
+    },
+  },
+  {
+    name: 'source colour: hue 120 matches shiftColor with unchanged glyphs',
+    run(env) {
+      checkShift(env, 120, 1);
+    },
+  },
+  {
+    name: 'source colour: hue -90 with saturation 2 matches shiftColor',
+    run(env) {
+      checkShift(env, -90, 2);
+    },
+  },
+  {
+    name: 'custom palette: cell colours stay between its three colours, glyphs as in mono',
+    run(env) {
+      const cells = (color: ColorMode): { glyphs: Uint16Array; colors: Uint8Array } => {
+        const { renderer } = make(env, 640, 360, { style: { ...PRESETS.mono, color } });
+        renderer.setSource(makeFrame(640, 360), { opaque: true });
+        renderer.draw(0);
+        const out = renderer.readCells();
+        renderer.dispose();
+        return out;
+      };
+      const white = cells(PRESETS.mono.color);
+      // Red rises and blue falls from dark to light, green is constant.
+      const custom = cells(customPalette([10, 200, 240], [130, 200, 120], [230, 200, 20]));
+      assertSame(custom.glyphs, white.glyphs, 'glyphs');
+      const seen = new Set<number>();
+      for (let i = 0; i < custom.glyphs.length; i++) {
+        if (custom.glyphs[i] === 0) continue;
+        const [r, g, b] = [0, 1, 2].map((k) => custom.colors[i * 3 + k] as number);
+        assert(g === 200, `green ${g} is not the palette's`);
+        assert(Math.abs((r as number) + (b as number) - 250) <= 1, `off the ramp: ${r},${b}`);
+        seen.add(r as number);
+      }
+      assert(seen.has(10) || seen.has(230), 'neither end colour appears');
+      assert(seen.size > 20, 'the palette does not blend');
     },
   },
   {

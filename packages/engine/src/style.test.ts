@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { buildRamp, uniqueGlyphs } from './ramp';
 import {
   CHARSETS,
+  customPalette,
+  shiftColor,
+  type ColorMode,
+  type RGB,
   DEFAULT_STYLE,
   DETAIL_LOCAL,
   DETAIL_THIN,
@@ -465,5 +469,98 @@ describe('background', () => {
     expect(normalizeStyle(JSON.parse(JSON.stringify(s)) as Partial<typeof s>).background).toEqual([
       28, 4, 8,
     ]);
+  });
+});
+
+describe('source colour shift', () => {
+  const close = (actual: number[], expected: number[]): void => {
+    actual.forEach((v, i) => expect(v).toBeCloseTo(expected[i] as number, 10));
+  };
+  const source = (color: unknown): unknown => normalizeStyle({ color: color as ColorMode }).color;
+
+  it('keeps the plain source object when hue and saturation are neutral', () => {
+    const plain = normalizeStyle({ color: { mode: 'source' } }).color;
+    expect(plain).toBe(PRESETS.source.color);
+    expect(source({ mode: 'source', hue: 0, saturation: 1 })).toBe(plain);
+    expect(source({ mode: 'source', hue: '90', saturation: Number.NaN })).toBe(plain);
+    expect(source({ mode: 'source', hue: Infinity, saturation: null })).toBe(plain);
+  });
+  it('clamps, fills the missing field and freezes', () => {
+    const s = source({ mode: 'source', hue: 720 });
+    expect(s).toEqual({ mode: 'source', hue: 180, saturation: 1 });
+    expect(Object.isFrozen(s)).toBe(true);
+    expect(source({ mode: 'source', hue: -999, saturation: 9 })).toEqual({
+      mode: 'source',
+      hue: -180,
+      saturation: 2,
+    });
+    expect(source({ mode: 'source', saturation: -1 })).toEqual({
+      mode: 'source',
+      hue: 0,
+      saturation: 0,
+    });
+  });
+  it('does not inherit the shift of the base style', () => {
+    const base = normalizeStyle({ color: { mode: 'source', hue: 90 } });
+    expect(normalizeStyle({ color: { mode: 'source' } }, base).color).toBe(PRESETS.source.color);
+    expect(normalizeStyle({ gamma: 2 }, base).color).toEqual(base.color);
+  });
+  it('is the identity at hue 0 and saturation 1', () => {
+    for (const c of [
+      [1, 0.4, 0.1],
+      [0.2, 1, 0.7],
+      [0.6, 0.3, 1],
+      [1, 1, 1],
+      [0, 0, 0],
+    ] as const) {
+      close(shiftColor(c[0], c[1], c[2], 0, 1), [...c]);
+    }
+  });
+  it('rotates the hue and keeps the brightest channel', () => {
+    close(shiftColor(1, 0, 0, 120, 1), [0, 1, 0]);
+    close(shiftColor(1, 0, 0, -120, 1), [0, 0, 1]);
+    close(shiftColor(1, 0.5, 0.25, 180, 1), [0.25, 0.75, 1]);
+    close(shiftColor(1, 0.5, 0.25, -180, 1), [0.25, 0.75, 1]);
+    for (let hue = -180; hue <= 180; hue += 15) {
+      expect(Math.max(...shiftColor(1, 0.5, 0.25, hue, 1.4))).toBeCloseTo(1, 10);
+    }
+  });
+  it('scales the saturation: 0 is neutral, above 1 is capped at full', () => {
+    close(shiftColor(1, 0.5, 0.25, 0, 0), [1, 1, 1]);
+    close(shiftColor(1, 0.5, 0.25, 77, 0), [1, 1, 1]);
+    close(shiftColor(1, 0.8, 0.6, 0, 2), [1, 0.6, 0.2]);
+    close(shiftColor(1, 0.5, 0.25, 0, 2), [1, 1 / 3, 0]);
+  });
+  it('leaves grey and black alone', () => {
+    close(shiftColor(1, 1, 1, 120, 2), [1, 1, 1]);
+    close(shiftColor(0, 0, 0, 120, 0), [0, 0, 0]);
+  });
+});
+
+describe('customPalette', () => {
+  it('builds three blended luminance-driven stops that survive normalisation', () => {
+    const color = customPalette([16, 24, 48], [62, 198, 224], [244, 244, 244]);
+    if (color.mode !== 'palette') throw new Error('mode');
+    expect(color.stops.map((s) => s.color)).toEqual([
+      [16, 24, 48],
+      [62, 198, 224],
+      [244, 244, 244],
+    ]);
+    expect(color.stops.map((s) => s.at)).toEqual([0.1, 0.5, 0.85]);
+    expect(color.blend).toBe(1);
+    expect(color.colorBy).toBe(0);
+    expect(Object.isFrozen(color.stops[0]?.color)).toBe(true);
+    expect(normalizeStyle({ ...PRESETS.mono, color }).color).toEqual(color);
+  });
+  it('clamps channels, turns garbage into white and leaves the input alone', () => {
+    const dark: [number, number, number] = [-5, 300, 10.6];
+    const color = customPalette(dark, 'red' as unknown as RGB, [Number.NaN, 0, 0]);
+    if (color.mode !== 'palette') throw new Error('mode');
+    expect(color.stops.map((s) => s.color)).toEqual([
+      [0, 255, 11],
+      [255, 255, 255],
+      [255, 0, 0],
+    ]);
+    expect(Object.isFrozen(dark)).toBe(false);
   });
 });

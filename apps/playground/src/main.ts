@@ -7,14 +7,18 @@ import {
   DEFAULT_EFFECTS,
   PRESETS,
   createRenderer,
+  customPalette,
   glitchBurstInto,
   loadFont,
   type CharsetName,
+  type ColorMode,
   type Effects,
   type FitMode,
   type GlitchBurst,
   type MutableEffects,
   type PresetName,
+  type PresetStyle,
+  type RGB,
   type Renderer,
 } from '@asci/engine';
 import {
@@ -98,10 +102,16 @@ async function decodeFile(file: File): Promise<ImageBitmap> {
   }
 }
 
-const hexRgb = (text: string): number[] | null =>
+const hexRgb = (text: string): RGB | null =>
   /^[0-9a-f]{6}$/i.test(text)
-    ? [0, 2, 4].map((i) => Number.parseInt(text.slice(i, i + 2), 16))
+    ? ([0, 2, 4].map((i) => Number.parseInt(text.slice(i, i + 2), 16)) as unknown as RGB)
     : null;
+
+/** ?pal=<rrggbb>,<rrggbb>,<rrggbb> (dark, mid, light); null when absent or not understood. */
+function paletteFromUrl(text: string | null): ColorMode | null {
+  const [dark, mid, light, ...extra] = (text ?? '').split(',').map(hexRgb);
+  return dark && mid && light && extra.length === 0 ? customPalette(dark, mid, light) : null;
+}
 
 /**
  * ?scheme=<preset id or rrggbb> recolours a theme; ?shadows=, ?highlights= and ?bg= (rrggbb)
@@ -245,9 +255,26 @@ async function start(
   await Promise.all(
     WEIGHTS.map((w) => loadFont({ family: FONT_FAMILY, weight: w }, CHARSETS.ascii)),
   );
-  let preset: PresetName = isPreset(params.get('preset'))
-    ? (params.get('preset') as PresetName)
-    : 'crimson';
+  // ?pal= recolours the mono preset (and starts on it); ?hue= and ?sat= shift the source preset.
+  const palParam = params.get('pal');
+  const palette = paletteFromUrl(palParam);
+  if (palParam !== null && !palette) fail('pal needs three colours: rrggbb,rrggbb,rrggbb');
+  const sourceColor: ColorMode = {
+    mode: 'source',
+    hue: num('hue') ?? 0,
+    saturation: num('sat') ?? 1,
+  };
+  const presetStyle = (name: PresetName): PresetStyle => {
+    if (name === 'source') return { ...PRESETS.source, color: sourceColor };
+    if (name === 'mono' && palette) return { ...PRESETS.mono, color: palette };
+    return PRESETS[name];
+  };
+  const requestedPreset = params.get('preset');
+  let preset: PresetName = palette
+    ? 'mono'
+    : isPreset(requestedPreset)
+      ? requestedPreset
+      : 'crimson';
   const fit: FitMode = params.get('fit') === 'contain' ? 'contain' : 'cover';
 
   const themeAspect = themeEntry?.theme.cellAspect;
@@ -259,7 +286,7 @@ async function start(
       rows,
       font: { family: FONT_FAMILY, weight },
       style: {
-        ...PRESETS[preset],
+        ...presetStyle(preset),
         ...overrides,
         charset: themed && themeEntry ? themeEntry.theme.charset : CHARSETS[charsetName],
         ...(themed && themeBackground ? { background: [...themeBackground] } : {}),
@@ -378,7 +405,7 @@ async function start(
     }
   };
   const setPreset = (name: PresetName): void => {
-    renderer.setStyle({ ...PRESETS[name], ...overrides });
+    renderer.setStyle({ ...presetStyle(name), ...overrides });
     preset = name;
   };
   const cycleCharset = (): void => {

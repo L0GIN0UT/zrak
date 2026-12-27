@@ -279,6 +279,8 @@ const CONVERT_UNIFORMS = [
   'uPalAt',
   'uPalCount',
   'uPalBlend',
+  'uHue',
+  'uSaturation',
 ] as const;
 
 // Texture units: 0 glyphs, 1 colours, 2 atlas (raster); 3 source, 4 LUT (convert); 5 raw upload;
@@ -970,6 +972,11 @@ export function createRenderer(
     gl.uniform1i(u.uPalCount as WebGLUniformLocation, n);
     gl.uniform1f(u.uPalBlend as WebGLUniformLocation, c.mode === 'palette' ? c.blend : 1);
     gl.uniform1f(u.uColorBy as WebGLUniformLocation, c.mode === 'palette' ? (c.colorBy ?? 0) : 0);
+    gl.uniform1f(u.uHue as WebGLUniformLocation, c.mode === 'source' ? (c.hue ?? 0) : 0);
+    gl.uniform1f(
+      u.uSaturation as WebGLUniformLocation,
+      c.mode === 'source' ? (c.saturation ?? 1) : 1,
+    );
     uniformsDirty = false;
   }
 

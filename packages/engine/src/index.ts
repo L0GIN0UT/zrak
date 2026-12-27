@@ -33,11 +33,13 @@ export {
   applyDetail,
   applyShoulder,
   bayerOffset,
+  customPalette,
   ditherBrightness,
   normalizeStyle,
   paletteCoord,
   samplePalette,
   saturationOf,
+  shiftColor,
   toneMap,
 } from './style';
 export type {

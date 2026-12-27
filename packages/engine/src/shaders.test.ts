@@ -15,6 +15,7 @@ import {
   DETAIL_COARSE_LOD,
   DETAIL_LOCAL,
   DETAIL_THIN,
+  HUE_SECTOR_DEGREES,
   LUMA_WEIGHTS,
   MAX_PALETTE_STOPS,
   PALETTE_EPS_AT,
@@ -62,6 +63,9 @@ describe('shader constants match their TypeScript counterparts', () => {
     expect(glslFloats('EPS_BLEND')).toEqual([PALETTE_EPS_BLEND]);
     expect(glslFloats('EPS_COLOR')).toEqual([COLOR_EPS]);
     expect(glslFloats('LUT_MAX')).toEqual([LUT_SIZE - 1]);
+  });
+  it('hue sector width', () => {
+    expect(glslFloats('HUE_SECTOR_DEGREES')).toEqual([HUE_SECTOR_DEGREES]);
   });
   it('Bayer matrix', () => {
     expect(glslFloats('BAYER')).toEqual([...BAYER_4X4]);

@@ -34,6 +34,10 @@ export type ColorMode =
   | {
       /** Cell colour from the source, normalised so its brightest channel is 1 (hue kept). */
       readonly mode: 'source';
+      /** Hue rotation in degrees, -180..180 (default 0 = as in the source). See `shiftColor`. */
+      readonly hue?: number;
+      /** Saturation multiplier, 0..2 (default 1 = as in the source; 0 = white cells). */
+      readonly saturation?: number;
     };
 
 export interface Style {
@@ -93,6 +97,12 @@ export const SRGB = {
   cutoff: 0.0031308,
 } as const;
 
+/** Degrees of one of the six HSV hue sectors. */
+export const HUE_SECTOR_DEGREES = 60;
+
+/** Palette positions of the dark, mid and light colours of `customPalette`. */
+const CUSTOM_PALETTE_AT = [0.1, 0.5, 0.85] as const;
+
 /** Epsilons guarding the palette divisions; shared with the GLSL palette(). */
 export const PALETTE_EPS_AT = 1e-5;
 export const PALETTE_EPS_BLEND = 1e-4;
@@ -146,6 +156,8 @@ export const STYLE_LIMITS = {
   dither: [0, 1],
   blend: [0, 1],
   colorBy: [0, 1],
+  hue: [-180, 180],
+  saturation: [0, 2],
 } as const;
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
@@ -198,7 +210,7 @@ function colorBy(v: unknown, fallback: number): number {
   return num(v, STYLE_LIMITS.colorBy, fallback);
 }
 
-function normalizeBackground(v: unknown, base: RGB): RGB {
+function normalizeRgb(v: unknown, base: RGB): RGB {
   if (!Array.isArray(v) || v.length < 3) return base;
   return [0, 1, 2].map((k) => Math.round(num(v[k], [0, 255], base[k] ?? 0))) as unknown as RGB;
 }
@@ -206,7 +218,12 @@ function normalizeBackground(v: unknown, base: RGB): RGB {
 function normalizeColor(c: unknown, base: ColorMode): ColorMode {
   if (typeof c !== 'object' || c === null) return base;
   const mode = (c as { mode?: unknown }).mode;
-  if (mode === 'source') return SOURCE_COLOR;
+  if (mode === 'source') {
+    const s = c as { hue?: unknown; saturation?: unknown };
+    const hue = num(s.hue, STYLE_LIMITS.hue, 0);
+    const saturation = num(s.saturation, STYLE_LIMITS.saturation, 1);
+    return hue === 0 && saturation === 1 ? SOURCE_COLOR : { mode, hue, saturation };
+  }
   if (mode === 'palette') {
     const p = c as { stops?: unknown; blend?: unknown; colorBy?: unknown };
     const baseStops = base.mode === 'palette' ? base.stops : WHITE_PALETTE_STOPS;
@@ -236,6 +253,24 @@ function normalizeColor(c: unknown, base: ColorMode): ColorMode {
 }
 
 /**
+ * A three-colour palette from dark to light, driven by luminance only. Spread it over a preset:
+ * `{ ...PRESETS.mono, color: customPalette(dark, mid, light) }`. Channels are rounded and clamped
+ * to 0..255; a colour or channel that is not a number becomes white.
+ */
+export function customPalette(dark: RGB, mid: RGB, light: RGB): ColorMode {
+  const white: RGB = [255, 255, 255];
+  return deepFreeze<ColorMode>({
+    mode: 'palette',
+    stops: [dark, mid, light].map((color, i) => ({
+      at: CUSTOM_PALETTE_AT[i] as number,
+      color: normalizeRgb(color, [...white]),
+    })),
+    blend: 1,
+    colorBy: 0,
+  });
+}
+
+/**
  * Applies `patch` on top of `base` and clamps every field to its legal range. Invalid
  * values (NaN, wrong type, empty charset) keep the base value. Pure; returns a new, deeply
  * frozen object.
@@ -256,7 +291,7 @@ export function normalizeStyle(patch: Partial<Style>, base: Style = DEFAULT_STYL
     dither: num(patch.dither, STYLE_LIMITS.dither, base.dither),
     invert: typeof patch.invert === 'boolean' ? patch.invert : base.invert,
     color: patch.color === undefined ? base.color : normalizeColor(patch.color, base.color),
-    background: normalizeBackground(patch.background, base.background),
+    background: normalizeRgb(patch.background, base.background),
   });
 }
 
@@ -347,6 +382,35 @@ export function ditherBrightness(
 export function saturationOf(r: number, g: number, b: number): number {
   const mx = Math.max(r, g, b);
   return (mx - Math.min(r, g, b)) / Math.max(mx, COLOR_EPS);
+}
+
+/**
+ * Rotates the hue of an encoded colour (channels 0..1) by `hue` degrees and multiplies its HSV
+ * saturation by `saturation` (capped at full). The brightest channel is unchanged, so a source
+ * cell stays normalised to 1. Mirrors the GLSL `shiftColor()`.
+ */
+export function shiftColor(
+  r: number,
+  g: number,
+  b: number,
+  hue: number,
+  saturation: number,
+): [number, number, number] {
+  const mx = Math.max(r, g, b);
+  const chroma = mx - Math.min(r, g, b);
+  let sector = 0; // grey: no hue
+  if (chroma > 0) {
+    if (mx === r) sector = (g - b) / chroma;
+    else if (mx === g) sector = (b - r) / chroma + 2;
+    else sector = (r - g) / chroma + 4;
+  }
+  sector += hue / HUE_SECTOR_DEGREES;
+  const amount = mx * Math.min((chroma / Math.max(mx, COLOR_EPS)) * saturation, 1);
+  const channel = (n: number): number => {
+    const k = (((n + sector) % 6) + 6) % 6;
+    return mx - amount * clamp(Math.min(k, 4 - k), 0, 1);
+  };
+  return [channel(5), channel(3), channel(1)];
 }
 
 /**

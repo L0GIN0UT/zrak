@@ -5,6 +5,7 @@ import {
   DETAIL_COARSE_LOD,
   DETAIL_LOCAL,
   DETAIL_THIN,
+  HUE_SECTOR_DEGREES,
   LUMA_WEIGHTS,
   MAX_PALETTE_STOPS,
   PALETTE_EPS_AT,
@@ -256,6 +257,8 @@ uniform vec3 uPalColor[${MAX_PALETTE_STOPS}];
 uniform float uPalAt[${MAX_PALETTE_STOPS}];
 uniform int uPalCount;
 uniform float uPalBlend;
+uniform float uHue;          // source mode: hue rotation in degrees
+uniform float uSaturation;   // source mode: saturation multiplier
 
 layout(location = 0) out uvec4 outGlyph;
 layout(location = 1) out vec4 outColor;
@@ -276,6 +279,7 @@ const float EPS_AT = ${glslFloat(PALETTE_EPS_AT)};
 const float EPS_BLEND = ${glslFloat(PALETTE_EPS_BLEND)};
 const float EPS_COLOR = ${glslFloat(COLOR_EPS)};
 const float LUT_MAX = ${glslFloat(LUT_SIZE - 1)};
+const float HUE_SECTOR_DEGREES = ${glslFloat(HUE_SECTOR_DEGREES)};
 const int BAYER[16] = int[16](${BAYER_4X4.join(', ')});
 
 vec3 encode(vec3 x) {
@@ -314,6 +318,22 @@ vec3 palette(float t) {
     }
   }
   return uPalColor[uPalCount - 1];
+}
+
+// Hue rotation and saturation scale with the brightest channel kept; mirrors shiftColor().
+vec3 shiftColor(vec3 c, float hue, float saturation) {
+  float mx = max(c.r, max(c.g, c.b));
+  float chroma = mx - min(c.r, min(c.g, c.b));
+  float sector = 0.0; // grey: no hue
+  if (chroma > 0.0) {
+    if (mx == c.r) sector = (c.g - c.b) / chroma;
+    else if (mx == c.g) sector = (c.b - c.r) / chroma + 2.0;
+    else sector = (c.r - c.g) / chroma + 4.0;
+  }
+  sector += hue / HUE_SECTOR_DEGREES;
+  float amount = mx * min(chroma / max(mx, EPS_COLOR) * saturation, 1.0);
+  vec3 k = mod(vec3(5.0, 3.0, 1.0) + sector, 6.0);
+  return mx - amount * clamp(min(k, 4.0 - k), 0.0, 1.0);
 }
 
 void main() {
@@ -375,6 +395,8 @@ void main() {
     // Hue only: the brightest channel is 1, glyph density carries the brightness.
     col = encode(lin);
     col /= max(max(col.r, max(col.g, col.b)), EPS_COLOR);
+    // Skipped when neutral, so the unshifted look is exact.
+    if (uHue != 0.0 || uSaturation != 1.0) col = shiftColor(col, uHue, uSaturation);
   }
   outColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
