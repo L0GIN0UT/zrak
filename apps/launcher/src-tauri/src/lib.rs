@@ -12,6 +12,7 @@ mod cli;
 mod commands;
 #[cfg(feature = "spike")]
 mod convert_check;
+mod cursors;
 mod diag;
 mod disk;
 mod export;
@@ -107,6 +108,14 @@ pub fn run() {
         }
     }
     #[cfg(feature = "spike")]
+    if let Some(out) = &cli.cursor_sheet {
+        // Drawn and written before anything of the app starts.
+        match player::temp_path(out, "png").and_then(|o| cursors::check::write_sheet(&o)) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => fail(1, &e),
+        }
+    }
+    #[cfg(feature = "spike")]
     let player_marker = cli
         .player_marker
         .as_deref()
@@ -173,6 +182,10 @@ pub fn run() {
         commands::autostart_fast_get,
         commands::autostart_fast_set,
         commands::accent_report,
+        cursors::commands::cursor_sets,
+        cursors::commands::cursor_preview,
+        cursors::commands::cursor_settings_set,
+        cursors::commands::theme_cursor_set,
         commands::lockscreen_state,
         commands::lockscreen_set,
         commands::lockscreen_restore,
@@ -210,6 +223,7 @@ pub fn run() {
         own::own_list,
         own::own_add,
         own::own_relink,
+        own::own_rename,
         own::own_remove,
         own::own_undo_remove,
         own::own_style_set,
@@ -272,6 +286,10 @@ pub fn run() {
         commands::autostart_fast_get,
         commands::autostart_fast_set,
         commands::accent_report,
+        cursors::commands::cursor_sets,
+        cursors::commands::cursor_preview,
+        cursors::commands::cursor_settings_set,
+        cursors::commands::theme_cursor_set,
         commands::lockscreen_state,
         commands::lockscreen_set,
         commands::lockscreen_restore,
@@ -309,6 +327,7 @@ pub fn run() {
         own::own_list,
         own::own_add,
         own::own_relink,
+        own::own_rename,
         own::own_remove,
         own::own_undo_remove,
         own::own_style_set,
@@ -422,6 +441,20 @@ pub fn run() {
                 accent_sync.resume(settings.system_accent, settings.system_selection);
             }
             app.manage(accent_sync);
+            // Cursors left changed by a run that could not put them back are restored by the
+            // cursor thread as it starts.
+            let cursor_dir = if selftest || is_player {
+                None
+            } else {
+                app.path()
+                    .app_local_data_dir()
+                    .ok()
+                    .map(|d| d.join("cursors"))
+            };
+            app.manage(cursors::sync::CursorSync::new(
+                cursor_dir,
+                cursors::sync::Config::of(&settings),
+            ));
             app.state::<ffmpeg::FfmpegManager>().set_configured(
                 settings
                     .ffmpeg_path

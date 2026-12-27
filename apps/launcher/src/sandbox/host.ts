@@ -27,8 +27,6 @@ export interface SceneFailure {
 }
 
 export interface SandboxOptions {
-  /** The frame is added here (it is invisible and takes no room). */
-  parent: HTMLElement;
   /** What the manifest declares: the only inputs the scene is given. */
   reacts: readonly ThemeReaction[];
   url?: string;
@@ -86,7 +84,8 @@ export class SandboxScene {
       this.watchdog.arm('create', this.now());
       this.timer = setInterval(this.check, CHECK_EVERY_MS);
       frame.src = this.opts.url ?? SANDBOX_URL;
-      this.opts.parent.append(frame);
+      // On the body, never inside a picture that the page moves: a moved frame reloads.
+      document.body.append(frame);
     });
   }
 

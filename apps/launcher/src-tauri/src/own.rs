@@ -457,6 +457,34 @@ pub async fn own_relink(
     .map_err(|e| media::err("internal", e))?
 }
 
+/// Gives a card another name; the file on disk keeps its own.
+#[tauri::command]
+pub fn own_rename(
+    store: State<'_, SettingsStore>,
+    id: String,
+    name: String,
+) -> CmdResult<Vec<OwnView>> {
+    let name = clean_name(&name)?;
+    store.update(|s| {
+        if let Some(e) = s.own.iter_mut().find(|e| e.id == id) {
+            e.name = name;
+        }
+    })?;
+    Ok(views(&store))
+}
+
+/// A card name typed by the user: trimmed, not empty, one line, not too long.
+fn clean_name(name: &str) -> CmdResult<String> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_NAME_CHARS
+        || name.chars().any(char::is_control)
+    {
+        return Err("an own theme has a bad name".into());
+    }
+    Ok(name.to_owned())
+}
+
 #[tauri::command]
 pub fn own_remove(
     store: State<'_, SettingsStore>,
@@ -756,6 +784,14 @@ mod tests {
             code: None,
             audio: None,
         }
+    }
+
+    #[test]
+    fn a_typed_name_is_trimmed_and_checked() {
+        assert!(matches!(clean_name("  Sea  "), Ok(n) if n == "Sea"));
+        assert!(clean_name("   ").is_err());
+        assert!(clean_name("two\nlines").is_err());
+        assert!(clean_name(&"a".repeat(MAX_NAME_CHARS + 1)).is_err());
     }
 
     #[test]

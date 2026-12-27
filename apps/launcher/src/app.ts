@@ -37,6 +37,7 @@ import {
   ownRelink,
   ownLinksSet,
   ownRemove,
+  ownRename,
   ownStyleSet,
   ownUndoRemove,
   type LaunchInfo,
@@ -77,7 +78,6 @@ import {
   type ReactionRow,
 } from './model/settings-model';
 import {
-  drawerOpen,
   effRuns,
   hasWallpaper,
   initialState,
@@ -102,7 +102,7 @@ import {
 import { byId, isTyping } from './ui/dom';
 import { installSprite } from './ui/icons';
 import { fadeIn } from './ui/motion';
-import { LibraryView } from './ui/library';
+import { LibraryView } from './ui/library/view';
 import type { ConverterBackend } from './convert/backend';
 import { ConverterView } from './ui/converter/view';
 import { SettingsView } from './ui/pages';
@@ -148,7 +148,6 @@ const SAVE_DELAY_MS = 200;
 const NOTICE_DONE_MS = 4000;
 const NOTICE_PROBLEM_MS = 8000;
 const NOTICE_RECHECK_MS = 2000;
-const NARROW_QUERY = '(max-width: 1100px)';
 
 function themeItems(): ThemeItem[] {
   return Object.entries(THEMES).map(([id, entry]) => ({
@@ -269,10 +268,16 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     if (monitor === null || !cfg) return;
     setZones(monitor, moveDivider(cfg, index, value), true);
   };
+  /** A theme whose file is gone cannot be started or put into a zone; says so. */
+  const refuseMissing = (id: string): boolean => {
+    const missing = store.state.themes.find((i) => i.id === id)?.own?.missing === true;
+    if (missing) dispatch({ type: 'notice', text: t('own.missing.title') });
+    return missing;
+  };
   const zoneAssign = (zone: number, themeId: string): void => {
     const monitor = zoneMonitor(store.state);
     const cfg = monitor === null ? undefined : zonesOf(monitor);
-    if (monitor === null || !cfg) return;
+    if (monitor === null || !cfg || refuseMissing(themeId)) return;
     setZones(monitor, assignZone(cfg, zone, themeId));
     dispatch({ type: 'zone-select', zone });
   };
@@ -288,7 +293,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   const runWindow = (): void => {
     const s = store.state;
     const id = s.selectedId;
-    if (!id || s.attaching) return;
+    if (!id || s.attaching || refuseMissing(id)) return;
     const before = s.runs;
     dispatch({ type: 'start-window', themeId: id });
     themeStartWindow(id, nameOf(id))
@@ -303,7 +308,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   const runWallpaper = (): void => {
     const s = store.state;
     const id = s.selectedId;
-    if (!id || s.attaching) return;
+    if (!id || s.attaching || refuseMissing(id)) return;
     const monitors = targetMonitors(s);
     // A monitor with a stored layout takes the theme into a zone (the selected one on a single
     // monitor) and, when its wallpaper already runs, follows live without a new window.
@@ -458,6 +463,9 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       })
       .catch(fail);
   };
+  const renameOwn = (id: string, name: string): void => {
+    ownRename(id, name).then(applyOwn).catch(fail);
+  };
   const relinkOwn = (id: string): void => {
     void ownRelink(id, ownLabels)
       .then(async (view) => {
@@ -565,18 +573,17 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       zoneMove,
       zoneClear,
       zoneAssign,
-      // The drawer belongs to the selected theme: its switches change that theme only.
+      // The panel belongs to the selected theme: its switches change that theme only.
       toggleReaction: (row: ReactionRow) =>
         changeSettings((s) => toggleReaction(s, row, store.state.selectedId)),
       setSensitivity: (v) => changeSettings((s) => withSensitivity(s, v, store.state.selectedId)),
-      setPause: (on) => changeSettings((s) => ({ ...s, pauseFullscreen: on })),
       openSettings: () => dispatch({ type: 'tab', tab: 'settings' }),
-      dismissFailure: (themeId) => dispatch({ type: 'dismiss-failure', themeId }),
       themeError: fail,
       addOwn,
       removeOwn,
       undoRemoveOwn,
       relinkOwn,
+      renameOwn,
       shareSetup: setupFlow.share,
       setLockScreen: (id) => setLockScreen(id),
       clearLockScreen: () => restoreLock(),
@@ -643,7 +650,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     void saveNow()
       .then(() => {
         sessionStorage.setItem(RESUME_TAB_KEY, resume);
-        library.stashThumbs(); // the list keeps its stills across the reload
+        library.stash(); // the library keeps its stills and its place across the reload
         // The old language fades out, the new one fades in: no reload is seen.
         document.body.classList.add('lang-out');
         setTimeout(() => location.reload(), 150);
@@ -687,9 +694,9 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   let pagePaused = false;
   const pages = { library: library.root, converter: converter.root, settings: settings.root };
   const render = (s: AppState, prev: AppState | null): void => {
-    const layoutChange =
-      prev !== null && (s.clean !== prev.clean || drawerOpen(s) !== drawerOpen(prev));
-    if (layoutChange) library.captureLayout(s.clean && !prev?.clean); // before the DOM changes
+    if (prev !== null && (s.clean !== prev.clean || s.view !== prev.view)) {
+      library.captureLayout(s); // before the DOM changes
+    }
     applyBodyState(s);
     library.root.hidden = s.tab !== 'library';
     converter.root.hidden = s.tab !== 'converter';
@@ -804,16 +811,13 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     converter.setActive(store.state.tab === 'converter' && !paused);
   });
 
-  // ---- layout ----------------------------------------------------------------------------------
-
-  const narrow = matchMedia(NARROW_QUERY);
-  narrow.addEventListener('change', () => dispatch({ type: 'narrow', value: narrow.matches }));
-  dispatch({ type: 'narrow', value: narrow.matches });
-
   // ---- keyboard --------------------------------------------------------------------------------
 
   const openSearch = (): void => {
-    dispatch({ type: 'search-open' });
+    if (store.state.view === 'expanded' || store.state.clean) {
+      dispatch({ type: 'view', view: 'grid', instant: true });
+      dispatch({ type: 'clean', on: false, instant: true });
+    }
     library.focusSearch();
   };
 
@@ -858,32 +862,39 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
         e.code,
       )
     ) {
-      library.hidePeek();
+      library.hideLive();
     }
     if (e.code === 'Escape') {
       const target = escTarget({
         dialogOpen: false,
         menuOpen: false, // a native list closes itself before the key reaches the page
         peekOpen: s.peekId !== null,
-        searchFocused: document.activeElement === library.search,
-        searchValue: library.search.value,
+        searchFocused: document.activeElement === library.searchInput,
+        searchValue: library.searchInput.value,
+        exporting: s.tab === 'library' && converter.busy,
         clean: s.clean && s.tab === 'library',
+        expanded: s.view === 'expanded' && s.tab === 'library',
       });
       switch (target) {
         case 'peek':
-          library.hidePeek();
+          library.hideLive();
           break;
         case 'search-clear':
-          library.search.value = '';
           dispatch({ type: 'query', value: '' });
           break;
         case 'search-blur':
-          library.search.blur();
-          dispatch({ type: 'search-close' });
           library.focusSelected();
           break;
+        case 'export':
+          // The converter asks before it cancels: show the question where the export is.
+          dispatch({ type: 'tab', tab: 'converter' });
+          converter.handleKey(e);
+          break;
         case 'clean':
-          dispatch({ type: 'clean', on: false });
+          dispatch({ type: 'clean', on: false, instant: true });
+          break;
+        case 'collapse':
+          dispatch({ type: 'view', view: 'grid', instant: true });
           break;
         default:
           return;
@@ -901,17 +912,30 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       openSearch();
     } else if (e.ctrlKey && !e.altKey && !e.shiftKey && e.code === 'BracketRight') {
       e.preventDefault();
-      dispatch({ type: 'drawer-toggle' });
+      const view = s.view === 'grid' ? 'expanded' : 'grid';
+      dispatch({ type: 'view', view, instant: true });
     } else if (plain && !e.shiftKey && e.code === 'KeyF' && !isTyping(e.target)) {
       e.preventDefault();
-      dispatch({ type: 'clean', on: !s.clean });
-    } else if (plain && e.code === 'Enter' && !e.repeat) {
-      const target = e.target as HTMLElement;
-      const inList = target === document.body || target.closest('.item') !== null;
-      if (!inList || s.attaching) return;
+      dispatch({ type: 'clean', on: !s.clean, instant: true });
+    } else if (plain && e.code === 'F6') {
       e.preventDefault();
-      if (e.shiftKey) runWallpaper();
-      else runWindow();
+      library.switchPane();
+    } else if (plain && (e.code === 'Delete' || e.code === 'F2') && !isTyping(e.target)) {
+      // Once per press, and only while the panel that shows the result is on screen.
+      if (e.repeat || s.clean) return;
+      const id = library.targetId;
+      if (!id || !s.themes.some((i) => i.id === id && i.own)) return;
+      e.preventDefault();
+      if (e.code === 'Delete') removeOwn(id);
+      else {
+        dispatch({ type: 'select', id });
+        library.rename();
+      }
+    } else if (plain && e.shiftKey && e.code === 'Enter' && !e.repeat) {
+      // On a card the grid handles it; with nothing focused it means the selected theme.
+      if (e.target !== document.body || s.attaching) return;
+      e.preventDefault();
+      runWallpaper();
     }
   });
 
@@ -952,6 +976,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
   }
   const notices = [requested.notice, info.notice].filter((n): n is string => !!n);
   if (notices.length > 0) dispatch({ type: 'notice', text: notices.join(' · ') });
+  library.restore();
 
   void startup.refresh();
   void lockModel.refresh();
@@ -1000,7 +1025,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
 
   if (info.selftest) {
     setTimeout(() => {
-      const listed = document.querySelectorAll('.list-scroll .item').length;
+      const listed = document.querySelectorAll('.lib .card').length;
       void probeCommands(listed)
         .then(reportProbe)
         .catch((err: unknown) => console.error(err));

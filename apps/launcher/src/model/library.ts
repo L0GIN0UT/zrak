@@ -1,4 +1,4 @@
-/** The theme list: search, filtering, selection moves. Pure. */
+/** The theme grid: filtering, sorting, keyboard movement, name splitting. Pure. */
 import type { ThemeReactionId } from '../copy';
 import type { CodeMeta, OwnStyle } from './own';
 import type { ReactionLink } from './reactions';
@@ -20,7 +20,7 @@ export interface ThemeItem {
   };
 }
 
-/** The order reactions are listed in (the drawer, the strip). */
+/** The order reactions are listed in (the panel). */
 export const REACTION_ORDER: readonly ThemeReactionId[] = [
   'pointer',
   'click',
@@ -30,67 +30,122 @@ export const REACTION_ORDER: readonly ThemeReactionId[] = [
   'load',
 ];
 
-/** The reactions a theme declares, in list order: the only drawer groups it gets. */
+/** The reactions a theme declares, in list order: the only rows the panel gets for it. */
 export function declaredReactions(item: Pick<ThemeItem, 'reacts'> | null): ThemeReactionId[] {
   return item ? REACTION_ORDER.filter((r) => item.reacts.includes(r)) : [];
 }
 
-/** The search field is visible at once from this many items on (or after Ctrl F). */
-export const SEARCH_FROM = 9;
+export const FILTERS = ['all', 'builtin', 'own'] as const;
+export type LibraryFilter = (typeof FILTERS)[number];
+
+export const SORTS = ['recent', 'name', 'running'] as const;
+export type SortKey = (typeof SORTS)[number];
 
 const norm = (s: string): string => s.toLocaleLowerCase('ru').trim();
 
-/** Items whose name contains the query (case-insensitive, whitespace trimmed). */
-export function filterItems(items: readonly ThemeItem[], query: string): ThemeItem[] {
+/** Items of the chosen kind whose name or id contains the query (case-insensitive, trimmed). */
+export function filterItems(
+  items: readonly ThemeItem[],
+  query: string,
+  filter: LibraryFilter = 'all',
+): ThemeItem[] {
   const q = norm(query);
-  if (q === '') return [...items];
-  return items.filter((i) => norm(i.name).includes(q) || norm(i.id).includes(q));
+  return items.filter(
+    (i) =>
+      (filter === 'all' || (filter === 'own') === (i.own !== undefined)) &&
+      (q === '' || norm(i.name).includes(q) || norm(i.id).includes(q)),
+  );
 }
 
-export function searchVisible(itemCount: number, searchOpen: boolean): boolean {
-  return itemCount >= SEARCH_FROM || searchOpen;
+export function countKinds(items: readonly ThemeItem[]): Record<LibraryFilter, number> {
+  const own = items.filter((i) => i.own !== undefined).length;
+  return { all: items.length, builtin: items.length - own, own };
 }
-
-export type Move = 'up' | 'down' | 'home' | 'end';
 
 /**
- * The id selected after a list key. With nothing (or something hidden) selected, "down" and "home"
- * pick the first visible item and "up" and "end" the last. Stays inside the list (no wrap).
+ * `recent`: the user's own files, the last added first, then the built-in themes in their own
+ * order. `running`: what runs now first, the rest as in `recent`.
  */
-export function moveSelection(
-  visible: readonly ThemeItem[],
-  selectedId: string | null,
-  move: Move,
-): string | null {
-  if (visible.length === 0) return null;
-  const at = visible.findIndex((i) => i.id === selectedId);
-  const last = visible.length - 1;
-  let next: number;
-  switch (move) {
-    case 'home':
-      next = 0;
-      break;
-    case 'end':
-      next = last;
-      break;
-    case 'down':
-      next = at < 0 ? 0 : Math.min(last, at + 1);
-      break;
-    case 'up':
-      next = at < 0 ? last : Math.max(0, at - 1);
-      break;
+export function sortItems(
+  items: readonly ThemeItem[],
+  sort: SortKey,
+  running: ReadonlySet<string>,
+): ThemeItem[] {
+  if (sort === 'name') {
+    return [...items].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   }
-  return (visible[next] as ThemeItem).id;
+  const recent = [
+    ...items.filter((i) => i.own !== undefined).reverse(),
+    ...items.filter((i) => i.own === undefined),
+  ];
+  if (sort === 'recent') return recent;
+  return [...recent.filter((i) => running.has(i.id)), ...recent.filter((i) => !running.has(i.id))];
+}
+
+export type GridMove = 'left' | 'right' | 'up' | 'down' | 'home' | 'end' | 'page-up' | 'page-down';
+
+/**
+ * The index focused after a key in a grid of `count` cards, `columns` wide, `pageRows` rows to a
+ * screen. No wrapping; going down onto a shorter last row lands on the last card.
+ */
+export function gridMove(
+  at: number,
+  move: GridMove,
+  columns: number,
+  count: number,
+  pageRows: number,
+): number {
+  if (count <= 0) return -1;
+  const last = count - 1;
+  const cols = Math.max(1, columns);
+  const down = (rows: number): number => {
+    let next = at;
+    for (let i = 0; i < rows; i++) {
+      if (next + cols <= last) next += cols;
+      else if (Math.floor(next / cols) < Math.floor(last / cols)) next = last;
+    }
+    return next;
+  };
+  const up = (rows: number): number => at - cols * Math.min(rows, Math.floor(at / cols));
+  switch (move) {
+    case 'left':
+      return Math.max(0, at - 1);
+    case 'right':
+      return Math.min(last, at + 1);
+    case 'up':
+      return up(1);
+    case 'down':
+      return down(1);
+    case 'page-up':
+      return up(Math.max(1, pageRows));
+    case 'page-down':
+      return down(Math.max(1, pageRows));
+    case 'home':
+      return 0;
+    case 'end':
+      return last;
+  }
+}
+
+/** Names longer than this keep their last `NAME_TAIL` characters visible when cut. */
+const NAME_SPLIT_FROM = 14;
+const NAME_TAIL = 8;
+
+/** A name as two parts: the head may be cut with an ellipsis, the tail always shows. */
+export function splitName(name: string): [string, string] {
+  const chars = Array.from(name);
+  if (chars.length <= NAME_SPLIT_FROM) return [name, ''];
+  return [chars.slice(0, -NAME_TAIL).join(''), chars.slice(-NAME_TAIL).join('')];
 }
 
 /**
- * The selection to keep after the visible list changed: the same item if still visible, else the
- * first visible one, else none.
+ * The selection to keep after the list changed: the same item if it is still there, else the
+ * first of `items`, else none.
  */
 export function reconcileSelection(
-  visible: readonly ThemeItem[],
+  items: readonly ThemeItem[],
   selectedId: string | null,
 ): string | null {
-  if (selectedId !== null && visible.some((i) => i.id === selectedId)) return selectedId;
-  return visible[0]?.id ?? null;
+  if (selectedId !== null && items.some((i) => i.id === selectedId)) return selectedId;
+  return items[0]?.id ?? null;
 }

@@ -42,6 +42,9 @@ pub struct Cli {
     pub make_player_from: Option<PathBuf>,
     /// `--player-marker <json>`: a player reports what it is running there (spike builds only).
     pub player_marker: Option<PathBuf>,
+    /// `--cursor-sheet <png>`: write a picture of all cursor sets and exit (spike builds only; the
+    /// file lives in the temp folder).
+    pub cursor_sheet: Option<PathBuf>,
     /// `--no-load`: never read the CPU / GPU load; themes then get no load value.
     pub no_load: bool,
     /// `--quit-running`: ask the running copy of this program to quit the normal way (wallpapers
@@ -90,6 +93,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
                 cli.make_player_from = Some(path_arg("--make-player-from", &mut it)?);
             }
             "--player-marker" => cli.player_marker = Some(path_arg("--player-marker", &mut it)?),
+            "--cursor-sheet" => cli.cursor_sheet = Some(path_arg("--cursor-sheet", &mut it)?),
             "--wallpaper" => cli.wallpaper = true,
             "--autostart" => cli.autostart = true,
             "--debug-marker" => cli.debug_marker = true,

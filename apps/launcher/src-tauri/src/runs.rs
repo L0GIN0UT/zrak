@@ -272,8 +272,8 @@ pub fn notify(app: &AppHandle) {
     accent_runs_changed(app);
 }
 
-/// The Windows accent colour follows the wallpapers: when the last one is gone the user's colours
-/// come back, a moment later so that swapping one wallpaper for another does not flash them.
+/// The Windows accent colour and the cursor set follow the wallpapers: when the last one is gone
+/// the user's colours and cursors come back, a moment later so that swapping one wallpaper for another does not flash them.
 pub(crate) fn accent_runs_changed(app: &AppHandle) {
     let check = |app: &AppHandle| {
         let alive: Vec<String> = app
@@ -283,12 +283,18 @@ pub(crate) fn accent_runs_changed(app: &AppHandle) {
             .map(|r| r.label.clone())
             .collect();
         let any = !alive.is_empty();
+        if let Some(cursors) = app.try_state::<crate::cursors::sync::CursorSync>() {
+            let newest = app.state::<Runs>().wallpapers().pop();
+            cursors.wallpaper_changed(newest.map(|r| r.theme_id.clone()));
+        }
         if let Some(accent) = app.try_state::<crate::accent::AccentSync>() {
             accent.runs_changed(alive);
         }
         // Which wallpaper decides the colour may have changed: the pages tell theirs again.
         let s = app.state::<SettingsStore>().get();
-        let on = s.system_accent != crate::settings::SystemAccent::Off || s.system_selection;
+        let on = s.system_accent != crate::settings::SystemAccent::Off
+            || s.system_selection
+            || s.cursors.enabled;
         if any && on {
             lifecycle::emit_all(app, &serde_json::json!({ "type": "accent-ask" }));
         }

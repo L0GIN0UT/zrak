@@ -23,21 +23,44 @@ const ru = {
   'common.more': 'Подробнее',
   'common.less': 'Свернуть',
   // library
-  'lib.title': 'Темы',
   'lib.search': 'Найти',
+  'lib.themes': 'Темы',
+  'lib.filter': 'Фильтр',
+  'lib.filter.all': 'Все',
+  'lib.filter.builtin': 'Встроенные',
+  'lib.filter.own': 'Свои',
+  'lib.sort': 'Сортировка',
+  'lib.sort.recent': 'Сначала недавние',
+  'lib.sort.name': 'По имени',
+  'lib.sort.running': 'Сначала идущие',
+  'lib.mine.empty': 'Здесь будут ваши фото и видео',
+  'lib.grid': 'Сетка',
+  'lib.grid.title': 'Вернуться к сетке (Ctrl ])',
+  'lib.live': 'живое · {n} к/с',
+  'lib.reading': 'читаю файл…',
+  'lib.ownMark': 'Ваш файл',
+  'preview.expand': 'Развернуть',
+  'preview.expandTitle': 'Развернуть предпросмотр (Ctrl ])',
+  'preview.collapse': 'Свернуть',
+  'preview.collapseTitle': 'Вернуться к сетке (Ctrl ])',
+  'own.rename': 'Переименовать',
+  'own.rename.title': 'Переименовать (F2)',
+  'own.rename.input': 'Название',
+  'own.remove.tip': 'Убрать из библиотеки (Delete). Файл на диске останется.',
+  'own.remove.short': 'Убрать',
+  'own.more': 'Символы, толщина, кадр',
+  'rx.count': '{on} из {all}',
+  'rx.why': 'Что читается: {name}',
+  'lk.advanced': 'Расширенно: свои связи',
+  'lk.on': '{n} вкл',
   'lib.search.title': 'Найти в библиотеке (Ctrl F)',
   'lib.search.clear': 'Очистить поиск',
   'lib.noResults.title': 'Ничего не найдено',
   'lib.noResults.body': 'В библиотеке нет «{query}».',
   'lib.noResults.reset': 'Сбросить поиск',
-  'lib.empty.title': 'В библиотеке пусто',
-  'lib.empty.action': 'К конвертеру',
-  'lib.empty.canvas': 'Здесь появится тема.',
-  'lib.stage': 'Предпросмотр',
   'lib.tag.window': 'в окне',
   'lib.tag.wallpaper': 'на обоях',
   'lib.tag.wallpaperOn': 'На обоях · монитор {n}',
-  'lib.listens': 'реагирует на: {names}',
   'lib.reactsOn': 'Реагирует на: {names}',
   // own photos and videos
   'own.add': 'Добавить своё…',
@@ -46,15 +69,15 @@ const ru = {
   'own.dialog.all': 'Все файлы',
   'own.addFailed': 'Не удалось добавить файл',
   'own.remove': 'Убрать из библиотеки',
-  'own.remove.title': 'Убрать «{name}» из библиотеки. Файл на диске останется.',
   'own.removed': 'Убрано: {name}',
   'own.undo': 'Вернуть',
   'own.missing.tag': 'нет файла',
   'own.missing.title': 'Файл не найден',
   'own.missing.body': 'Его переместили или удалили.',
   'own.relink': 'Найти файл…',
-  'own.desc': 'Ваш файл, переведённый в символы. Видео идёт по кругу.',
-  'own.look': 'Вид',
+  'own.desc': 'Ваш файл, переведённый в символы.',
+  'own.desc.image': 'Ваше фото, переведённое в символы.',
+  'own.desc.video': 'Ваше видео, переведённое в символы. Идёт по кругу.',
   'own.fit': 'Кадр',
   'own.err.noFfmpeg':
     'Для видео нужен ffmpeg: его можно скачать во вкладке «Конвертер». Фото добавляются и без него.',
@@ -154,7 +177,6 @@ const ru = {
   'setup.err.source-gone': 'Исходного файла нет на месте.',
   'setup.err.internal': 'Что-то пошло не так.',
   // reaction links of an own photo or video
-  'lk.title': 'Реакции',
   'lk.presets': 'Готовые наборы',
   'lk.preset.calm': 'Спокойный',
   'lk.preset.music': 'Музыка',
@@ -212,8 +234,6 @@ const ru = {
   'preview.cleanTitle': 'Показать только картинку (F)',
   'preview.cleanExit': 'Выйти из чистого режима',
   'preview.cleanExitTitle': 'Выйти из чистого режима (Esc)',
-  'preview.reactions': 'Реакции',
-  'preview.reactionsTitle': 'Показать или скрыть панель реакций (Ctrl ])',
   // run control (segments are states; the tooltips say what a click does)
   'run.group': 'Запуск темы',
   'run.stopped': 'Остановлено',
@@ -223,7 +243,7 @@ const ru = {
   'run.toWallpaper': 'На обои',
   'run.attaching': 'Ставлю…',
   'run.title.stop': 'Остановить тему',
-  'run.title.window': 'Открыть в окне (Enter)',
+  'run.title.window': 'Открыть в окне',
   'run.title.wallpaper': 'Поставить на обои (Shift Enter)',
   'run.monitor': 'Монитор для обоев',
   'run.monitor.n': 'Монитор {n}',
@@ -242,7 +262,7 @@ const ru = {
   'zones.zone': 'Зона {n}',
   'zones.clear': 'Очистить зону {n}',
   'zones.divider': 'Граница зон {n}',
-  'zones.hint': 'Зона {n}: щёлкните тему в списке или перетащите.',
+  'zones.hint': 'Зона {n}: щёлкните тему в библиотеке или перетащите.',
   'zones.prompt': 'Перетащите тему сюда',
   'zones.choose': 'Выбрать тему',
   'zones.change': 'Сменить тему в зоне {n}',
@@ -266,7 +286,6 @@ const ru = {
   'status.monitorLost': 'Монитор {n} отключён, обои на нём остановлены',
   // drawer
   'drawer.label': 'Реакции этой темы',
-  'drawer.close': 'Закрыть панель',
   'drawer.cursor': 'Курсор',
   'drawer.clicks': 'Клики',
   'drawer.clicks.hint': 'Помехи при щелчке',
@@ -279,12 +298,9 @@ const ru = {
   'drawer.off': 'Не читается',
   'drawer.offInSettings': 'Выключено в Настройках',
   'rx.offSr': 'выключено',
-  'rx.offTitle': 'Выключено',
   'rx.noneTitle': 'Тема на это не реагирует',
   'drawer.settingsLink': 'Настройки',
   'drawer.wallpapers': 'Обои',
-  'drawer.pause': 'Пауза под полноэкранным окном',
-  'drawer.pause.hint': 'Игры и видео не тормозят',
   // privacy: a short line, the full sentence behind "Подробнее"
   'privacy.typing': 'Только скорость, не клавиши.',
   'privacy.typingFull':
@@ -410,7 +426,7 @@ const ru = {
   'st.cs.symbols': 'Символы',
   'st.cs.extended': 'Расширенный',
   'st.cs.ascii': 'Весь ASCII',
-  'st.weight': 'Насыщенность',
+  'st.weight': 'Толщина',
   'st.w.400': 'Тонкие',
   'st.w.500': 'Обычные',
   'st.w.600': 'Плотные',
@@ -667,7 +683,6 @@ const ru = {
   'rx.time': 'Время суток',
   'rx.load': 'Нагрузка ПК',
   // generic
-  'a11y.themeList': 'Библиотека',
   'a11y.stage': 'Предпросмотр',
   'a11y.selectedTheme': 'Выбранная тема',
   'notice.prefix': 'Сообщение',
@@ -880,8 +895,12 @@ export function reactionText(themeId: string, reaction: ThemeReactionId): string
 export const COPIED_THEMES: readonly string[] = Object.keys(RU_THEME_DESCRIPTIONS);
 
 /** What the theme is; a theme without copy gets no sentence rather than someone else's. */
-export function themeDescription(id: string, code = false): string | null {
-  if (isOwnId(id)) return t(code ? 'own.desc.code' : 'own.desc');
+export function themeDescription(
+  id: string,
+  code = false,
+  kind?: 'video' | 'image',
+): string | null {
+  if (isOwnId(id)) return t(code ? 'own.desc.code' : kind ? `own.desc.${kind}` : 'own.desc');
   return THEME_COPY[lang].descriptions[id] ?? null;
 }
 

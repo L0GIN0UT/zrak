@@ -111,6 +111,12 @@ pub struct Settings {
     /// The selection colour of Windows (the frame dragged on the desktop, selected items) follows
     /// the running wallpaper (off until the user asks).
     pub system_selection: bool,
+    /// The cursor set applied while a wallpaper runs.
+    #[serde(deserialize_with = "or_default")]
+    pub cursors: Cursors,
+    /// A theme's own cursor set (theme id to set id).
+    #[serde(deserialize_with = "or_default")]
+    pub theme_cursors: BTreeMap<String, String>,
     /// Frame rate cap of previews, theme windows and wallpapers: 0 = the display's, else 30 or 60.
     pub frame_rate: u32,
     /// On battery, previews, theme windows and wallpapers draw at most 30 frames per second.
@@ -154,6 +160,8 @@ impl Default for Settings {
             setup_done: false,
             system_accent: SystemAccent::Off,
             system_selection: false,
+            cursors: Cursors::default(),
+            theme_cursors: BTreeMap::new(),
             frame_rate: 60,
             battery_fps30: true,
             battery_stop_below: 20,
@@ -216,6 +224,34 @@ pub struct LastWallpaper {
 
 /// Most wallpapers remembered (one per monitor).
 const MAX_LAST_WALLPAPERS: usize = 16;
+
+/// The cursor sets: off until the user asks for them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Cursors {
+    pub enabled: bool,
+    /// Id of the set used unless a theme names its own.
+    pub set: String,
+}
+
+impl Default for Cursors {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            set: "glyph".into(),
+        }
+    }
+}
+
+/// An unusable value of a cursor field costs only that field, not the other settings.
+fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
 
 /// What is written to the settings file: everything a page may see, plus the own-theme entries and
 /// the wallpapers to restore.
@@ -383,6 +419,17 @@ impl Settings {
             })
         {
             return Err("themeReactions is not valid".into());
+        }
+        // Shape only: a set this build does not know falls back when the cursors are applied.
+        if !crate::cli::valid_theme_id(&self.cursors.set) {
+            return Err("cursors.set is not a valid set id".into());
+        }
+        if self.theme_cursors.len() > MAX_THEME_REACTIONS
+            || self.theme_cursors.iter().any(|(theme, set)| {
+                !crate::cli::valid_theme_id(theme) || !crate::cli::valid_theme_id(set)
+            })
+        {
+            return Err("themeCursors is not valid".into());
         }
         if ![0, 30, 60].contains(&self.frame_rate) {
             return Err("frameRate must be 0, 30 or 60".into());
@@ -725,6 +772,26 @@ mod tests {
         bad.ffmpeg_path = Some("ffmpeg.exe".into());
         assert!(bad.validate().is_err());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn cursor_settings_survive_missing_and_garbage_fields() {
+        let d = Settings::default();
+        assert!(!d.cursors.enabled && d.cursors.set == "glyph" && d.theme_cursors.is_empty());
+        assert_eq!(parse("{}").cursors, d.cursors);
+        let partial = parse(r#"{"cursors":{"enabled":true,"extra":1}}"#);
+        assert!(partial.cursors.enabled && partial.cursors.set == "glyph");
+        let garbage = parse(r#"{"cursors":7,"themeCursors":[1],"frameRate":30}"#);
+        assert_eq!(garbage.cursors, d.cursors);
+        assert!(garbage.theme_cursors.is_empty());
+        assert_eq!(garbage.frame_rate, 30);
+        let mut s = d.clone();
+        s.cursors.enabled = true;
+        s.theme_cursors.insert("eye".into(), "blade".into());
+        let text = serde_json::to_string(&s).unwrap_or_default();
+        assert_eq!(parse(&text), s);
+        s.cursors.set = "../x".into();
+        assert!(s.validate().is_err());
     }
 
     #[test]

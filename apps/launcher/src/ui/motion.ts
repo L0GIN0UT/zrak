@@ -54,8 +54,8 @@ export function placeIndicator(
  * the old box to the new one by transform alone, so its real size changes once, not per frame.
  * Returns the running animation (or null).
  */
-export function flipFrom(el: HTMLElement, before: DOMRect): Animation | null {
-  const ms = duration('--t-layout', 260);
+export function flipFrom(el: HTMLElement, before: DOMRect, time?: number): Animation | null {
+  const ms = reducedMotion() ? 0 : (time ?? duration('--t-layout', 260));
   if (ms === 0) return null;
   const after = el.getBoundingClientRect();
   if (after.width === 0 || after.height === 0 || before.width === 0) return null;

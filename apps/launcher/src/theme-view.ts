@@ -98,6 +98,8 @@ export function capRenderSize(
   return { width: Math.max(1, Math.round(w * k)), height: Math.max(1, Math.round(h * k)) };
 }
 
+export type OwnKind = 'video' | 'image';
+
 export interface ThemeViewOptions {
   /** Where the canvas lives; it fills the host. */
   host: HTMLElement;
@@ -109,6 +111,8 @@ export interface ThemeViewOptions {
   fullWindow?: boolean | undefined;
   /** Grid columns; the rows follow the theme's own proportions (the hover mini-preview). */
   cols?: number | undefined;
+  /** The backing store is this many times the box (still within the pixel caps); the page scales it down. */
+  oversample?: number | undefined;
   /** Frame cap in frames per second; absent = the display rate. */
   maxFps?: number | undefined;
   /** Draw a solid marker instead of the theme (placement checks by eye). */
@@ -505,7 +509,6 @@ export class ThemeView {
     this.leaveCode();
     const stale = (): boolean => token !== this.loadToken || this.disposed;
     const scene = new SandboxScene({
-      parent: this.opts.host,
       reacts,
       onFail: (f) => this.sceneFailed(id, f),
     });
@@ -781,7 +784,13 @@ export class ThemeView {
   }
 
   private resizeTo(w: number, h: number): void {
-    const size = capRenderSize(Math.max(1, w), Math.max(1, h), devicePixelRatio, this.maxPixels);
+    const k = this.opts.oversample ?? 1;
+    const size = capRenderSize(
+      Math.max(1, w * k),
+      Math.max(1, h * k),
+      devicePixelRatio,
+      this.maxPixels,
+    );
     this.renderer?.resize(size.width, size.height);
   }
 
@@ -969,6 +978,11 @@ export class ThemeView {
       this.pointer.suspend();
       this.clock.suspend(); // the theme continues from where it stopped
     }
+  }
+
+  /** What the own file on show is; null for a theme. */
+  get ownKind(): OwnKind | null {
+    return this.own?.player.kind ?? null;
   }
 
   dispose(): void {

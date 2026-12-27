@@ -20,6 +20,20 @@ import { emptyConfig, isPreset, zoneCount } from './model/zones';
 
 export const MOCK_MARKER = 'ASCI_DEV_IPC_MOCK';
 
+/** A small code theme for the browser preview: diagonal stripes that move. */
+const STRIPES = `({
+  name: 'Stripes', grid: { cols: 64, rows: 24 }, charset: ' .:-=+*#', fontWeight: 600, step: 1 / 30,
+  create: function () { return { t: 0 }; },
+  update: function (s, input, dt) { s.t += dt; },
+  render: function (s, surf) {
+    for (var i = 0; i < surf.glyphs.length; i++) {
+      var x = i % surf.cols, y = Math.floor(i / surf.cols);
+      surf.glyphs[i] = Math.floor(x / 4 + y / 2 + s.t * 4) % 8;
+      surf.colors[i * 3] = 220; surf.colors[i * 3 + 1] = 70; surf.colors[i * 3 + 2] = 90;
+    }
+  },
+})`;
+
 export function installMock(): void {
   const q = new URLSearchParams(location.search);
   const day = q.get('day');
@@ -91,6 +105,7 @@ export function installMock(): void {
     style: typeof ownStyle;
     links?: unknown[];
     hasAudio?: boolean;
+    code?: { reacts: string[]; cols: number; rows: number };
   }[] =
     q.get('own') === '1'
       ? [
@@ -104,6 +119,16 @@ export function installMock(): void {
           { id: 'own-000000000002', name: 'Old file', missing: true, style: { ...ownStyle } },
         ]
       : [];
+  // `?mock&code=1`: one more entry, a theme with code, run by the real sandbox.
+  if (q.get('code') === '1') {
+    own.push({
+      id: 'own-000000000009',
+      name: 'Stripes.js',
+      missing: false,
+      style: { ...ownStyle },
+      code: { reacts: ['pointer'], cols: 64, rows: 24 },
+    });
+  }
   let removed: { at: number; entry: (typeof own)[number] } | null = null;
   let runs: RunView[] = [];
   const run = q.get('run');
@@ -281,6 +306,11 @@ export function installMock(): void {
         own = own.map((e) => (e.id === id ? { ...e, missing: false } : e));
         return own.find((e) => e.id === id) ?? null;
       }
+      case 'own_rename': {
+        const { id, name } = args as { id: string; name: string };
+        own = own.map((e) => (e.id === id ? { ...e, name } : e));
+        return own;
+      }
       case 'own_remove': {
         const { id } = args as { id: string };
         const at = own.findIndex((e) => e.id === id);
@@ -312,6 +342,9 @@ export function installMock(): void {
         const { id } = args as { id: string };
         const e = own.find((x) => x.id === id);
         if (!e || e.missing) throw new Error('source-gone: the file does not exist any more');
+        if (e.code) {
+          return { codeSource: STRIPES, code: e.code, style: e.style, links: null };
+        }
         return {
           info: {
             token: id,

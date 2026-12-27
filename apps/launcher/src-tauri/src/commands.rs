@@ -2,12 +2,11 @@
 //! call is decided by `capabilities/*.json`.
 
 use serde::Serialize;
-#[cfg(feature = "spike")]
-use tauri::Manager;
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use windows::Win32::Foundation::HWND;
 
 use crate::audio::{self, AudioMeter};
+use crate::cursors::sync::CursorSync;
 use crate::ffmpeg::{FfmpegManager, JobStatus};
 use crate::keys::KeyCounter;
 use crate::lifecycle::{self, Notice};
@@ -194,8 +193,8 @@ pub async fn autostart_fast_set(enabled: bool) -> CmdResult<bool> {
     Ok(crate::autostart::fast_enabled())
 }
 
-/// A wallpaper page reports one colour of its picture; while the settings ask for it, it becomes
-/// the Windows accent colour and the selection colour. Ignored from any window that is not a running wallpaper. Returns at
+/// A wallpaper page reports one colour of its picture; it tints the cursor set and, while the
+/// settings ask for it, becomes the Windows accent colour and the selection colour. Ignored from any window that is not a running wallpaper. Returns at
 /// once: the change itself happens on a thread of its own.
 #[tauri::command]
 pub fn accent_report(
@@ -208,6 +207,10 @@ pub fn accent_report(
     b: u8,
 ) {
     let alive: Vec<String> = runs.wallpapers().iter().map(|r| r.label.clone()).collect();
+    // The cursors follow the wallpaper started last, as the accent does.
+    if alive.last().is_some_and(|l| l == window.label()) {
+        window.state::<CursorSync>().tint([r, g, b]);
+    }
     if alive.iter().any(|l| l == window.label()) {
         let s = store.get();
         accent.report(

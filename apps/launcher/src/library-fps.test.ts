@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { previewFps } from './ui/library';
+import { previewFps } from './ui/library/preview';
 import { capRenderSize } from './theme-view';
 
 describe('preview frame cap', () => {

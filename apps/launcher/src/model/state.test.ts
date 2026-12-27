@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { MonitorInfo, RunView } from '../ipc';
 import type { ThemeItem } from './library';
+import { DEFAULT_OWN_STYLE, type OwnView } from './own';
 import { DEFAULT_SETTINGS } from './settings-model';
 import {
-  drawerOpen,
   initialState,
   reduce,
   statusOf,
@@ -148,23 +148,19 @@ describe('monitor choice', () => {
 });
 
 describe('search and selection', () => {
-  it('filters, keeps the selection visible and counts visible items', () => {
+  it('searching and filtering keep the selection', () => {
     let s = boot(1, [], 'c');
     s = run(s, { type: 'query', value: 'alp' });
     expect(visibleItems(s).map((i) => i.id)).toEqual(['a']);
-    expect(s.selectedId).toBe('a');
-    s = run(s, { type: 'query', value: 'zzz' });
+    expect(s.selectedId).toBe('c');
+    s = run(s, { type: 'query', value: 'zzz' }, { type: 'filter', value: 'own' });
     expect(visibleItems(s)).toEqual([]);
-    expect(s.selectedId).toBeNull();
-    s = run(s, { type: 'search-close' });
-    expect(visibleItems(s)).toHaveLength(3);
-    expect(s.selectedId).toBe('a');
+    expect(s.selectedId).toBe('c');
   });
 
-  it('moves with the arrow actions', () => {
-    const s = run(boot(), { type: 'move', move: 'down' }, { type: 'move', move: 'down' });
-    expect(s.selectedId).toBe('c');
-    expect(run(s, { type: 'move', move: 'home' }).selectedId).toBe('a');
+  it('puts what runs first when sorted so', () => {
+    const s = run(boot(1, [wall('c', 1)]), { type: 'sort', value: 'running' });
+    expect(visibleItems(s).map((i) => i.id)).toEqual(['c', 'a', 'b']);
   });
 
   it('ignores a selection of an unknown theme', () => {
@@ -174,17 +170,20 @@ describe('search and selection', () => {
 });
 
 describe('layout state', () => {
-  it('the drawer follows the width until the user decides, then keeps the choice', () => {
-    let s = boot();
-    expect(drawerOpen(s)).toBe(true);
-    s = run(s, { type: 'narrow', value: true });
-    expect(drawerOpen(s)).toBe(false);
-    s = run(s, { type: 'drawer-toggle' });
-    expect(drawerOpen(s)).toBe(true);
-    s = run(s, { type: 'narrow', value: false });
-    expect(drawerOpen(s)).toBe(true);
-    s = run(s, { type: 'drawer-toggle' });
-    expect(drawerOpen(s)).toBe(false);
+  it('expands and collapses, keeping search, filter and selection', () => {
+    let s = run(boot(1, [], 'b'), { type: 'query', value: 'a' });
+    s = run(s, { type: 'view', view: 'expanded', instant: true });
+    expect([s.view, s.instant, s.query, s.selectedId]).toEqual(['expanded', true, 'a', 'b']);
+    s = run(s, { type: 'view', view: 'grid' });
+    expect([s.view, s.instant, s.query, s.selectedId]).toEqual(['grid', false, 'a', 'b']);
+  });
+
+  it('restores a stored place', () => {
+    const s = run(boot(), {
+      type: 'restore-place',
+      place: { query: 'bet', filter: 'builtin', sort: 'name', view: 'expanded', scroll: 0 },
+    });
+    expect([s.query, s.filter, s.sort, s.view]).toEqual(['bet', 'builtin', 'name', 'expanded']);
   });
 
   it('leaving the library ends clean mode and the mini-preview', () => {
@@ -216,5 +215,27 @@ describe('status line', () => {
       themeIds: ['a'],
       monitor: null,
     });
+  });
+});
+
+describe('removing an own entry', () => {
+  const view = (n: number, missing = false): OwnView => ({
+    id: `own-00000000000${n}`,
+    name: `file ${n}`,
+    missing,
+    style: DEFAULT_OWN_STYLE,
+    hasAudio: false,
+    links: [],
+  });
+
+  it('gives the selection to the next card that works, not to a missing file', () => {
+    const list = [view(1, true), view(2), view(3)];
+    const s = run(
+      boot(),
+      { type: 'own', own: list },
+      { type: 'select', id: view(2).id },
+      { type: 'own', own: [view(1, true), view(3)] },
+    );
+    expect(s.selectedId).toBe('a');
   });
 });

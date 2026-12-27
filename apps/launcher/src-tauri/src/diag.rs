@@ -151,11 +151,12 @@ mod disabled {
             || cli.make_player.is_some()
             || cli.make_player_from.is_some()
             || cli.player_marker.is_some()
+            || cli.cursor_sheet.is_some()
             || cli.debug_marker
         {
             fail(
                 2,
-                "--selftest, --spawn-and-hang, --stats-file and --debug-marker need a build with \
+                "--selftest, --spawn-and-hang, --stats-file, --cursor-sheet and --debug-marker need a build with \
                  the `spike` feature (pnpm build:app:spike)",
             );
         }

@@ -85,32 +85,8 @@ body.theme-page #theme-host {
   opacity: 0.45;
   pointer-events: none;
 }
-
-.veil-art {
-  position: static;
-}
-.sec.last {
-  border-bottom: 0;
-}
-.privacy.note {
-  margin-left: 28px;
-}
-.no-results {
-  padding: var(--sp-5) var(--sp-4);
-}
 .alert.float .msg {
   min-width: 0;
-}
-.cleanchip kbd {
-  margin-right: 6px;
-}
-
-/* the run tag may not fit beside the reaction strip in a narrow list: it wraps instead of being cut */
-.item .sub {
-  flex-wrap: wrap;
-  row-gap: 4px;
-  height: auto;
-  min-height: 20px;
 }
 
 /* a code theme that was ended: the message sits over the last picture, calm, in the product's colours */

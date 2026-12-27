@@ -80,7 +80,7 @@ export class ZoneDrag {
 
   private down(e: PointerEvent): void {
     if (e.button !== 0 || e.pointerType === 'touch' || !this.host.enabled()) return;
-    const card = (e.target as HTMLElement).closest<HTMLElement>('.item');
+    const card = (e.target as HTMLElement).closest<HTMLElement>('.card');
     const id = card?.dataset['id'];
     if (!id) return;
     this.id = id;

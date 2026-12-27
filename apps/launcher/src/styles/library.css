@@ -1,0 +1,756 @@
+/* The library: the grid of themes, the expanded view and the permanent panel of the selected theme.
+   Layout follows .lib[data-view]; clean mode follows body[data-clean]. */
+.lib {
+  display: grid;
+  position: relative;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr) var(--panel-w);
+  grid-template-rows: minmax(0, 1fr);
+}
+.lib[data-view='expanded'] {
+  grid-template-columns: var(--strip-w) minmax(0, 1fr) var(--panel-w);
+}
+.lib .sr {
+  white-space: nowrap;
+}
+
+/* ---- cards column: toolbar + grid, or the narrow strip ----------------------------------------- */
+.gridcol {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--toolbar-h);
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.toolbar .search {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.toolbar .search input {
+  padding-right: 56px;
+}
+.toolbar .seg {
+  flex: none;
+}
+.toolbar .seg button {
+  width: auto;
+  padding: 0 var(--sp-3);
+}
+.toolbar .seg button[aria-checked='true'] .num {
+  font-weight: 400;
+}
+.toolbar .seg button .num {
+  color: var(--text-3);
+}
+.toolbar select {
+  flex: 0 0 auto;
+  width: auto;
+}
+.back {
+  display: none;
+  flex: none;
+  margin: var(--sp-2);
+}
+.gridscroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  padding: var(--sp-3);
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr));
+  gap: var(--sp-4) var(--sp-3);
+  align-content: start;
+}
+
+.card {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto var(--card-name-h);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  /* forty and more themes: cards out of view cost nothing; the margin keeps the corner marks */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px auto 163px;
+  overflow-clip-margin: 8px;
+}
+.card .th {
+  position: relative;
+  display: block;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+.card .th img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.card .ph {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  margin: 0;
+  font: 500 10px / 10px var(--font-mono);
+  color: #4d6672;
+}
+.card .live-view {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity var(--t-enter) var(--ease-out);
+}
+.card .live-view.on {
+  opacity: 1;
+}
+.card .live-view canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.card .nm {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-xs);
+  border-bottom: 2px solid transparent;
+}
+.card .nm .mid-trunc {
+  flex: 1;
+}
+.own-mark {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-2);
+}
+.own-mark .ic {
+  width: 14px;
+  height: 14px;
+}
+.card:hover {
+  background: var(--raised);
+}
+.card:hover .th {
+  box-shadow: inset 0 0 0 1px var(--text-3);
+}
+.card:active .th {
+  box-shadow: inset 0 0 0 2px var(--text);
+}
+/* selection borrows the preview's corner marks: what is bracketed in the grid is what is bracketed
+   in the panel; the focus ring stays a full outline, so the two differ by shape */
+.card[aria-selected='true'] {
+  background: var(--raised);
+}
+.card[aria-selected='true'] .nm {
+  border-bottom-color: var(--select);
+  font-weight: 700;
+}
+.card[aria-selected='true']::before,
+.card[aria-selected='true']::after,
+.pic::before,
+.pic::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--select);
+  pointer-events: none;
+}
+.card[aria-selected='true']::before,
+.pic::before {
+  left: -5px;
+  top: -5px;
+  border-right: 0;
+  border-bottom: 0;
+}
+.card[aria-selected='true']::after,
+.pic::after {
+  right: -5px;
+  bottom: -5px;
+  border-left: 0;
+  border-top: 0;
+}
+.card:focus-visible {
+  outline-offset: 4px;
+}
+.mark {
+  position: absolute;
+  z-index: 1;
+  left: 6px;
+  top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 6px;
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  background: var(--scrim);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.mark.miss {
+  color: var(--warn);
+  box-shadow: inset 0 0 0 1px var(--warn);
+}
+.mark.run {
+  animation: mark-in var(--t-enter) var(--ease-out);
+}
+@keyframes mark-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+}
+.live-mark {
+  left: auto;
+  top: auto;
+  right: 6px;
+  bottom: calc(var(--card-name-h) + 6px);
+  color: var(--text-2);
+}
+.th .live-mark {
+  bottom: 6px;
+}
+.card.missing .th {
+  background: repeating-linear-gradient(135deg, var(--line) 0 1px, transparent 1px 8px);
+}
+.card.missing .th img,
+.card.missing .ph {
+  opacity: 0.22;
+}
+.reading {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  background: var(--scrim);
+}
+.gridscroll .empty {
+  max-width: 48ch;
+  padding: var(--sp-6) var(--sp-4);
+  overflow-wrap: anywhere;
+}
+
+/* the strip */
+.gridcol.strip {
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+.gridcol.strip .toolbar {
+  display: none;
+}
+.gridcol.strip .back {
+  display: inline-flex;
+}
+.gridcol.strip .gridscroll {
+  --card-name-h: 20px;
+  padding: var(--sp-2);
+}
+.gridcol.strip .grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-3);
+}
+.gridcol.strip .card {
+  contain-intrinsic-size: auto 96px auto 74px;
+}
+.gridcol.strip .card .nm {
+  padding: 0 4px;
+}
+.gridcol.strip .card .own-mark,
+.gridcol.strip .card .mark .tt {
+  display: none;
+}
+.gridcol.strip .card .mark {
+  left: 3px;
+  top: 3px;
+  height: 16px;
+  padding: 0 3px;
+}
+.gridcol.strip .gridscroll .empty {
+  padding: var(--sp-2) 0;
+}
+.gridcol.strip .gridscroll .empty pre,
+.gridcol.strip .gridscroll .empty p {
+  display: none;
+}
+.gridcol.strip .gridscroll .empty h2 {
+  font-size: var(--fs-xs);
+  overflow-wrap: normal;
+}
+.gridcol.strip .gridscroll .empty .btn span {
+  display: none;
+}
+.gridcol.strip .gridscroll .empty .btn {
+  width: var(--hit);
+  padding: 0;
+}
+
+/* ---- stage (expanded view and clean mode) ------------------------------------------------------ */
+.stagecol {
+  display: none;
+  grid-template-rows: 48px minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+.lib[data-view='expanded'] .stagecol {
+  display: grid;
+}
+/* while the picture flies out of the panel it passes over it */
+.stagecol.flying {
+  position: relative;
+  z-index: 5;
+}
+.stagebar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  padding: 0 var(--sp-3) 0 var(--sp-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.stagebar h2 {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-md);
+  font-weight: 700;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.stagebar .size {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.stagecol .stage {
+  overflow: visible;
+}
+
+/* ---- the picture ------------------------------------------------------------------------------- */
+.pic {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: #000;
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+.stage .pic {
+  width: min(100%, 160cqh);
+}
+.pic .shot {
+  position: absolute;
+  inset: 0;
+}
+.pic .shot canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.pic .tools {
+  position: absolute;
+  z-index: 3;
+  right: 6px;
+  top: 6px;
+  display: flex;
+  gap: var(--sp-2);
+}
+.btn.onpic {
+  background: var(--scrim);
+  font-size: var(--fs-xs);
+  padding: 0 var(--sp-2);
+}
+.btn.onpic:hover {
+  background: var(--raised);
+}
+.btn.onpic.icon-only {
+  width: var(--hit);
+  padding: 0;
+}
+.pic .veil {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  text-align: center;
+  font-size: var(--fs-xs);
+  background: var(--scrim);
+}
+.pic .veil.reading {
+  position: absolute;
+  color: var(--text-2);
+}
+.pic .veil .btns {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--sp-2);
+}
+.pic .alert.float {
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+}
+.pic .alert .btns {
+  flex: 1 1 100%;
+}
+.pic .alert .msg {
+  padding-right: var(--sp-5);
+}
+.pic .alert .x {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  margin: 0;
+}
+
+/* ---- panel ------------------------------------------------------------------------------------- */
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+}
+.picslot {
+  /* the picture passes over the panel while it flies back into its place */
+  position: relative;
+  z-index: 2;
+  flex: none;
+  padding: var(--sp-4) var(--sp-4) 0;
+}
+.lib[data-view='expanded'] .picslot,
+body[data-clean] .lib .picslot {
+  display: none;
+}
+.prest {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.phead {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4) var(--sp-4);
+  border-bottom: 1px solid var(--line-soft);
+}
+.title {
+  min-width: 0;
+}
+.title-top {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--hit);
+}
+.title h1 {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  font-size: var(--fs-lg);
+  font-weight: 700;
+}
+.title .rename {
+  flex: 1;
+  min-width: 0;
+  height: var(--hit);
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--line-strong);
+  font: inherit;
+}
+.title .desc {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 16px;
+}
+.phead .runctl {
+  display: grid;
+  gap: var(--sp-2);
+}
+.phead .runctl .seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-columns: repeat(3, auto);
+}
+.phead .runctl .seg button {
+  width: auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 var(--sp-1);
+}
+.phead .runctl .seg[data-run] button[aria-disabled='true']:not([aria-checked='true']) {
+  color: var(--text-dis);
+  box-shadow: none;
+}
+.monrow {
+  display: flex;
+  gap: var(--sp-2);
+}
+.monrow .monsel {
+  flex: 1;
+  min-width: 0;
+}
+.monrow .monsel select {
+  width: 100%;
+  min-width: 0;
+}
+.monrow .zones-toggle {
+  flex: none;
+  margin-left: auto;
+}
+.pbody {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  scrollbar-gutter: stable;
+}
+.pbody :focus-visible {
+  outline-offset: -2px;
+}
+.pbody > .zones .zbody {
+  max-width: none;
+  padding: var(--sp-3) var(--sp-4);
+}
+.acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--line);
+}
+.acts .btn {
+  flex: 1 1 0;
+}
+.psettings {
+  transition: opacity var(--t-enter) var(--ease-out);
+}
+.pbody.off .psettings {
+  opacity: 0.45;
+}
+.panel .sec > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.panel .sec > header .num {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.panel .sec > header h2 {
+  margin: 0;
+}
+.panel .row {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.panel .row .why {
+  flex: none;
+}
+.panel .row .why[aria-expanded='true'] {
+  background: var(--raised);
+  color: var(--text);
+}
+.panel .row .lbl .link {
+  justify-self: start;
+}
+.disc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.disc-row .disc {
+  flex: 1;
+  width: auto;
+}
+.disc-row .num {
+  flex: none;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 92px) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.own-look .swatches {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* ---- floating notices of the library ----------------------------------------------------------- */
+.lib > .alert.undo {
+  position: absolute;
+  left: var(--sp-3);
+  right: auto;
+  bottom: var(--sp-3);
+  max-width: min(440px, calc(100% - 2 * var(--sp-3)));
+  align-items: center;
+}
+.lib > .alert.undo .msg {
+  overflow-wrap: anywhere;
+}
+
+/* ---- clean mode: the picture alone ------------------------------------------------------------- */
+body[data-clean] .lib {
+  grid-template-columns: minmax(0, 1fr);
+}
+body[data-clean] .gridcol,
+body[data-clean] .panel,
+body[data-clean] .stagebar {
+  display: none;
+}
+body[data-clean] .stagecol {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+/* panels fading out on the way into clean mode or the expanded view are still copies */
+.ghost {
+  position: fixed;
+  z-index: 6;
+  margin: 0;
+  pointer-events: none;
+}
+
+/* ---- narrower and shorter windows -------------------------------------------------------------- */
+@media (max-width: 1100px) {
+  .toolbar .search {
+    flex-basis: 70%;
+  }
+  .toolbar .btn.add {
+    order: 1;
+  }
+  .toolbar select {
+    margin-left: auto;
+  }
+  .gridcol.strip .card {
+    grid-template-rows: auto;
+  }
+  .gridcol.strip .card .nm {
+    display: none;
+  }
+  .back {
+    padding: 0;
+  }
+  .back span,
+  .stagebar .size,
+  .stagebar .long {
+    display: none;
+  }
+  .picslot {
+    padding: var(--sp-3) var(--sp-3) 0;
+  }
+  .phead {
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  }
+  .panel .sec,
+  .acts {
+    padding-left: var(--sp-3);
+    padding-right: var(--sp-3);
+  }
+}
+/* short windows: the preview keeps its place, the description goes to the tooltip, the rest scrolls */
+@media (max-height: 700px) {
+  .picslot {
+    padding: var(--sp-3) var(--sp-3) 0;
+  }
+  .picslot .pic {
+    aspect-ratio: 16 / 9;
+  }
+  .phead {
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  }
+  .title .desc {
+    display: none;
+  }
+  /* a failure says its one line and offers the ways out; the picture stays in view */
+  .picslot .pic .alert.float {
+    padding: var(--sp-1) var(--sp-2);
+  }
+  .picslot .pic .alert .msg span {
+    display: none;
+  }
+  .title h1 {
+    font-size: var(--fs-md);
+  }
+}
+
+/* ---- Windows High Contrast --------------------------------------------------------------------- */
+@media (forced-colors: active) {
+  .card,
+  .mark,
+  .pic,
+  .title .rename {
+    border: 1px solid CanvasText;
+  }
+  .card[aria-selected='true'] {
+    border: 3px solid Highlight;
+  }
+  .phead .runctl .seg button[aria-checked='true'] {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mark.run {
+    animation: none;
+  }
+}

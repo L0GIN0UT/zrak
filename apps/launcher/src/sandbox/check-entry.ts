@@ -41,7 +41,6 @@ async function run(source: string, opts: RunOptions): Promise<Outcome> {
     elapsed: 0,
   };
   const scene = new SandboxScene({
-    parent: document.body,
     reacts: (opts.reacts ?? []) as never,
     url: opts.url,
     onFail: (f) => {

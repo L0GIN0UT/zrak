@@ -15,17 +15,23 @@ use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
     RegisterWindowMessageW, TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, MSG,
-    PBT_POWERSETTINGCHANGE, WINDOW_EX_STYLE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST,
-    WM_QUERYENDSESSION, WM_SYSCOLORCHANGE, WM_THEMECHANGED, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    PBT_POWERSETTINGCHANGE, SPI_SETCURSORS, WINDOW_EX_STYLE, WM_DISPLAYCHANGE, WM_ENDSESSION,
+    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+    WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 #[cfg(feature = "spike")]
 use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
 
+use crate::cursors::sync::CursorSync;
 use crate::lifecycle;
 
-/// How long the end of the Windows session waits for the user's colours to be put back.
+/// How long the end of the Windows session waits for the user's colours and cursors to be put back.
 const END_SESSION_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What the accessibility page of the Windows settings sends after changing the cursor size
+/// (not named in the headers).
+const SPI_SETCURSORSIZE: usize = 0x2029;
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -67,6 +73,10 @@ unsafe fn read_display_state(lparam: LPARAM) -> Option<bool> {
     }
 }
 
+fn cursor_sync() -> Option<tauri::State<'static, CursorSync>> {
+    APP.get().and_then(|app| app.try_state::<CursorSync>())
+}
+
 unsafe extern "system" fn watcher_proc(
     hwnd: HWND,
     msg: u32,
@@ -91,7 +101,7 @@ unsafe extern "system" fn watcher_proc(
         return LRESULT(0);
     }
     // Sign-out or shutdown: the app's normal exit does not run then, so the user's Windows colours
-    // are put back here. The process may be ended as soon as this returns, hence the bounded wait
+    // and cursors are put back here. The process may be ended as soon as this returns, hence the bounded wait
     // inside the window procedure.
     if msg == WM_QUERYENDSESSION {
         return LRESULT(1);
@@ -102,6 +112,9 @@ unsafe extern "system" fn watcher_proc(
             .and_then(|app| app.try_state::<crate::accent::AccentSync>())
         {
             accent.restore_and_wait(END_SESSION_WAIT);
+        }
+        if let Some(cursors) = cursor_sync() {
+            cursors.shutdown_and_wait(END_SESSION_WAIT);
         }
         return LRESULT(0);
     }
@@ -116,7 +129,20 @@ unsafe extern "system" fn watcher_proc(
         }
         return LRESULT(0);
     }
+    // Windows reloaded the cursors (the mouse settings, a theme) or their size changed: ours go
+    // back on. Setting a system cursor sends no such message, so this cannot loop.
+    if msg == WM_SETTINGCHANGE
+        && (wparam.0 == SPI_SETCURSORS.0 as usize || wparam.0 == SPI_SETCURSORSIZE)
+    {
+        if let Some(cursors) = cursor_sync() {
+            cursors.reset();
+        }
+        return LRESULT(0);
+    }
     if msg == WM_DISPLAYCHANGE {
+        if let Some(cursors) = cursor_sync() {
+            cursors.reset();
+        }
         if let Some(app) = APP.get() {
             let app = app.clone();
             // Wait for the displays to settle (a dock or a mode switch sends several), then compare.

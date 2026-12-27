@@ -55,7 +55,7 @@
 }
 .zp[aria-checked='true'] {
   color: var(--text);
-  box-shadow: 0 0 0 2px var(--accent);
+  box-shadow: 0 0 0 2px var(--select);
 }
 .zpic {
   width: 24px;
@@ -418,7 +418,7 @@
     opacity: 0;
   }
 }
-.info .zhint {
+.panel .zhint {
   display: block;
   overflow: visible;
   margin: 0;

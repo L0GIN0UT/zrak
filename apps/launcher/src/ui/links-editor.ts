@@ -67,7 +67,7 @@ function options<T extends string>(
 }
 
 export class LinksEditor {
-  readonly root = el('section', { class: 'sec own-links' });
+  readonly root = el('div', { class: 'own-links' });
   private readonly list = el('div', { class: 'lk-list' });
   private readonly empty = el('div', { class: 'lk-empty collapse' });
   private readonly presetBox = el('div', {
@@ -116,7 +116,6 @@ export class LinksEditor {
       this.emit([...this.links, newLink()]);
     });
     this.root.append(
-      el('h2', {}, t('lk.title')),
       this.presetBox,
       this.presetDesc,
       this.undoBar,

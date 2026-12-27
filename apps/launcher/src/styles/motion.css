@@ -10,8 +10,7 @@
 .seg button,
 .disc,
 .link,
-.x,
-.item {
+.x {
   transition:
     background var(--t-hover-out) var(--ease-out),
     color var(--t-hover-out) var(--ease-out),
@@ -25,8 +24,7 @@
 .seg button:hover,
 .disc:hover,
 .link:hover,
-.x:hover,
-.item:hover {
+.x:hover {
   transition-duration: var(--t-hover-in);
 }
 .btn:active,
@@ -40,7 +38,6 @@
 button,
 [role='switch'],
 select,
-.item,
 .check,
 summary {
   cursor: pointer;
@@ -105,63 +102,6 @@ button:focus:not(:focus-visible) {
 .tab[aria-current='page']::after {
   display: none;
 }
-.list-scroll {
-  position: relative;
-}
-.sel-ind {
-  left: 0;
-  right: 0;
-  top: 0;
-  background: var(--raised);
-  box-shadow: inset 2px 0 0 var(--select);
-  z-index: 0;
-}
-.itemsHost,
-.list-scroll > div {
-  position: relative;
-}
-.item {
-  z-index: 1;
-}
-.item[aria-selected='true'] {
-  background: transparent;
-}
-.item[aria-selected='true']::before {
-  display: none;
-}
-.item:hover:not([aria-selected='true']) {
-  background: var(--raised);
-}
-
-/* ---- strip -> names swap ------------------------------------------------------------------------ */
-.swap {
-  display: grid;
-  min-width: 0;
-}
-.swap > * {
-  grid-area: 1 / 1;
-  transition: opacity var(--t-hover-out) var(--ease-out);
-}
-.item .reacts {
-  display: flex;
-}
-.item .rxnames {
-  display: block;
-  opacity: 0;
-}
-.item:hover .reacts,
-.item:focus-visible .reacts {
-  display: flex;
-  opacity: 0;
-}
-.item:hover .rxnames,
-.item:focus-visible .rxnames {
-  opacity: 1;
-}
-.item:hover .swap > *,
-.item:focus-visible .swap > * {
-  transition-duration: var(--t-hover-in);
-}
 
 /* ---- things that appear ------------------------------------------------------------------------- */
 .tag.run,
@@ -173,20 +113,6 @@ button:focus:not(:focus-visible) {
     opacity: 0;
     transform: translateX(-6px);
   }
-}
-.peek {
-  transform: scale(0.96);
-  transform-origin: left var(--arrow-y, 28px);
-  transition:
-    opacity var(--t-exit) var(--ease-out),
-    transform var(--t-exit) var(--ease-out);
-}
-.peek.on {
-  transform: none;
-  transition-duration: var(--t-enter);
-}
-.peek.instant {
-  transition-duration: 0ms;
 }
 
 /* a notice that opens and closes by height (grid row) and opacity */
@@ -246,7 +172,7 @@ button:focus:not(:focus-visible) {
   color: var(--text);
   font: inherit;
   font-size: var(--fs-xs);
-  opacity: 0.45; /* quiet but there: the way out must be discoverable */
+  opacity: 0.6; /* quiet but there: the way out must be discoverable */
   transition:
     opacity var(--t-exit) var(--ease-out),
     background var(--t-hover-out) var(--ease-out);
@@ -341,30 +267,6 @@ button:focus:not(:focus-visible) {
 .link:hover {
   color: var(--text);
 }
-
-/* ---- drawer ------------------------------------------------------------------------------------ */
-.side {
-  position: relative;
-}
-.side-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 var(--sp-2) 0 var(--sp-4);
-  height: 40px;
-  border-bottom: 1px solid var(--line);
-  font-weight: 700;
-}
-body[data-drawer='closed'] .split > .side.leaving {
-  display: block;
-  position: absolute;
-  right: 0;
-  top: 0;
-  bottom: 0;
-  width: var(--drawer-w);
-  z-index: 8;
-  pointer-events: none;
-}
 .btn[aria-pressed='true'] {
   background: var(--raised);
   box-shadow: 0 0 0 1px var(--select);
@@ -375,12 +277,6 @@ body[data-drawer='closed'] .split > .side.leaving {
 
 .privacy .link {
   margin-left: 2px;
-}
-.info .btn .lbl-long {
-  display: inline !important;
-}
-.info kbd {
-  display: none;
 }
 
 /* ---- reduced motion: no travel, only quick opacity -------------------------------------------- */
@@ -402,7 +298,6 @@ body[data-drawer='closed'] .split > .side.leaving {
   .x:active,
   .seg button:active,
   [role='switch']:active::after,
-  .peek,
   .modal .dialog,
   .alert.float,
   .cleanchip,
@@ -474,94 +369,17 @@ body[data-drawer='closed'] .split > .side.leaving {
   color: var(--text-dis);
   cursor: not-allowed;
 }
-
-/* info block: stable height */
-.info .desc {
-  min-height: 32px;
-}
 .note-line {
   padding: var(--sp-1) 0;
   color: var(--text-2);
   font-size: var(--fs-xs);
   line-height: 16px;
 }
-
-/* list rows: tag inline on the name row, strip icons are not buttons */
-.nm-row {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  min-width: 0;
-  height: 20px;
-}
-.nm-row strong {
-  flex: 1 1 auto;
-  /* The name keeps a few characters even next to a long state tag (either language). */
-  min-width: 3ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.nm-row .tag.run {
-  margin-left: 0;
-  /* The state tag is always whole; a long name is cut with an ellipsis instead. */
-  flex: none;
-  height: 18px;
-}
-.nm-row .tag.run .tt {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.nm-row .tag.run .dot {
-  flex: none;
-}
-.item .sub {
-  height: 20px;
-  min-height: 20px;
-  flex-wrap: nowrap;
-}
-.rx,
-.rx.on,
-.rx.off {
-  width: 20px;
-  background: none;
-  box-shadow: none;
-}
-.rx.on {
-  color: var(--text);
-}
-.rx.off {
-  color: var(--text-3);
-  opacity: 0.5;
-}
-.rx.off::after {
-  display: none;
-}
-.rxnames.nofit {
-  display: none;
-}
-.item .th img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.item.nothumb {
-  grid-template-columns: minmax(0, 1fr);
-}
-.item.nothumb .th {
-  display: none;
-}
 .thumb-host {
   position: fixed;
   left: -10000px;
   top: 0;
   pointer-events: none;
-}
-.peek::before {
-  display: none;
 }
 
 .privacy .link {
@@ -580,113 +398,6 @@ body[data-drawer='closed'] .split > .side.leaving {
   z-index: 6;
   margin: 0;
   pointer-events: none;
-}
-.rise {
-  z-index: 3;
-}
-.list.rise,
-.info.rise {
-  position: relative;
-}
-.info.rise {
-  background: var(--surface);
-}
-
-/* narrow window: the open drawer takes the list column instead of covering the preview */
-@media (max-width: 1100px) {
-  body[data-drawer='open']:not([data-clean]) .split > .list {
-    display: none;
-  }
-  body[data-drawer='open'] .split > .side {
-    position: static;
-    width: auto;
-    order: -1;
-    box-shadow: none;
-    border-left: 0;
-    border-right: 1px solid var(--line);
-  }
-}
-
-/* ---- own photos and videos --------------------------------------------------------------------- */
-.item-wrap {
-  position: relative;
-}
-.item-wrap.own > .item {
-  padding-right: 44px;
-}
-.item-x {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 2;
-  opacity: 0.7;
-  transition:
-    opacity var(--t-hover-in) var(--ease-out),
-    background var(--t-hover-in) var(--ease-out);
-}
-.item-wrap:hover > .item-x,
-.item-x:focus-visible {
-  opacity: 1;
-}
-.item .tag.miss {
-  color: var(--warn);
-  box-shadow: inset 0 0 0 1px var(--warn);
-}
-.list-foot {
-  padding: var(--sp-2) var(--sp-3);
-  display: grid;
-  gap: var(--sp-2);
-}
-.own-add {
-  width: 100%;
-  justify-content: center;
-}
-.undo-bar .note-line {
-  font-size: var(--fs-xs);
-  color: var(--text-2);
-}
-/* the drawer is narrow: the title (and its hint) take one line, the control the whole next one */
-.own-look .h3row {
-  margin-top: var(--sp-3);
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: flex-start;
-  row-gap: var(--sp-1);
-}
-.own-look .h3row h3 {
-  margin-bottom: 0;
-}
-.own-look .h3row input.wide {
-  flex: 1 1 100%;
-  min-width: 0;
-  order: 3;
-}
-.own-look .h3row > :not(h3):not(.seg):not(.wide) {
-  white-space: nowrap;
-  margin-left: auto;
-}
-.own-look .h3row .seg {
-  flex: 1 1 100%;
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: 1fr;
-  min-width: 0;
-}
-.own-look .h3row .seg button {
-  padding: 0 var(--sp-1);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-/* the video's own sound: beside the sound reaction, set apart as a block of its own */
-/* A plain row like its neighbours, set apart from the reaction above by air and a hairline. */
-.own-sound {
-  margin-top: var(--sp-3);
-  padding-top: var(--sp-2);
-  border-top: 1px solid var(--line-soft);
-}
-.own-sound[hidden] {
-  display: none;
 }
 
 /* ---- converter transport: the preview volume slides in beside the sound button ----------------- */
@@ -831,30 +542,6 @@ body[data-drawer='closed'] .split > .side.leaving {
   .lk-meter i {
     transition: none;
   }
-}
-
-/* ---- drawer: a thin scrollbar and a calm right margin, nothing wider than the panel ------------ */
-.side {
-  overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-gutter: stable;
-  box-sizing: border-box;
-}
-.side .sec {
-  padding-right: var(--sp-5);
-  box-sizing: border-box;
-}
-.side .privacy,
-.side .row {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-/* ---- floating pieces never sit between the pointer and a control ------------------------------ */
-.list-head,
-.list-tools,
-.list-foot {
-  flex: none;
 }
 
 /* ---- language change: the window fades out, reloads hidden, fades in on the same tab ----------- */

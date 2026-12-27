@@ -15,6 +15,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GetParent;
 
+use crate::cursors::sync::CursorSync;
 use crate::lifecycle;
 use crate::power;
 use crate::runs::{RunKind, Runs};
@@ -74,6 +75,16 @@ pub struct ReportData {
     pub launcher_fps: Option<f64>,
     pub launcher_gpu: Option<String>,
     pub switches: Vec<(&'static str, bool)>,
+    pub cursors: CursorFacts,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorFacts {
+    pub enabled: bool,
+    pub set: String,
+    pub applied: bool,
+    pub size: u32,
 }
 
 /// `RtlGetVersion` is the one honest version call (`GetVersionEx` lies without a manifest).
@@ -237,7 +248,14 @@ pub fn collect(app: &AppHandle) -> ReportData {
         .wallpapers()
         .iter()
         .find_map(|r| wallpaper::current_layout(&r.wp));
+    let cursors = app.state::<CursorSync>().status();
     ReportData {
+        cursors: CursorFacts {
+            enabled: settings.cursors.enabled,
+            set: settings.cursors.set.clone(),
+            applied: cursors.applied,
+            size: cursors.size,
+        },
         startup: crate::startup::marks(),
         version: app.package_info().version.to_string(),
         os: os_text(),
@@ -414,6 +432,14 @@ pub fn render(d: &ReportData) -> String {
         .map(|(name, on)| format!("{name} {}", if *on { "on" } else { "off" }))
         .collect();
     let _ = writeln!(t, "switches: {}", on.join(", "));
+    let _ = writeln!(
+        t,
+        "cursors: enabled {}; set {}; applied {}; size {} px",
+        yes(d.cursors.enabled),
+        d.cursors.set,
+        yes(d.cursors.applied),
+        d.cursors.size
+    );
     t
 }
 
@@ -479,6 +505,12 @@ mod tests {
             launcher_fps: None,
             launcher_gpu: None,
             switches: vec![("cursor", true), ("sound", false)],
+            cursors: CursorFacts {
+                enabled: true,
+                set: "blade".into(),
+                applied: false,
+                size: 48,
+            },
         }
     }
 
@@ -494,6 +526,7 @@ mod tests {
             "frame limiter: 60 fps",
             "covered: no (rule: none)",
             "switches: cursor on, sound off",
+            "cursors: enabled yes; set blade; applied no; size 48 px",
         ] {
             assert!(text.contains(needle), "missing: {needle}\n{text}");
         }

@@ -2,11 +2,13 @@ import type { MonitorInfo, PowerSaver, RunView, Settings } from '../ipc';
 import { NO_SAVER } from './power';
 import {
   filterItems,
-  moveSelection,
   reconcileSelection,
-  type Move,
+  sortItems,
+  type LibraryFilter,
+  type SortKey,
   type ThemeItem,
 } from './library';
+import type { LibraryMode, LibraryPlace } from './library-view';
 import {
   applyMonitorLost,
   applyStartWallpaper,
@@ -38,7 +40,12 @@ export interface AppState {
   themes: readonly ThemeItem[];
   selectedId: string | null;
   query: string;
-  searchOpen: boolean;
+  filter: LibraryFilter;
+  sort: SortKey;
+  /** The library's grid of cards, or the preview grown to the centre with the cards in a strip. */
+  view: LibraryMode;
+  /** The last change of view or clean mode came from the keyboard: applied without motion. */
+  instant: boolean;
   /** The shell's list of runs (mirrored; replaced wholesale by `runs`). */
   runs: readonly RunView[];
   /** A wallpaper is being attached (shown as "attaching", the control is inactive). */
@@ -49,9 +56,6 @@ export interface AppState {
   /** Target of "On wallpaper": one monitor (1-based) or all. */
   monitorChoice: 'all' | number;
   settings: Settings;
-  /** The user's choice in this session; null = follow the window width. */
-  drawerUser: boolean | null;
-  narrow: boolean;
   clean: boolean;
   /** Theme shown in the hover mini-preview. */
   peekId: string | null;
@@ -74,15 +78,16 @@ export const initialState: AppState = {
   themes: [],
   selectedId: null,
   query: '',
-  searchOpen: false,
+  filter: 'all',
+  sort: 'recent',
+  view: 'grid',
+  instant: false,
   runs: [],
   attaching: null,
   failures: {},
   monitors: [],
   monitorChoice: 1,
   settings: DEFAULT_SETTINGS,
-  drawerUser: null,
-  narrow: false,
   clean: false,
   peekId: null,
   dialog: null,
@@ -108,12 +113,12 @@ export type Action =
   | { type: 'own'; own: readonly OwnView[] }
   | { type: 'tab'; tab: Tab }
   | { type: 'select'; id: string }
-  | { type: 'move'; move: Move }
   | { type: 'query'; value: string }
-  | { type: 'search-open' }
-  | { type: 'search-close' }
-  | { type: 'drawer-toggle' }
-  | { type: 'clean'; on: boolean }
+  | { type: 'filter'; value: LibraryFilter }
+  | { type: 'sort'; value: SortKey }
+  | { type: 'view'; view: LibraryMode; instant?: boolean }
+  | { type: 'restore-place'; place: LibraryPlace }
+  | { type: 'clean'; on: boolean; instant?: boolean }
   | { type: 'runs'; runs: readonly RunView[] }
   | { type: 'start-window'; themeId: string }
   | { type: 'attach-begin'; themeId: string; monitors: number[] }
@@ -129,7 +134,6 @@ export type Action =
   | { type: 'dialog'; dialog: DialogState }
   | { type: 'peek'; id: string | null }
   | { type: 'maximized'; value: boolean }
-  | { type: 'narrow'; value: boolean }
   | { type: 'notice'; text: string | null; done?: boolean }
   | { type: 'power'; saver: PowerSaver }
   | { type: 'zone-select'; zone: number }
@@ -137,12 +141,16 @@ export type Action =
 
 // --- selectors ---------------------------------------------------------------------------------
 
-export const visibleItems = (s: AppState): ThemeItem[] => filterItems(s.themes, s.query);
+/** The cards of the grid (and the strip): filtered, then sorted. */
+export const visibleItems = (s: AppState): ThemeItem[] =>
+  sortItems(
+    filterItems(s.themes, s.query, s.filter),
+    s.sort,
+    new Set(effRuns(s).map((r) => r.themeId)),
+  );
 
 export const selectedItem = (s: AppState): ThemeItem | null =>
   s.themes.find((i) => i.id === s.selectedId) ?? null;
-
-export const drawerOpen = (s: AppState): boolean => s.drawerUser ?? !s.narrow;
 
 /** What runs where, with zones counted: a theme is on a wallpaper when any zone of it runs it. */
 export const effRuns = (s: AppState): RunView[] => effectiveRuns(s.runs, s.settings.zones);
@@ -212,6 +220,30 @@ function withoutFailure(
   return rest;
 }
 
+/**
+ * Who takes the selection of a removed entry: the next working card after it in the order that was
+ * on screen, else the one before; a card whose file is gone only when there is no other.
+ */
+function successor(
+  before: readonly ThemeItem[],
+  after: readonly ThemeItem[],
+  removed: string | null,
+): string | null {
+  const at = before.findIndex((i) => i.id === removed);
+  const order = [...before.slice(at + 1), ...before.slice(0, Math.max(0, at)).reverse()];
+  const working = new Set(after.filter((i) => i.own?.missing !== true).map((i) => i.id));
+  const near = order.find((i) => working.has(i.id))?.id;
+  return (
+    near ??
+    reconcileSelection(
+      after.filter((i) => working.has(i.id)),
+      null,
+    ) ??
+    after[0]?.id ??
+    null
+  );
+}
+
 export function reduce(s: AppState, a: Action): AppState {
   switch (a.type) {
     case 'boot': {
@@ -239,7 +271,11 @@ export function reduce(s: AppState, a: Action): AppState {
     }
     case 'own': {
       const next = { ...s, themes: withOwn(s.themes, a.own), peekId: null };
-      return { ...next, selectedId: reconcileSelection(visibleItems(next), s.selectedId) };
+      // A removed entry hands the selection to the first card still shown.
+      const shown = visibleItems(next);
+      if (next.themes.some((t) => t.id === s.selectedId)) return next;
+      const pool = shown.length > 0 ? shown : next.themes;
+      return { ...next, selectedId: successor(visibleItems(s), pool, s.selectedId) };
     }
     case 'tab':
       return s.tab === a.tab ? s : { ...s, tab: a.tab, clean: false, peekId: null };
@@ -253,25 +289,30 @@ export function reduce(s: AppState, a: Action): AppState {
         monitorChoice: choiceFor(effRuns(s), a.id, s.monitors, s.monitorChoice),
       };
     }
-    case 'move': {
-      const id = moveSelection(visibleItems(s), s.selectedId, a.move);
-      return id === null ? s : reduce(s, { type: 'select', id });
-    }
-    case 'query': {
-      const next = { ...s, query: a.value };
-      const selectedId = reconcileSelection(visibleItems(next), s.selectedId);
-      return { ...next, selectedId, peekId: null };
-    }
-    case 'search-open':
-      return s.searchOpen ? s : { ...s, searchOpen: true };
-    case 'search-close': {
-      const next = { ...s, searchOpen: false, query: '' };
-      return { ...next, selectedId: reconcileSelection(visibleItems(next), s.selectedId) };
-    }
-    case 'drawer-toggle':
-      return { ...s, drawerUser: !drawerOpen(s) };
+    // Searching and filtering never change the selection: the panel keeps showing it.
+    case 'query':
+      return { ...s, query: a.value, peekId: null };
+    case 'filter':
+      return s.filter === a.value ? s : { ...s, filter: a.value, peekId: null };
+    case 'sort':
+      return s.sort === a.value ? s : { ...s, sort: a.value, peekId: null };
+    case 'view':
+      return s.view === a.view
+        ? s
+        : { ...s, view: a.view, instant: a.instant ?? false, clean: false, peekId: null };
+    case 'restore-place':
+      return {
+        ...s,
+        query: a.place.query,
+        filter: a.place.filter,
+        sort: a.place.sort,
+        view: a.place.view,
+        instant: true,
+      };
     case 'clean':
-      return s.clean === a.on ? s : { ...s, clean: a.on, peekId: null };
+      return s.clean === a.on
+        ? s
+        : { ...s, clean: a.on, instant: a.instant ?? false, peekId: null };
     case 'runs':
       return {
         ...s,
@@ -337,8 +378,6 @@ export function reduce(s: AppState, a: Action): AppState {
       return s.peekId === a.id ? s : { ...s, peekId: a.id };
     case 'maximized':
       return s.maximized === a.value ? s : { ...s, maximized: a.value };
-    case 'narrow':
-      return s.narrow === a.value ? s : { ...s, narrow: a.value };
     case 'notice':
       return s.notice === a.text && s.noticeDone === (a.done ?? false)
         ? s

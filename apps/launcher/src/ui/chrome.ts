@@ -1,6 +1,6 @@
 import { t } from '../copy';
 import { saverNote } from '../model/power';
-import { drawerOpen, hasWallpaper, statusOf, type AppState, type Tab } from '../model/state';
+import { hasWallpaper, statusOf, type AppState, type Tab } from '../model/state';
 import { append, clear, el, setAttr, setText } from './dom';
 import { icon, type IconName } from './icons';
 import { placeIndicator } from './motion';
@@ -381,10 +381,9 @@ export class ExportCloseDialog {
   }
 }
 
-/** Shows the drawer state on the body (CSS keys off it). */
+/** Shows the monitor count and clean mode on the body (CSS keys off them). */
 export function applyBodyState(s: AppState): void {
   const body = document.body;
-  setAttr(body, 'data-drawer', drawerOpen(s) ? 'open' : 'closed');
   setAttr(body, 'data-monitors', String(Math.max(1, s.monitors.length)));
   if (s.clean && s.tab === 'library') body.setAttribute('data-clean', '');
   else body.removeAttribute('data-clean');

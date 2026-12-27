@@ -965,6 +965,9 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
                 if let Some(accent) = app.try_state::<crate::accent::AccentSync>() {
                     accent.restore();
                 }
+                if let Some(cursors) = app.try_state::<crate::cursors::sync::CursorSync>() {
+                    cursors.shutdown();
+                }
             }
         }
         RunEvent::Exit => {
@@ -973,6 +976,9 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
             // app no longer answer Windows' notification here, so the wait is bounded.
             if let Some(accent) = app.try_state::<crate::accent::AccentSync>() {
                 accent.restore_and_wait(ACCENT_EXIT_WAIT);
+            }
+            if let Some(cursors) = app.try_state::<crate::cursors::sync::CursorSync>() {
+                cursors.shutdown_and_wait(ACCENT_EXIT_WAIT);
             }
             tray::remove(app);
         }

@@ -550,6 +550,9 @@ export const setupImportCancel = (token: string): Promise<void> =>
 export const ownRelink = async (id: string, labels: OwnDialogLabels): Promise<OwnView | null> =>
   parseOwnList([await invoke('own_relink', { id, labels })])[0] ?? null;
 
+/** Gives a card another name; answers the list. */
+export const ownRename = async (id: string, name: string): Promise<OwnView[]> =>
+  parseOwnList(await invoke('own_rename', { id, name }));
 /** Returns the list without the entry; `ownUndoRemove` brings the last removed one back. */
 export const ownRemove = async (id: string): Promise<OwnView[]> =>
   parseOwnList(await invoke('own_remove', { id }));
