@@ -131,7 +131,11 @@ export function createSetupFlow(deps: SetupFlowDeps) {
     if (summary.kind === 'builtin') {
       known = item !== undefined;
       body = item
-        ? [t('imp.builtin', { names: listOrNone(item.reacts) }), t('imp.noCodeBuiltin')]
+        ? [
+            t('imp.builtin', { names: listOrNone(item.reacts) }),
+            ...(summary.recoloured ? [t('imp.colours')] : []),
+            t('imp.noCodeBuiltin'),
+          ]
         : [t('imp.unknownTheme', { id: summary.themeId ?? '' })];
     } else if (summary.kind === 'code') {
       body = [t('imp.code', { names: listOrNone(summary.reacts) }), t('imp.codeWarn')];

@@ -12,9 +12,11 @@ const APP_COMMANDS: &[&str] = &[
     "autostart_fast_get",
     "autostart_fast_set",
     "accent_report",
-    // Cursor sets: the list, a preview picture and the two choices.
+    // Cursor sets: the list, a preview picture, the two choices and imported packs.
     "cursor_sets",
     "cursor_preview",
+    "cursor_import",
+    "cursor_remove",
     "cursor_settings_set",
     "theme_cursor_set",
     "lockscreen_state",

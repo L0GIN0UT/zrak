@@ -72,7 +72,7 @@ fn spinner(centre: (f32, f32), radius: f32, frame: u32, tint: Rgb) -> Group {
                 b: polar(centre, radius, turn),
                 r: LINE,
             };
-            (tick, spin_colour(i, frame, tint))
+            (tick, spin_colour(i, SPIN_FRAMES, frame, tint))
         })
         .collect()
 }

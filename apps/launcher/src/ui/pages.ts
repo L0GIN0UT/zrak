@@ -12,8 +12,10 @@ import { LaunchControls } from './startup-controls';
 import type { LockScreenModel } from '../model/lockscreen';
 import { reducedMotion } from './motion';
 import { AboutSection, UpdatesRow, type AboutHost } from './about';
+import { CursorSettings, type CursorSettingsActions } from './cursor-settings';
 
-export interface SettingsActions {
+export interface SettingsActions extends CursorSettingsActions {
+  dismissNotice(): void;
   change(patch: (s: Settings) => Settings): void;
   /** Start with Windows and early start: the model that talks to the shell. */
   startup: StartupModel;
@@ -144,6 +146,7 @@ export class SettingsView {
   constructor(private readonly actions: SettingsActions) {
     this.updates = new UpdatesRow(actions.host);
     this.about = new AboutSection(actions.host);
+    this.cursors = new CursorSettings(actions);
     this.launch = new LaunchControls({
       startup: actions.startup,
       changeAccent: (v) => actions.change((s) => ({ ...s, systemAccent: v })),
@@ -164,7 +167,7 @@ export class SettingsView {
     col.append(this.section('s-win', t('set.window'), ROWS.window));
     const wall = this.section('s-wall', t('set.wallpapers'), ROWS.wallpapers);
     wall.append(this.launch.accent.root, this.launch.selection.root, this.lockRow());
-    col.append(wall);
+    col.append(wall, this.cursors.root);
     col.append(this.perfSection());
     col.append(this.powerSection());
     const priv = this.section('s-priv', t('set.privacy'), ROWS.privacy);
@@ -176,10 +179,37 @@ export class SettingsView {
     this.updatesTitle = updates.querySelector('h2');
     col.append(updates);
     col.append(this.about.root);
-    this.root.append(col);
+    this.root.append(col, this.buildAlert());
   }
 
   private readonly launch: LaunchControls;
+  private readonly cursors: CursorSettings;
+  private readonly alert = el('div', { class: 'alert float', role: 'alert' });
+  private readonly alertText = el('b');
+
+  /** The notice of the app, on this page too (the library shows it over its preview). */
+  private buildAlert(): HTMLElement {
+    const close = el('button', {
+      type: 'button',
+      class: 'x',
+      'aria-label': t('common.dismiss'),
+      title: t('common.dismiss'),
+    });
+    close.append(icon('close'));
+    close.addEventListener('click', () => this.actions.dismissNotice());
+    this.alert.append(icon('alert'), el('div', { class: 'msg' }, this.alertText), close);
+    this.alert.inert = true;
+    return this.alert;
+  }
+
+  private renderAlert(s: AppState): void {
+    const shown = s.notice !== null;
+    this.alert.toggleAttribute('data-open', shown);
+    this.alert.inert = !shown;
+    this.alert.setAttribute('role', s.noticeDone ? 'status' : 'alert');
+    // The old text stays while the banner fades out.
+    if (s.notice !== null) setText(this.alertText, s.notice);
+  }
   private updatesTitle: HTMLElement | null = null;
   private readonly updateMark = icon('alert');
 
@@ -314,6 +344,8 @@ export class SettingsView {
   }
 
   render(s: AppState): void {
+    this.renderAlert(s);
+    if (s.tab === 'settings') this.cursors.show();
     if (s.tab === 'settings' && !this.loaded) {
       // What the shell knows about updates and the build: asked once, when the tab is first shown.
       this.loaded = true;
@@ -324,6 +356,7 @@ export class SettingsView {
     this.current = s.settings;
     this.language.set(currentLanguage());
     this.launch.renderSettings(s.settings);
+    this.cursors.render(s.settings.cursors);
     this.batteryStop.set(s.settings.batteryStopBelow);
     for (const { row, sw } of this.switches.values()) {
       sw.setAttribute('aria-checked', String(row.get(s.settings)));

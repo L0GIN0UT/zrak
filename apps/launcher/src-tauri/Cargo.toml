@@ -34,8 +34,8 @@ sha2 = "0.11"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # OS random numbers for unguessable source / output tokens.
 getrandom = "0.3"
-# The cursor contact sheet of spike builds (same version Tauri already uses).
-png = { version = "0.18", optional = true }
+# PNG pictures inside imported cursor files (same version Tauri already uses).
+png = "0.18"
 # Same major as the version tao/wry/tauri already pull in, so there is one copy in the tree.
 windows = { version = "0.62", features = [
   "Foundation",
@@ -70,7 +70,7 @@ windows = { version = "0.62", features = [
 default = []
 # Diagnostics and measurement surface of the Phase 0 spike: --selftest, --spawn-and-hang,
 # --stats-file, --debug-marker, --cursor-sheet and the ffmpeg_start_test command. Never part of a release build.
-spike = ["dep:png"]
+spike = []
 # The updater plugin; inert until tauri.conf.json has plugins.updater (a key and an endpoint).
 updater = ["dep:tauri-plugin-updater"]
 

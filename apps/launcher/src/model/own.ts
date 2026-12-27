@@ -9,24 +9,34 @@ import {
   CHARSET_IDS,
   COLS_MAX,
   COLS_MIN,
+  CUSTOM_TONES,
+  DEFAULT_CUSTOM_COLORS,
   DEFAULT_STYLE_SETTINGS,
-  PALETTES,
+  HUE_RANGE,
+  PALETTE_CHOICES,
+  SATURATION_RANGE,
   WEIGHTS,
   gridFor,
-  type PaletteId,
+  renderConfig,
+  type ColourSettings,
+  type CustomColors,
+  type RenderConfig,
   type StyleSettings,
   type Weight,
 } from '../ui/converter/style-model';
 import type { Fit } from '../ui/converter/targets';
+import { normalizeHex } from './color';
 import type { ThemeItem } from './library';
 import { defaultLinks, normalizeLinks, type ReactionLink, type SourceId } from './reactions';
 
 export const OWN_PREFIX = 'own-';
 export const isOwnId = (id: string): boolean => id.startsWith(OWN_PREFIX);
 
+/** How much of each reaction link reaches the picture, in percent. */
+export const STRENGTH_RANGE = { min: 0, max: 100 } as const;
+
 /** What a library theme keeps of the converter's look. */
-export interface OwnStyle {
-  palette: PaletteId;
+export interface OwnStyle extends ColourSettings {
   /** Grid columns; the rows follow the shape of the window. */
   cols: number;
   charset: CharsetName;
@@ -36,18 +46,11 @@ export interface OwnStyle {
   sound: boolean;
   /** Sound volume in percent, an integer 0..100. */
   volume: number;
+  /** Strength of the reaction links in percent (`STRENGTH_RANGE`). */
+  strength: number;
 }
 
 export const DEFAULT_OWN_VOLUME = 50;
-
-/**
- * The palettes offered for an own photo or video: the file's own colours first (a new entry starts
- * with them, it is the user's picture), then the product's palettes.
- */
-export const OWN_PALETTES: readonly OwnStyle['palette'][] = [
-  'source',
-  ...PALETTES.filter((p) => p !== 'source'),
-];
 
 export const DEFAULT_OWN_STYLE: OwnStyle = Object.freeze({
   palette: 'source',
@@ -57,6 +60,10 @@ export const DEFAULT_OWN_STYLE: OwnStyle = Object.freeze({
   fit: 'cover',
   sound: false,
   volume: DEFAULT_OWN_VOLUME,
+  custom: DEFAULT_CUSTOM_COLORS,
+  hue: 0,
+  saturation: 100,
+  strength: STRENGTH_RANGE.max,
 });
 
 /** A volume in percent from anything: clamped to 0..100, whole, the default when not a number. */
@@ -172,6 +179,18 @@ const FRAME_16_9 = { width: 16, height: 9 };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 
+const clampInt = (v: unknown, range: { min: number; max: number }, fallback: number): number =>
+  typeof v === 'number' && Number.isFinite(v)
+    ? Math.round(Math.min(range.max, Math.max(range.min, v)))
+    : fallback;
+
+function normalizeCustom(raw: unknown): CustomColors {
+  const source = isObj(raw) ? raw : {};
+  return Object.fromEntries(
+    CUSTOM_TONES.map((t) => [t, normalizeHex(source[t]) ?? DEFAULT_CUSTOM_COLORS[t]]),
+  ) as CustomColors;
+}
+
 /** A style from the shell; anything it does not offer falls back to the default. */
 export function normalizeOwnStyle(raw: unknown): OwnStyle {
   const d = DEFAULT_OWN_STYLE;
@@ -179,13 +198,17 @@ export function normalizeOwnStyle(raw: unknown): OwnStyle {
   const cols =
     typeof raw['cols'] === 'number' && Number.isFinite(raw['cols']) ? raw['cols'] : d.cols;
   return {
-    palette: PALETTES.find((p) => p === raw['palette']) ?? d.palette,
+    palette: PALETTE_CHOICES.find((p) => p === raw['palette']) ?? d.palette,
     cols: Math.round(Math.min(COLS_MAX, Math.max(COLS_MIN, cols))),
     charset: CHARSET_IDS.find((c) => c === raw['charset']) ?? d.charset,
     weight: WEIGHTS.find((w) => w === raw['weight']) ?? d.weight,
     fit: raw['fit'] === 'contain' ? 'contain' : 'cover',
     sound: raw['sound'] === true,
     volume: clampVolume(raw['volume']),
+    custom: normalizeCustom(raw['custom']),
+    hue: clampInt(raw['hue'], HUE_RANGE, d.hue),
+    saturation: clampInt(raw['saturation'], SATURATION_RANGE, d.saturation),
+    strength: clampInt(raw['strength'], STRENGTH_RANGE, d.strength),
   };
 }
 
@@ -218,10 +241,21 @@ export function ownStyleSettings(style: OwnStyle): StyleSettings {
   return {
     ...DEFAULT_STYLE_SETTINGS,
     palette: style.palette,
+    custom: style.custom,
+    hue: style.hue,
+    saturation: style.saturation,
     density: style.cols,
     charset: style.charset,
     weight: style.weight,
   };
+}
+
+/** What the engine needs to draw an own file with this look on a frame of this shape. */
+export function ownRenderConfig(
+  style: OwnStyle,
+  frame: { width: number; height: number },
+): RenderConfig {
+  return renderConfig(ownStyleSettings(style), frame, style.fit);
 }
 
 /** The list item of an entry: the grid is the 16:9 one the preview box is cut to. */
@@ -262,13 +296,22 @@ export function withOwn(items: readonly ThemeItem[], own: readonly OwnView[]): T
   return [...items.filter((i) => i.own === undefined), ...own.map(ownItem)];
 }
 
-/** A string that changes exactly when the look does (the sound switch and volume are not in it). */
+/**
+ * A string that changes exactly when the look does (the sound switch, the volume and the reaction
+ * strength are not in it: they change live).
+ */
 export const lookKey = (style: OwnStyle): string =>
-  JSON.stringify({ ...style, sound: false, volume: DEFAULT_OWN_VOLUME });
+  JSON.stringify({
+    ...style,
+    sound: false,
+    volume: DEFAULT_OWN_VOLUME,
+    strength: STRENGTH_RANGE.max,
+  });
 
 /**
  * `a` and `b` describe the same look (a change of any field restarts the preview). The sound
- * switch and volume are not part of the look: they change live, the video keeps playing.
+ * switch, the volume and the reaction strength are not part of the look: they change live, the
+ * video keeps playing.
  */
 export function sameOwnStyle(a: OwnStyle, b: OwnStyle): boolean {
   return (
@@ -276,6 +319,9 @@ export function sameOwnStyle(a: OwnStyle, b: OwnStyle): boolean {
     a.cols === b.cols &&
     a.charset === b.charset &&
     a.weight === b.weight &&
-    a.fit === b.fit
+    a.fit === b.fit &&
+    a.hue === b.hue &&
+    a.saturation === b.saturation &&
+    CUSTOM_TONES.every((t) => a.custom[t] === b.custom[t])
   );
 }

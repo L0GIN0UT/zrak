@@ -7,6 +7,7 @@ import {
   CHARSETS,
   DEFAULT_EFFECTS,
   PRESETS,
+  customPalette,
   samplePalette,
   type CharsetName,
   type Effects,
@@ -17,7 +18,43 @@ import {
 import type { Dims, Fit } from './targets';
 
 export type PaletteId = PresetName;
-export const PALETTES: readonly PaletteId[] = ['crimson', 'mono', 'amber', 'source'];
+/** A palette of the chooser: an engine preset, or three colours of the user's own. */
+export type PaletteChoice = PaletteId | 'custom';
+/** The order of the palette swatches, the same in every panel: the file's own colours first. */
+export const PALETTE_CHOICES: readonly PaletteChoice[] = [
+  'source',
+  'crimson',
+  'mono',
+  'amber',
+  'custom',
+];
+
+export const CUSTOM_TONES = ['dark', 'mid', 'light', 'background'] as const;
+export type CustomTone = (typeof CUSTOM_TONES)[number];
+/** `#rrggbb` colours of the `custom` palette. */
+export type CustomColors = Record<CustomTone, string>;
+
+export const DEFAULT_CUSTOM_COLORS: CustomColors = Object.freeze({
+  dark: '#1d4a63',
+  mid: '#3ec6e0',
+  light: '#eefbff',
+  background: '#000000',
+});
+
+export const HUE_RANGE = { min: -180, max: 180 } as const;
+/** Percent; 100 = as in the file. */
+export const SATURATION_RANGE = { min: 0, max: 200 } as const;
+
+/** What the colour controls edit. */
+export interface ColourSettings {
+  palette: PaletteChoice;
+  /** The colours of the `custom` palette. */
+  custom: CustomColors;
+  /** Hue rotation of the source's own colours in degrees. */
+  hue: number;
+  /** Saturation of the source's own colours in percent. */
+  saturation: number;
+}
 
 export type Density = 'low' | 'medium' | 'high';
 export const DENSITIES: readonly Density[] = ['low', 'medium', 'high'];
@@ -33,8 +70,7 @@ export type Weight = (typeof WEIGHTS)[number];
 export const FONT_FAMILY = '"JetBrains Mono"';
 
 /** Everything the style panel controls. Numbers are percent (0..100) unless noted. */
-export interface StyleSettings {
-  palette: PaletteId;
+export interface StyleSettings extends ColourSettings {
   /** A density preset follows the frame shape; a number is the user's own column count. */
   density: Density | number;
   charset: CharsetName;
@@ -57,6 +93,9 @@ export interface StyleSettings {
 
 export const DEFAULT_STYLE_SETTINGS: StyleSettings = Object.freeze({
   palette: 'crimson',
+  custom: DEFAULT_CUSTOM_COLORS,
+  hue: 0,
+  saturation: 100,
   density: 'medium',
   charset: 'symbols',
   weight: 500,
@@ -74,7 +113,7 @@ export const DEFAULT_STYLE_SETTINGS: StyleSettings = Object.freeze({
 export type ResetGroup = 'look' | 'fx' | 'fine';
 
 const GROUP_FIELDS: Readonly<Record<ResetGroup, readonly (keyof StyleSettings)[]>> = {
-  look: ['palette', 'density', 'charset', 'weight'],
+  look: ['palette', 'custom', 'hue', 'saturation', 'density', 'charset', 'weight'],
   fx: ['fx', 'tear', 'split', 'scan'],
   fine: ['detail', 'shoulder', 'dither', 'gamma', 'background'],
 };
@@ -87,7 +126,11 @@ export function resetGroup(s: StyleSettings, group: ResetGroup): StyleSettings {
 
 /** True when the group differs from the defaults (the "reset" button is enabled). */
 export function groupChanged(s: StyleSettings, group: ResetGroup): boolean {
-  return GROUP_FIELDS[group].some((key) => s[key] !== DEFAULT_STYLE_SETTINGS[key]);
+  return GROUP_FIELDS[group].some((key) =>
+    key === 'custom'
+      ? CUSTOM_TONES.some((tone) => s.custom[tone] !== DEFAULT_CUSTOM_COLORS[tone])
+      : s[key] !== DEFAULT_STYLE_SETTINGS[key],
+  );
 }
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
@@ -114,14 +157,17 @@ export function densityOf(s: StyleSettings, frame: Dims): Density | null {
   return DENSITIES.find((d) => effectiveCols({ ...s, density: d }, frame) === cols) ?? null;
 }
 
+/** The engine preset behind a choice: the custom colours take their tone settings from mono. */
+const presetOf = (palette: PaletteChoice): PaletteId => (palette === 'custom' ? 'mono' : palette);
+
 /** The palette's own values, shown by the sliders until the user moves them. */
-export function paletteDefaults(palette: PaletteId): {
+export function paletteDefaults(palette: PaletteChoice): {
   detail: number;
   shoulder: number;
   dither: number;
   gamma: number;
 } {
-  const p = PRESETS[palette];
+  const p = PRESETS[presetOf(palette)];
   return {
     detail: Math.round(p.detail * 100),
     shoulder: Math.round(p.shoulder * 100),
@@ -183,12 +229,26 @@ export interface RenderConfig {
   cellAspect: number;
 }
 
+/** The colour mode and background the choice puts over its preset. */
+function paletteColours(s: StyleSettings): Partial<Style> {
+  if (s.palette === 'custom') {
+    const { dark, mid, light, background } = s.custom;
+    return {
+      color: customPalette(parseHex(dark), parseHex(mid), parseHex(light)),
+      background: parseHex(background),
+    };
+  }
+  const background = parseHex(s.background);
+  if (s.palette !== 'source') return { background };
+  return { color: { mode: 'source', hue: s.hue, saturation: s.saturation / 100 }, background };
+}
+
 /** What the engine needs for this look on a frame of this shape. */
 export function renderConfig(s: StyleSettings, frame: Dims, fit: Fit): RenderConfig {
   const cols = effectiveCols(s, frame);
   const grid = gridFor(cols, frame);
   const fine = effectiveFine(s);
-  const preset = PRESETS[s.palette];
+  const preset = PRESETS[presetOf(s.palette)];
   const level = clamp(s.fx, 0, 100) / 100;
   const charsetText = CHARSETS[s.charset];
   return {
@@ -203,7 +263,7 @@ export function renderConfig(s: StyleSettings, frame: Dims, fit: Fit): RenderCon
       shoulder: fine.shoulder / 100,
       dither: fine.dither / 100,
       gamma: fine.gamma / 100,
-      background: parseHex(s.background),
+      ...paletteColours(s),
     },
     effects: {
       ...DEFAULT_EFFECTS,

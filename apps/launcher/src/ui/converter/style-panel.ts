@@ -1,22 +1,14 @@
 /** The "Стиль" panel: the look of the ASCII picture. Every change reaches the preview at once. */
-import { plural, t } from '../../copy';
-import { formatDecimal } from './format';
-import { el } from '../dom';
-import {
-  Disclosure,
-  Segmented,
-  Slider,
-  Swatches,
-  nextId,
-  resetButton,
-  type SegItem,
-} from './controls';
+import { plural, t, type CopyKey } from '../../copy';
+import { el, setAttr } from '../dom';
+import { ColorPopover } from '../library/color-popover';
+import { ColourControls } from '../library/colour-controls';
+import { Disclosure, Segmented, Slider, nextId, resetButton, type SegItem } from './controls';
 import {
   CHARSET_IDS,
   COLS_MAX,
   COLS_MIN,
   DENSITIES,
-  PALETTES,
   WEIGHTS,
   densityOf,
   effectiveCols,
@@ -24,7 +16,6 @@ import {
   gridFor,
   groupChanged,
   isHex,
-  swatchGradient,
   type ResetGroup,
   type StyleSettings,
 } from './style-model';
@@ -47,12 +38,28 @@ function titleRow(text: string, reset?: HTMLElement): HTMLElement {
   return el('div', { class: 'h3row' }, el('h3', {}, text), reset);
 }
 
+const hint = (key: CopyKey): HTMLElement => el('p', { class: 'hint' }, t(key));
+
+/** A group of options under its name, with the line that says what it does. */
+function group(title: CopyKey, note: CopyKey, control: HTMLElement): HTMLElement[] {
+  const line = hint(note);
+  line.id = nextId('st-hint');
+  setAttr(control, 'aria-describedby', line.id);
+  return [el('h3', {}, t(title)), line, control];
+}
+
+/** The one thing the converter's colours belong to: the file on show. */
+const OWNER = 'converter';
+
 export class StylePanel {
   readonly root = el('section', { class: 'sec', 'aria-labelledby': 'st-title' });
   /** The part that is locked as one (dimmed and inert). */
   readonly scroll = el('div', { class: 'style-scroll' });
   private frame: Dims = { width: 16, height: 9 };
-  private readonly palette: Swatches<StyleSettings['palette']>;
+  private readonly picker = new ColorPopover();
+  private readonly colours: ColourControls;
+  /** The background of every palette but the user's own, which has it among its tones. */
+  private readonly background = el('div', { class: 'collapse' });
   private readonly density: Segmented<'low' | 'medium' | 'high'>;
   private readonly cols: Slider;
   private readonly charset: Segmented<StyleSettings['charset']>;
@@ -72,21 +79,32 @@ export class StylePanel {
 
   constructor(a: StylePanelActions) {
     const slider = (
-      label: string,
+      name: CopyKey,
       min: number,
       max: number,
       onInput: (v: number) => void,
-      hint?: (v: number) => string,
+      value?: (v: number) => string,
       step = 1,
-    ): Slider =>
-      new Slider({
+    ): Slider => {
+      const label = t(name);
+      return new Slider({
         label,
         min,
         max,
         step,
         numberLabel: t('st.number', { label }),
         onInput,
-        ...(hint ? { hint } : {}),
+        ...(value ? { hint: value } : {}),
+      });
+    };
+    const described = (name: CopyKey, onInput: (v: number) => void, max = 100): Slider =>
+      new Slider({
+        label: t(name),
+        min: 0,
+        max,
+        numberLabel: t('st.number', { label: t(name) }),
+        note: t(`${name}.hint` as CopyKey),
+        onInput,
       });
     const reset = (group: ResetGroup, title: string): HTMLButtonElement => {
       const b = resetButton(title, () => a.reset(group));
@@ -94,15 +112,7 @@ export class StylePanel {
       return b;
     };
 
-    this.palette = new Swatches(
-      PALETTES.map((p) => ({
-        value: p,
-        label: t(`st.pal.${p}`),
-        gradient: swatchGradient(p),
-      })),
-      t('st.palette'),
-      (palette) => a.change({ palette }),
-    );
+    this.colours = new ColourControls(this.picker, (_, patch) => a.change(patch));
     this.density = new Segmented(
       DENSITIES.map((d): SegItem<'low' | 'medium' | 'high'> => ({
         value: d,
@@ -112,7 +122,7 @@ export class StylePanel {
       (density) => a.change({ density }),
     );
     this.cols = slider(
-      t('st.cols'),
+      'st.cols',
       COLS_MIN,
       COLS_MAX,
       (density) => a.change({ density }),
@@ -131,27 +141,30 @@ export class StylePanel {
       t('st.weight'),
       (weight) => a.change({ weight: weight as StyleSettings['weight'] }),
     );
-    this.fx = slider(
-      t('st.fx.amount'),
-      0,
-      100,
-      (fx) => a.change({ fx }),
-      (v) => (v === 0 ? t('st.fx.zero') : ''),
-    );
-    this.detail = slider(t('st.detail'), 0, 100, (detail) => a.change({ detail }));
-    this.shoulder = slider(t('st.shoulder'), 0, 100, (shoulder) => a.change({ shoulder }));
-    this.dither = slider(t('st.dither'), 0, 100, (dither) => a.change({ dither }));
-    this.gamma = slider(
-      t('st.gamma'),
-      50,
-      250,
-      (gamma) => a.change({ gamma }),
-      (v) => formatDecimal(v / 100, 2),
-      5,
-    );
-    this.tear = slider(t('st.tear'), 0, 100, (tear) => a.change({ tear }));
-    this.split = slider(t('st.split'), 0, 100, (split) => a.change({ split }));
-    this.scan = slider(t('st.scan'), 0, 100, (scan) => a.change({ scan }));
+    this.fx = new Slider({
+      label: t('st.fx.amount'),
+      min: 0,
+      max: 100,
+      numberLabel: t('st.number', { label: t('st.fx.amount') }),
+      note: t('st.fx.hint'),
+      hint: (v) => (v === 0 ? t('st.fx.zero') : ''),
+      onInput: (fx) => a.change({ fx }),
+    });
+    this.detail = described('st.detail', (detail) => a.change({ detail }));
+    this.shoulder = described('st.shoulder', (shoulder) => a.change({ shoulder }));
+    this.dither = described('st.dither', (dither) => a.change({ dither }));
+    this.gamma = new Slider({
+      label: t('st.gamma'),
+      min: 50,
+      max: 250,
+      step: 5,
+      numberLabel: t('st.number', { label: t('st.gamma') }),
+      note: t('st.gamma.hint'),
+      onInput: (gamma) => a.change({ gamma }),
+    });
+    this.tear = described('st.tear', (tear) => a.change({ tear }));
+    this.split = described('st.split', (split) => a.change({ split }));
+    this.scan = described('st.scan', (scan) => a.change({ scan }));
 
     const colourId = nextId('bg');
     this.colour = el('input', {
@@ -179,10 +192,16 @@ export class StylePanel {
     const bgRow = el(
       'div',
       { class: 'bgrow' },
-      el('label', { for: colourId }, t('st.background')),
+      el(
+        'div',
+        { class: 'bgname' },
+        el('label', { for: colourId }, t('st.background')),
+        hint('st.background.hint'),
+      ),
       this.colour,
       this.hex,
     );
+    this.background.append(el('div', { class: 'collapse-in' }, bgRow));
 
     this.more = new Disclosure(t('st.more'), t('st.moreLess'));
     this.more.body.append(
@@ -191,7 +210,7 @@ export class StylePanel {
       this.shoulder.root,
       this.dither.root,
       this.gamma.root,
-      bgRow,
+      this.background,
       el('h3', {}, t('st.fx')),
       this.tear.root,
       this.split.root,
@@ -200,20 +219,18 @@ export class StylePanel {
     // The disclosure's own title row is a heading with a reset; the first h3 row reads as the group.
     this.scroll.append(
       titleRow(t('st.palette'), reset('look', t('st.reset.look'))),
-      this.palette.root,
-      el('h3', {}, t('st.density')),
-      this.density.root,
+      this.colours.root,
+      ...group('st.density', 'st.density.hint', this.density.root),
       this.cols.root,
-      el('h3', {}, t('st.charset')),
-      this.charset.root,
-      el('h3', {}, t('st.weight')),
-      this.weight.root,
+      ...group('st.charset', 'st.charset.hint', this.charset.root),
+      ...group('st.weight', 'st.weight.hint', this.weight.root),
       titleRow(t('st.fx'), reset('fx', t('st.reset.fx'))),
       this.fx.root,
       this.more.button,
       this.more.region,
     );
-    this.root.append(el('h2', { id: 'st-title' }, t('st.title')), this.scroll);
+    // The picker stays outside the part that locks, in the top layer when it is open.
+    this.root.append(el('h2', { id: 'st-title' }, t('st.title')), this.scroll, this.picker.root);
   }
 
   render(m: StylePanelModel): void {
@@ -221,7 +238,8 @@ export class StylePanel {
     this.frame = m.frame;
     this.scroll.inert = locked;
     const fine = effectiveFine(s);
-    this.palette.set(s.palette, locked);
+    this.picker.keepFor(locked ? null : OWNER);
+    this.colours.render(OWNER, s, locked);
     this.density.set(densityOf(s, m.frame), locked);
     this.cols.set(effectiveCols(s, m.frame), locked);
     this.charset.set(s.charset, locked);
@@ -234,6 +252,9 @@ export class StylePanel {
     this.tear.set(s.tear, locked || s.fx === 0);
     this.split.set(s.split, locked || s.fx === 0);
     this.scan.set(s.scan, locked || s.fx === 0);
+    const ownBackground = s.palette === 'custom';
+    this.background.toggleAttribute('data-open', !ownBackground);
+    this.background.inert = ownBackground;
     if (this.colour.value !== s.background) this.colour.value = s.background;
     if (document.activeElement !== this.hex && this.hex.value !== s.background) {
       this.hex.value = s.background;

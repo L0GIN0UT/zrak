@@ -1,143 +1,169 @@
 //! The `glyph` set: every cursor is built from a coarse grid of square cells with dark gaps, like
 //! the product's ASCII cells. In the art `#` is a body cell and `+` a tinted one.
 
-use super::{spin_colour, Pose, Role, BODY};
+use super::{polar, spin_colour, Pose, Role, BODY};
 use crate::cursors::raster::{Drawing, Rgb, Shape};
-
-/// Cells across the square that every picture fits into.
-const GRID: u32 = 10;
 
 type Cells = [&'static str];
 
-const ARROW: &Cells = &[
-    "#......", //
-    "#+.....", "##+....", "###+...", "####+..", "#####+.", "###++++", "#.#+...", "...#+..",
-    "...++..",
-];
-const SMALL_ARROW: &Cells = &[
-    "#....", "#+...", "##+..", "###+.", "####+", "##+..", "#..+.",
-];
-const HELP: &Cells = &[
-    "#.........",
-    "#+........",
-    "##+.......",
-    "###+..+++.",
-    "####+....+",
-    "##+......+",
-    "#..+....+.",
-    ".......+..",
-    "..........",
-    ".......+..",
-];
-const HAND: &Cells = &[
-    "..#.....", //
-    "..#+....", "..#+....", "..#+....", "..#+#+#+", "#.######", "######++", ".######+", "..####+.",
-    "..++++..",
-];
-const IBEAM: &Cells = &[
-    "##.##", //
-    "..#..", "..#..", "..#..", "..#..", "..#..", "..#..", "..#..", "++.++",
-];
-const CROSS: &Cells = &[
-    "....#....",
-    "....#....",
-    "....#....",
-    ".........",
-    "###.+.###",
-    ".........",
-    "....#....",
-    "....#....",
-    "....+....",
-];
-const NO: &Cells = &[
-    "..#####..",
-    ".##...##.",
-    "##.....#+",
-    "#.#.....+",
-    "#..#....+",
-    "#...#...+",
-    "##...#.++",
-    ".##...++.",
-    "..+++++..",
-];
-const SIZE_NS: &Cells = &[
-    "..#..", //
-    ".###.", "#####", "..#..", "..#..", "..#..", "+++++", ".+++.", "..+..",
-];
-const SIZE_WE: &Cells = &[
-    "..#...+..", //
-    ".##...++.",
-    "#########",
-    ".##...++.",
-    "..#...+..",
-];
-const SIZE_NWSE: &Cells = &[
-    "#####....",
-    "###......",
-    "#.#......",
-    "#..#.....",
-    "#...#...+",
-    ".....#..+",
-    "......#.+",
-    "......+++",
-    "....+++++",
-];
-const SIZE_NESW: &Cells = &[
-    "....#####",
-    "......###",
-    "......#.#",
-    ".....#..#",
-    "+...#...#",
-    "+..#.....",
-    "+.#......",
-    "+++......",
-    "+++++....",
-];
-const SIZE_ALL: &Cells = &[
-    "....#....",
-    "...###...",
-    "....#....",
-    ".#..#..+.",
-    "#########",
-    ".#..#..+.",
-    "....#....",
-    "...+++...",
-    "....+....",
-];
-const UP_ARROW: &Cells = &[
-    "...#...", "..###..", ".####+.", "####+++", "...#...", "...#...", "...#...", "...#...",
-    "...+...",
-];
+/// The pictures of the set on one grid.
+struct Art {
+    /// Cells across the square that every picture fits into.
+    grid: u32,
+    arrow: &'static Cells,
+    small_arrow: &'static Cells,
+    help: &'static Cells,
+    hand: &'static Cells,
+    ibeam: &'static Cells,
+    cross: &'static Cells,
+    no: &'static Cells,
+    size_ns: &'static Cells,
+    size_we: &'static Cells,
+    size_nwse: &'static Cells,
+    size_nesw: &'static Cells,
+    size_all: &'static Cells,
+    up_arrow: &'static Cells,
+}
 
-/// The cells of the two busy indicators, clockwise from the top.
-const WAIT_RING: [(u32, u32); 12] = [
-    (4, 0),
-    (6, 1),
-    (7, 2),
-    (8, 4),
-    (7, 6),
-    (6, 7),
-    (4, 8),
-    (2, 7),
-    (1, 6),
-    (0, 4),
-    (1, 2),
-    (2, 1),
-];
-const SMALL_RING: [(u32, u32); 12] = [
-    (6, 5),
-    (7, 5),
-    (8, 5),
-    (9, 6),
-    (9, 7),
-    (9, 8),
-    (8, 9),
-    (7, 9),
-    (6, 9),
-    (5, 8),
-    (5, 7),
-    (5, 6),
-];
+/// The detailed pictures, for sizes that give their cells three pixels or more.
+const LARGE: Art = Art {
+    grid: 10,
+    arrow: &[
+        "#......", "#+.....", "##+....", "###+...", "####+..", "#####+.", "###++++", "#.#+...",
+        "...#+..", "...++..",
+    ],
+    small_arrow: &[
+        "#....", "#+...", "##+..", "###+.", "####+", "##+..", "#..+.",
+    ],
+    help: &[
+        "#.........",
+        "#+........",
+        "##+.......",
+        "###+..+++.",
+        "####+....+",
+        "##+......+",
+        "#..+....+.",
+        ".......+..",
+        "..........",
+        ".......+..",
+    ],
+    hand: &[
+        "..#.....", "..#+....", "..#+....", "..#+....", "..#+#+#+", "#.######", "######++",
+        ".######+", "..####+.", "..++++..",
+    ],
+    ibeam: &[
+        "##.##", "..#..", "..#..", "..#..", "..#..", "..#..", "..#..", "..#..", "++.++",
+    ],
+    cross: &[
+        "....#....",
+        "....#....",
+        "....#....",
+        ".........",
+        "###.+.###",
+        ".........",
+        "....#....",
+        "....#....",
+        "....+....",
+    ],
+    no: &[
+        "..#####..",
+        ".##...##.",
+        "##.....#+",
+        "#.#.....+",
+        "#..#....+",
+        "#...#...+",
+        "##...#.++",
+        ".##...++.",
+        "..+++++..",
+    ],
+    size_ns: &[
+        "..#..", ".###.", "#####", "..#..", "..#..", "..#..", "+++++", ".+++.", "..+..",
+    ],
+    size_we: &[
+        "..#...+..",
+        ".##...++.",
+        "#########",
+        ".##...++.",
+        "..#...+..",
+    ],
+    size_nwse: &[
+        "#####....",
+        "###......",
+        "#.#......",
+        "#..#.....",
+        "#...#...+",
+        ".....#..+",
+        "......#.+",
+        "......+++",
+        "....+++++",
+    ],
+    size_nesw: &[
+        "....#####",
+        "......###",
+        "......#.#",
+        ".....#..#",
+        "+...#...#",
+        "+..#.....",
+        "+.#......",
+        "+++......",
+        "+++++....",
+    ],
+    size_all: &[
+        "....#....",
+        "...###...",
+        "....#....",
+        ".#..#..+.",
+        "#########",
+        ".#..#..+.",
+        "....#....",
+        "...+++...",
+        "....+....",
+    ],
+    up_arrow: &[
+        "...#...", "..###..", ".####+.", "####+++", "...#...", "...#...", "...#...", "...#...",
+        "...+...",
+    ],
+};
+
+/// Fewer, larger cells for the small sizes.
+const SMALL: Art = Art {
+    grid: 7,
+    arrow: &[
+        "#....", "#+...", "##+..", "###+.", "####+", "##++.", "#..+.",
+    ],
+    small_arrow: &["#...", "#+..", "##+.", "###+", "#+.."],
+    help: &[
+        "#......", "#+..++.", "##+...+", "###+.+.", "####...", "#+...+.", ".......",
+    ],
+    hand: &[
+        "..#....", "..#+...", "..#+...", "..#+#+#", "#.####+", ".#####+", "..+++++",
+    ],
+    ibeam: &[
+        "##.##", "..#..", "..#..", "..#..", "..#..", "..#..", "++.++",
+    ],
+    cross: &[
+        "...#...", "...#...", ".......", "##.+.##", ".......", "...#...", "...+...",
+    ],
+    no: &[
+        "..###..", ".#...#.", "#.#...+", "#..#..+", "#...#.+", ".#...+.", "..+++..",
+    ],
+    size_ns: &[
+        "..#..", ".###.", "#.#.#", "..#..", "+.+.+", ".+++.", "..+..",
+    ],
+    size_we: &["..#.+..", ".#...+.", "#######", ".#...+.", "..#.+.."],
+    size_nwse: &[
+        "####...", "##.....", "#.#....", "#..#..+", "....#.+", ".....++", "...++++",
+    ],
+    size_nesw: &[
+        "...####", ".....##", "....#.#", "+..#..#", "+.#....", "++.....", "++++...",
+    ],
+    size_all: &[
+        "..###..", "...#...", "#..#..+", "#######", "#..#..+", "...#...", "..+++..",
+    ],
+    up_arrow: &[
+        "..#..", ".###.", "##+++", "..#..", "..#..", "..#..", "..+..",
+    ],
+};
 
 /// Pixel measures of the cells at one size: whole pixels, so the cells stay crisp.
 #[derive(Clone, Copy)]
@@ -146,17 +172,50 @@ struct Metrics {
     outline: u32,
     pitch: u32,
     gap: u32,
+    art: &'static Art,
 }
 
 impl Metrics {
     fn at(size: u32) -> Self {
         let outline = ((size + 12) / 24).max(1);
+        let inner = size.saturating_sub(2 * outline);
+        let art = if inner / LARGE.grid >= 4 {
+            &LARGE
+        } else {
+            &SMALL
+        };
         Self {
             size,
             outline,
-            pitch: ((size.saturating_sub(2 * outline)) / GRID).max(3),
+            pitch: (inner / art.grid).max(4),
             gap: ((size + 24) / 48).max(1),
+            art,
         }
+    }
+
+    /// `count` cells on a true circle of `radius` pixels around `centre`, on whole pixels, lit as
+    /// a busy indicator in `frame`.
+    fn ring(
+        self,
+        centre: f32,
+        radius: f32,
+        count: u32,
+        frame: u32,
+        tint: Rgb,
+    ) -> Vec<(Shape, Rgb)> {
+        let side = (self.pitch - self.gap) as f32;
+        let unit = |v: f32| v / self.size as f32;
+        (0..count)
+            .map(|i| {
+                let (x, y) = polar((centre, centre), radius, i as f32 / count as f32);
+                let (x, y) = ((x - side / 2.0).round(), (y - side / 2.0).round());
+                let cell = Shape::Rect {
+                    min: (unit(x), unit(y)),
+                    max: (unit(x + side), unit(y + side)),
+                };
+                (cell, spin_colour(i, count, frame, tint))
+            })
+            .collect()
     }
 
     /// Where the grid starts for a picture of `cells` cells that is centred in the square.
@@ -203,52 +262,53 @@ impl Metrics {
 
 pub(super) fn pose(role: Role, size: u32, tint: Rgb, frame: u32) -> Pose {
     let m = Metrics::at(size);
+    let art = m.art;
     let corner = (m.outline, m.outline);
     let tip = m.outline as f32 / size as f32;
-    let ring = |cells: &[(u32, u32)], origin: (u32, u32)| {
-        cells
-            .iter()
-            .zip(0..)
-            .map(|(&at, i)| m.cell(origin, at, spin_colour(i, frame, tint)))
-            .collect::<Vec<_>>()
+    let side = (m.pitch - m.gap) as f32;
+    let edge = m.outline as f32 + side / 2.0;
+    let width = |cells: &Cells| cells.first().map_or(0, |l| l.len()) as u32;
+    // A picture in the middle of the square, its hotspot in the middle of its middle cell.
+    let centred = |cells: &Cells| {
+        let (w, h) = (width(cells), cells.len() as u32);
+        let origin = (m.centred(w), m.centred(h));
+        (
+            vec![m.cells(origin, cells, tint)],
+            m.middle(origin, (w / 2, h / 2)),
+        )
     };
-    // A picture in the middle of the square, its hotspot in the middle of one of its cells.
-    let centred = |art: &Cells, hot: (u32, u32)| {
-        let width = art.first().map_or(0, |l| l.len()) as u32;
-        let origin = (m.centred(width), m.centred(art.len() as u32));
-        (vec![m.cells(origin, art, tint)], m.middle(origin, hot))
+    // A picture that points up from the top edge, its hotspot on top of column `column`.
+    let pointing = |cells: &Cells, column: u32| {
+        let origin = (m.centred(width(cells)), m.outline);
+        let (x, _) = m.middle(origin, (column, 0));
+        (vec![m.cells(origin, cells, tint)], (x, tip))
     };
     let (groups, hotspot) = match role {
-        Role::Arrow => (vec![m.cells(corner, ARROW, tint)], (tip, tip)),
-        Role::Help => (vec![m.cells(corner, HELP, tint)], (tip, tip)),
+        Role::Arrow => (vec![m.cells(corner, art.arrow, tint)], (tip, tip)),
+        Role::Help => (vec![m.cells(corner, art.help, tint)], (tip, tip)),
         Role::AppStarting => {
-            let mut group = m.cells(corner, SMALL_ARROW, tint);
-            group.extend(ring(&SMALL_RING, corner));
+            // The small grid leaves the ring less room beside the arrow.
+            let cells = if art.grid == LARGE.grid { 2.0 } else { 1.75 };
+            let radius = cells * m.pitch as f32;
+            let mut group = m.cells(corner, art.small_arrow, tint);
+            group.extend(m.ring(size as f32 - edge - radius, radius, 8, frame, tint));
             (vec![group], (tip, tip))
         }
         Role::Wait => {
-            let origin = (m.centred(9), m.centred(9));
-            (vec![ring(&WAIT_RING, origin)], (0.5, 0.5))
+            let centre = size as f32 / 2.0;
+            let radius = (centre - edge) * 0.92;
+            (vec![m.ring(centre, radius, 12, frame, tint)], (0.5, 0.5))
         }
-        // The fingertip: the top of the raised finger.
-        Role::Hand => {
-            let origin = (m.centred(8), m.outline);
-            let (x, _) = m.middle(origin, (2, 0));
-            (vec![m.cells(origin, HAND, tint)], (x, tip))
-        }
-        Role::UpArrow => {
-            let origin = (m.centred(7), m.outline);
-            let (x, _) = m.middle(origin, (3, 0));
-            (vec![m.cells(origin, UP_ARROW, tint)], (x, tip))
-        }
-        Role::Cross => centred(CROSS, (4, 4)),
-        Role::IBeam => centred(IBEAM, (2, 4)),
-        Role::No => centred(NO, (4, 4)),
-        Role::SizeNs => centred(SIZE_NS, (2, 4)),
-        Role::SizeWe => centred(SIZE_WE, (4, 2)),
-        Role::SizeNwse => centred(SIZE_NWSE, (4, 4)),
-        Role::SizeNesw => centred(SIZE_NESW, (4, 4)),
-        Role::SizeAll => centred(SIZE_ALL, (4, 4)),
+        Role::Hand => pointing(art.hand, 2),
+        Role::UpArrow => pointing(art.up_arrow, width(art.up_arrow) / 2),
+        Role::Cross => centred(art.cross),
+        Role::IBeam => centred(art.ibeam),
+        Role::No => centred(art.no),
+        Role::SizeNs => centred(art.size_ns),
+        Role::SizeWe => centred(art.size_we),
+        Role::SizeNwse => centred(art.size_nwse),
+        Role::SizeNesw => centred(art.size_nesw),
+        Role::SizeAll => centred(art.size_all),
     };
     Pose {
         drawing: Drawing {
@@ -264,35 +324,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_picture_fits_the_grid_with_even_rows() {
-        for art in [
-            ARROW,
-            SMALL_ARROW,
-            HELP,
-            HAND,
-            IBEAM,
-            CROSS,
-            NO,
-            SIZE_NS,
-            SIZE_WE,
-            SIZE_NWSE,
-            SIZE_NESW,
-            SIZE_ALL,
-            UP_ARROW,
-        ] {
-            assert!(art.len() <= GRID as usize, "{art:?}");
-            let width = art[0].len();
-            assert!(width <= GRID as usize, "{art:?}");
-            assert!(art.iter().all(|l| l.len() == width), "{art:?}");
+    fn every_picture_fits_its_grid_with_even_rows() {
+        for set in [&LARGE, &SMALL] {
+            for art in [
+                set.arrow,
+                set.small_arrow,
+                set.help,
+                set.hand,
+                set.ibeam,
+                set.cross,
+                set.no,
+                set.size_ns,
+                set.size_we,
+                set.size_nwse,
+                set.size_nesw,
+                set.size_all,
+                set.up_arrow,
+            ] {
+                assert!(art.len() <= set.grid as usize, "{art:?}");
+                let width = art[0].len();
+                assert!(width <= set.grid as usize, "{art:?}");
+                assert!(art.iter().all(|l| l.len() == width), "{art:?}");
+            }
         }
     }
 
     #[test]
-    fn the_grid_fits_every_cursor_size() {
+    fn cells_are_three_pixels_or_more_and_the_grid_fits_every_size() {
         for size in 32..=256 {
             let m = Metrics::at(size);
             assert!(
-                m.outline * 2 + GRID * m.pitch - m.gap <= size && m.pitch > m.gap,
+                m.outline * 2 + m.art.grid * m.pitch - m.gap <= size && m.pitch - m.gap >= 3,
                 "size {size}"
             );
         }

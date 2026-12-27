@@ -55,6 +55,11 @@ describe('page header', () => {
       media: { mime: 'image/png', kind: 'image' },
     });
     expect(m?.media?.kind).toBe('image');
+    const builtin = { name: 'a', kind: 'builtin', themeId: 'eye' };
+    expect(parseHeader({ ...builtin, scheme: { main: '#3EC6E0' } })?.scheme).toEqual({
+      main: '#3ec6e0',
+    });
+    expect(parseHeader({ ...builtin, scheme: { main: 'red' } })).toEqual(builtin);
     expect(parseHeader({ name: 'a', kind: 'builtin' })).toBeNull();
     expect(parseHeader({ name: 'a', kind: 'media', media: { mime: 'x', kind: 'exe' } })).toBeNull();
     expect(parseHeader({ kind: 'builtin', themeId: 'eye' })).toBeNull();

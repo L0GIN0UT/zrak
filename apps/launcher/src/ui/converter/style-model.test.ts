@@ -16,6 +16,7 @@ import {
   toHex,
   type StyleSettings,
 } from './style-model';
+import { PRESETS, customPalette } from '@asci/engine';
 
 const S = DEFAULT_STYLE_SETTINGS;
 const wide = { width: 1920, height: 1080 };
@@ -111,6 +112,35 @@ describe('render config', () => {
       renderConfig({ ...S, charset: 'ascii' }, wide, 'cover').charsetText.length,
     ).toBeGreaterThan(90);
     expect(renderConfig(S, wide, 'cover').style.charset).toBe(' .:-=+*#%@');
+  });
+});
+
+describe('own colours', () => {
+  const custom = { dark: '#102030', mid: '#405060', light: '#c0d0e0', background: '#050607' };
+
+  it('draws the custom palette from its three tones over its own background', () => {
+    const cfg = renderConfig(
+      { ...S, palette: 'custom', custom, background: '#ffffff' },
+      wide,
+      'cover',
+    );
+    expect(cfg.style.background).toEqual([5, 6, 7]);
+    expect(cfg.style.color).toEqual(customPalette([16, 32, 48], [64, 80, 96], [192, 208, 224]));
+  });
+
+  it('turns hue and saturation into the source colour mode only', () => {
+    const tuned = { ...S, hue: -90, saturation: 150 };
+    const source = renderConfig({ ...tuned, palette: 'source' }, wide, 'cover');
+    expect(source.style.color).toEqual({ mode: 'source', hue: -90, saturation: 1.5 });
+    const crimson = renderConfig(tuned, wide, 'cover');
+    expect(crimson.style.color).toEqual(PRESETS.crimson.color);
+  });
+
+  it('counts a changed colour as part of the look group and resets it', () => {
+    const changed = { ...S, custom, hue: 10 };
+    expect(groupChanged(changed, 'look')).toBe(true);
+    expect(groupChanged({ ...S, custom: { ...S.custom } }, 'look')).toBe(false);
+    expect(resetGroup(changed, 'look')).toMatchObject({ custom: S.custom, hue: 0 });
   });
 });
 

@@ -6,6 +6,9 @@
 pub mod check;
 pub mod commands;
 mod file;
+mod imported;
+mod pack;
+mod parse;
 mod raster;
 mod sets;
 pub mod sync;

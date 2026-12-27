@@ -10,13 +10,14 @@ import {
   type LaunchInfo,
   type PowerSaver,
 } from './ipc';
-import { NEUTRAL_ACCENT, type Rgb } from './model/accent';
+import { NEUTRAL_ACCENT, wantsAccent, type Rgb } from './model/accent';
 import { NO_SAVER, saverFps } from './model/power';
 import { gpuName, ThemeView } from './theme-view';
 import { resolveThemeId } from './theme-select';
 import { t } from './copy';
 import type { ShellEvent } from './ipc';
-import { isOwnId } from './model/own';
+import { isOwnId, normalizeOwnStyle } from './model/own';
+import { themeBackground } from './model/scheme';
 import { monitorKey, type ZoneConfig } from './model/zones';
 import { ZoneWall } from './zone-wall';
 
@@ -93,22 +94,32 @@ export async function startThemeWindow(
   const zonesOf = (): ZoneConfig | undefined =>
     info.monitor ? current.zones[monitorKey(info.monitor)] : undefined;
   let zonesKey = JSON.stringify(zonesOf() ?? null);
+  // Whatever the canvas does not reach (letterbox, the last fractional pixel) shows the theme's own
+  // background colour, on the page itself and on its root, never the system wallpaper.
+  const paintPage = (): void => {
+    if (!THEMES[choice.id]) return;
+    const colour = `rgb(${themeBackground(current.themeSchemes, choice.id).join(' ')})`;
+    document.body.style.background = colour;
+    document.documentElement.style.background = colour;
+  };
   const apply = (): void => {
     // Each theme has its own reaction choices: a zone gets what its theme has switched on.
     if (wall) wall.setGates((id) => gateFromSettings(current, id));
     else single?.setGate(gateFromSettings(current, choice.id));
+    target.setSchemes(current.themeSchemes);
+    paintPage();
     target.setMaxFps(saverFps(current.frameRate || undefined, saver));
   };
   apply();
   // A wallpaper tells the shell the colour of its picture (the Windows accent can follow it):
-  // only while the user switched that on, shortly after a change and then now and again.
+  // only while something the user switched on uses it, shortly after a change and then now and again.
   // The colour is chosen once per picture and then kept: it must not wander while the theme moves
   // (a glitch, a blink, a sound peak). A picture that is colourless at first (a silent equaliser,
   // a dark frame) is looked at again; grey is told only when it never showed a colour.
   let accentColour: Rgb | null = null;
   let accentLooks = 0;
   const tellAccent = (): void => {
-    if (!wall || (current.systemAccent === 'off' && !current.systemSelection)) return;
+    if (!wall || !wantsAccent(current)) return;
     const send = (rgb: Rgb): void => {
       accentReport(rgb[0], rgb[1], rgb[2]).catch(() => undefined);
     };
@@ -144,11 +155,18 @@ export async function startThemeWindow(
   onShellEvent((e) => {
     hooks.onShell?.(e);
     if (e.type === 'accent-ask') tellAccent();
+    if (e.type === 'own-look') {
+      target.applyOwnLook(e.entry, normalizeOwnStyle(e.style));
+      if (wall) tellAccentSoon();
+    }
     if (e.type !== 'settings') return;
     const was = `${current.systemAccent} ${current.systemSelection}`;
+    const colours = JSON.stringify(current.themeSchemes);
     current = normalizeSettings(e.settings);
     apply();
-    if (`${current.systemAccent} ${current.systemSelection}` !== was) tellAccent();
+    // A recoloured picture has another colour: it is read again.
+    if (wall && JSON.stringify(current.themeSchemes) !== colours) tellAccentSoon();
+    else if (`${current.systemAccent} ${current.systemSelection}` !== was) tellAccent();
     const key = JSON.stringify(zonesOf() ?? null);
     if (wall && key !== zonesKey) {
       zonesKey = key;
@@ -169,15 +187,6 @@ export async function startThemeWindow(
     console.error(err);
     showNotice(t('own.loadFailed')); // the file is gone or unreadable: say so, keep the window
   }
-  // Whatever the canvas does not reach (letterbox, the last fractional pixel) shows the theme's own
-  // background colour, on the page itself and on its root, never the system wallpaper.
-  const def = THEMES[choice.id]?.theme;
-  if (def?.background) {
-    const colour = `rgb(${def.background.join(' ')})`;
-    document.body.style.background = colour;
-    document.documentElement.style.background = colour;
-  }
-
   installPause((paused) => {
     target.setPaused(paused);
     // Seen again: a picture that had no colour yet is looked at once more.

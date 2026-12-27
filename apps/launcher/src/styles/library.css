@@ -605,21 +605,11 @@ body[data-clean] .lib .picslot {
 .panel .row .lbl .link {
   justify-self: start;
 }
-.disc-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
+.own-advanced .disc-note {
+  margin: 0 0 0 22px;
 }
-.disc-row .disc {
-  flex: 1;
-  width: auto;
-}
-.disc-row .num {
-  flex: none;
-  white-space: nowrap;
-  color: var(--text-3);
-  font-size: var(--fs-xs);
+.panel .row-off {
+  margin: 0 0 var(--sp-1) 28px;
 }
 .field {
   display: grid;
@@ -629,9 +619,6 @@ body[data-clean] .lib .picslot {
   margin-top: var(--sp-2);
   color: var(--text-2);
   font-size: var(--fs-xs);
-}
-.own-look .swatches {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 /* ---- floating notices of the library ----------------------------------------------------------- */
@@ -753,4 +740,270 @@ body[data-clean] .stagecol {
   .mark.run {
     animation: none;
   }
+}
+
+/* ---- colour: the scheme of a built-in theme, own palettes and the picker ------------------------ */
+.scheme-row {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+.swatch,
+.sw4 i {
+  border: 0;
+  border-radius: var(--r-md);
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+.swatch {
+  min-height: var(--hit);
+  padding: 0;
+  transition: background-color var(--t-enter) var(--ease-out);
+}
+.sets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+.set {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  height: var(--hit);
+  padding: 0 var(--sp-1);
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  box-shadow: 0 0 0 1px var(--line-strong);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  transition:
+    background var(--t-hover-out) var(--ease-out),
+    color var(--t-hover-out) var(--ease-out),
+    box-shadow var(--t-hover-out) var(--ease-out),
+    transform var(--t-press) var(--ease-out);
+}
+.set i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+}
+.set span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.set:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+.set:active,
+.sw4:active,
+.swatch:active {
+  transform: scale(0.97);
+}
+.set[aria-checked='true'] {
+  box-shadow: 0 0 0 2px var(--select);
+  color: var(--text);
+}
+.four {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(max-content, 1fr));
+  gap: var(--sp-1);
+  padding: 2px 2px var(--sp-2);
+}
+.sw4 {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  text-align: center;
+}
+.sw4 i {
+  display: block;
+  height: var(--hit);
+  transition: background-color var(--t-enter) var(--ease-out);
+}
+.sw4:hover {
+  color: var(--text);
+}
+.sw4:hover i,
+.swatch:hover {
+  box-shadow: 0 0 0 1px var(--text);
+}
+.sw4[aria-expanded='true'] i,
+.swatch[aria-expanded='true'] {
+  box-shadow: 0 0 0 2px var(--select);
+}
+
+/* three swatches, then two: the row never ends with one alone */
+.colour-controls .swatches {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.colour-controls .sw {
+  grid-column: span 2;
+}
+.colour-controls .sw:nth-child(n + 4) {
+  grid-column: span 3;
+}
+.colour-controls .collapse > .collapse-in > :first-child {
+  margin-top: var(--sp-3);
+}
+.tune {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--hit);
+  align-items: end;
+  gap: var(--sp-2);
+}
+/* level with the number field: the slider row keeps its own margin below */
+.tune .reset {
+  margin-bottom: var(--sp-3);
+}
+
+.col-bad {
+  margin: var(--sp-1) 0 0;
+  color: var(--warn);
+  font-size: var(--fs-xs);
+}
+
+.colorpop {
+  position: fixed;
+  position-anchor: --colour-anchor;
+  inset: auto;
+  right: calc(var(--panel-w) + var(--sp-2));
+  top: anchor(top);
+  position-try-fallbacks: --colour-fit;
+  width: 264px;
+  max-height: calc(100vh - var(--titlebar-h) - var(--statusbar-h) - var(--sp-4));
+  margin: 0;
+  padding: var(--sp-3);
+  overflow: hidden auto;
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+  color: var(--text);
+  transform-origin: right top;
+  opacity: 0;
+  transform: scale(0.97);
+  transition:
+    opacity var(--t-exit) var(--ease-out),
+    transform var(--t-exit) var(--ease-out),
+    overlay var(--t-exit) allow-discrete,
+    display var(--t-exit) allow-discrete;
+}
+.colorpop:popover-open {
+  display: grid;
+  gap: var(--sp-3);
+  opacity: 1;
+  transform: none;
+  transition-duration: var(--t-enter);
+}
+@starting-style {
+  .colorpop:popover-open {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+/* too low to hang from its swatch: it stands on the status bar instead */
+@position-try --colour-fit {
+  top: auto;
+  bottom: calc(var(--statusbar-h) + var(--sp-2));
+}
+.lib[data-view='expanded'] .colorpop {
+  top: auto;
+  right: var(--sp-2);
+  bottom: calc(var(--statusbar-h) + var(--sp-2));
+  position-try-fallbacks: none;
+  transform-origin: right bottom;
+}
+.colorpop header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.colorpop h3 {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+.colorpop .sv {
+  position: relative;
+  height: 112px;
+  background:
+    linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, var(--hue));
+  cursor: crosshair;
+  touch-action: none;
+}
+.colorpop .sv i {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  translate: -50% -50%;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #000;
+  pointer-events: none;
+}
+.colorpop input.hue {
+  width: 100%;
+  height: var(--hit);
+  margin: 0;
+  appearance: none;
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00) center / 100% 12px
+    no-repeat;
+}
+.colorpop input.hue::-webkit-slider-runnable-track {
+  height: var(--hit);
+  background: transparent;
+}
+.colorpop input.hue::-webkit-slider-thumb {
+  appearance: none;
+  width: 8px;
+  height: 24px;
+  margin-top: 4px;
+  border: 1px solid #000;
+  background: #fff;
+}
+.colorpop .hexrow {
+  display: grid;
+  grid-template-columns: var(--hit) minmax(0, 1fr);
+  gap: var(--sp-2);
+}
+.colorpop .chip {
+  height: var(--hit);
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+.colorpop .hex {
+  height: var(--hit);
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line-strong);
+  color: var(--text);
+}
+.colorpop .hex[aria-invalid='true'] {
+  box-shadow: 0 0 0 1px var(--warn);
+}
+.colorpop .col-bad {
+  margin: 0;
+}
+.colorpop .keys {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+/* ---- the theme's cursor set --------------------------------------------------------------------- */
+.cursorpick {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
 }

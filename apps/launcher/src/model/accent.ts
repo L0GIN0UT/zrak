@@ -3,7 +3,16 @@
  * enough to work as an accent. Used for the Windows accent colour of a running wallpaper.
  */
 
+import type { Settings } from '../ipc';
+
 export type Rgb = readonly [number, number, number];
+
+/** Whether anything uses the colour of a running wallpaper: the Windows colours or the cursors. */
+export function wantsAccent(
+  s: Pick<Settings, 'systemAccent' | 'systemSelection' | 'cursors'>,
+): boolean {
+  return s.systemAccent !== 'off' || s.systemSelection || s.cursors.enabled;
+}
 
 /** A picture without colour (a monochrome theme) gets this calm grey. */
 export const NEUTRAL_ACCENT: Rgb = [118, 118, 118];

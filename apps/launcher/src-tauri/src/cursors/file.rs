@@ -9,8 +9,8 @@ use super::raster::Image;
 pub struct Art {
     pub frames: Vec<Image>,
     pub hotspot: (u32, u32),
-    /// How long each frame of an animated cursor shows.
-    pub delay_ms: u32,
+    /// How long each frame of an animated cursor shows, in 1/60 s; one per frame.
+    pub rates: Vec<u32>,
 }
 
 impl Art {
@@ -29,7 +29,7 @@ impl Art {
     /// The bytes of the file Windows loads. `None` without a frame.
     pub fn encode(&self) -> Option<Vec<u8>> {
         if self.animated() {
-            Some(ani(&self.frames, self.hotspot, self.delay_ms))
+            Some(ani(&self.frames, self.hotspot, &self.rates))
         } else {
             self.frames.first().map(|f| cur(f, self.hotspot))
         }
@@ -99,15 +99,11 @@ fn chunk(out: &mut Vec<u8>, id: &[u8; 4], data: &[u8]) {
     }
 }
 
-/// Frame time in the 1/60 s units of the format.
-fn jiffies(ms: u32) -> u32 {
-    ((ms * 60 + 500) / 1000).max(1)
-}
-
-pub fn ani(frames: &[Image], hotspot: (u32, u32), delay_ms: u32) -> Vec<u8> {
+pub fn ani(frames: &[Image], hotspot: (u32, u32), rates: &[u32]) -> Vec<u8> {
     let count = frames.len() as u32;
     let mut header = Vec::with_capacity(36);
-    for v in [36, count, count, 0, 0, 0, 0, jiffies(delay_ms), AF_ICON] {
+    let rate = rates.first().copied().unwrap_or(1).max(1);
+    for v in [36, count, count, 0, 0, 0, 0, rate, AF_ICON] {
         put32(&mut header, v);
     }
     let mut list = b"fram".to_vec();
@@ -116,6 +112,11 @@ pub fn ani(frames: &[Image], hotspot: (u32, u32), delay_ms: u32) -> Vec<u8> {
     }
     let mut body = b"ACON".to_vec();
     chunk(&mut body, b"anih", &header);
+    // Only needed when the frames do not all show equally long.
+    if rates.iter().any(|&r| r != rate) {
+        let times: Vec<u8> = rates.iter().flat_map(|r| r.to_le_bytes()).collect();
+        chunk(&mut body, b"rate", &times);
+    }
     chunk(&mut body, b"LIST", &list);
     let mut out = Vec::with_capacity(body.len() + 8);
     chunk(&mut out, b"RIFF", &body);
@@ -168,7 +169,7 @@ mod tests {
     #[test]
     fn an_animated_cursor_reads_back() {
         let frames = vec![picture(32); 12];
-        let bytes = ani(&frames, (16, 16), 67);
+        let bytes = ani(&frames, (16, 16), &[4; 12]);
         assert_eq!(&bytes[..4], b"RIFF");
         assert_eq!(u32_at(&bytes, 4) as usize, bytes.len() - 8);
         assert_eq!(&bytes[8..16], b"ACONanih");

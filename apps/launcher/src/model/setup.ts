@@ -7,6 +7,7 @@
 import type { ThemeReactionId } from '../copy';
 import { parseCodeMeta, reactsOf } from './own';
 import { defaultLinks, normalizeLinks } from './reactions';
+import { parseSchemeChoice, type SchemeChoice } from './scheme';
 
 export type SetupKind = 'builtin' | 'image' | 'video' | 'code';
 
@@ -21,6 +22,8 @@ export interface SetupSummary {
   bytes: number;
   /** What a code setup declares it reacts to. */
   reacts: ThemeReactionId[];
+  /** A built-in theme that arrives with colours of its own. */
+  recoloured: boolean;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
@@ -40,6 +43,7 @@ export function parseSummary(raw: unknown): SetupSummary | null {
     links,
     bytes,
     reacts: parseCodeMeta({ reacts, cols: 1, rows: 1 })?.reacts ?? [],
+    recoloured: raw['recoloured'] === true,
   };
 }
 
@@ -54,6 +58,8 @@ export interface SetupHeader {
   name: string;
   kind: 'builtin' | 'media';
   themeId?: string;
+  /** The colour scheme of a recoloured built-in theme. */
+  scheme?: SchemeChoice;
   media?: { mime: string; kind: 'image' | 'video' };
   style?: unknown;
   links?: unknown;
@@ -63,9 +69,9 @@ export function parseHeader(raw: unknown): SetupHeader | null {
   if (!isObj(raw) || typeof raw['name'] !== 'string') return null;
   const name = raw['name'];
   if (raw['kind'] === 'builtin') {
-    return typeof raw['themeId'] === 'string'
-      ? { name, kind: 'builtin', themeId: raw['themeId'] }
-      : null;
+    if (typeof raw['themeId'] !== 'string') return null;
+    const scheme = parseSchemeChoice(raw['scheme']);
+    return { name, kind: 'builtin', themeId: raw['themeId'], ...(scheme ? { scheme } : {}) };
   }
   const m = raw['media'];
   if (raw['kind'] !== 'media' || !isObj(m) || typeof m['mime'] !== 'string') return null;

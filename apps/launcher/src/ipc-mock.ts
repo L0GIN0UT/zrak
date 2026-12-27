@@ -4,6 +4,7 @@
  * behind `import.meta.env.DEV` and never reaches a production build.
  *
  * Query options: `monitors=1|2`, `fail=1` (wallpaper attach fails), `run=wallpaper|window`,
+ * `cursorImport=<code>` (every cursor set import fails with that code),
  * `dialog=1` (opens the close dialog), `dialog=export` (the "export is running" dialog), `typing=off`, `sound=on` (sound and typing switched on), `empty=1` is not supported (themes come from
  * the real registry).
  */
@@ -14,9 +15,11 @@ import {
   type Snapshot,
   type RunView,
 } from './ipc';
+import { mockCursorPicture, mockCursorSets } from './ipc-mock-cursors';
 import { overrideDayPhase } from './input';
 import { applyPatch } from './model/settings-sync';
 import { emptyConfig, isPreset, zoneCount } from './model/zones';
+import newEntryLinks from './model/new-entry-links.json';
 
 export const MOCK_MARKER = 'ASCI_DEV_IPC_MOCK';
 
@@ -71,6 +74,7 @@ export function installMock(): void {
       audioSensitivity: 50,
     },
     themeReactions: {},
+    themeSchemes: {},
     typingAllowed: q.get('typing') !== 'off',
     audioAllowed: true,
     pauseFullscreen: true,
@@ -81,6 +85,8 @@ export function installMock(): void {
     setupDone: q.get('setup') !== '1',
     systemAccent: 'off',
     systemSelection: false,
+    cursors: { enabled: false, set: 'glyph' },
+    themeCursors: {},
     frameRate: 60,
     batteryFps30: true,
     batteryStopBelow: 20,
@@ -97,6 +103,10 @@ export function installMock(): void {
     fit: 'cover',
     sound: false,
     volume: 50,
+    custom: { dark: '#1d4a63', mid: '#3ec6e0', light: '#eefbff', background: '#000000' },
+    hue: 0,
+    saturation: 100,
+    strength: 100,
   };
   let own: {
     id: string;
@@ -129,6 +139,12 @@ export function installMock(): void {
       code: { reacts: ['pointer'], cols: 64, rows: 24 },
     });
   }
+  let cursorSets = mockCursorSets();
+  let imported = 0;
+  const storeSettings = (next: Settings): void => {
+    settings = next;
+    window.__asciEmit?.({ type: 'settings', settings });
+  };
   let removed: { at: number; entry: (typeof own)[number] } | null = null;
   let runs: RunView[] = [];
   const run = q.get('run');
@@ -189,6 +205,51 @@ export function installMock(): void {
         return lock;
       case 'accent_report':
         return undefined;
+      case 'cursor_sets':
+        return cursorSets;
+      case 'cursor_preview': {
+        const { set, role, size, tint } = args as {
+          set: string;
+          role: string;
+          size: number;
+          tint: readonly [number, number, number];
+        };
+        await wait(120);
+        return mockCursorPicture(set, role, size, tint);
+      }
+      case 'cursor_settings_set':
+        storeSettings({ ...settings, cursors: args as unknown as Settings['cursors'] });
+        return undefined;
+      case 'theme_cursor_set': {
+        const { theme, set } = args as { theme: string; set: string | null };
+        const themeCursors: Record<string, string> = { ...settings.themeCursors };
+        if (set === null) delete themeCursors[theme];
+        else themeCursors[theme] = set;
+        storeSettings({ ...settings, themeCursors });
+        return undefined;
+      }
+      case 'cursor_import': {
+        await wait(900);
+        const code = q.get('cursorImport');
+        if (code) throw new Error(`${code}: mock`);
+        const id = `set-${String(++imported).padStart(12, '0')}`;
+        const name = imported === 1 ? 'Pixel Crimson' : `Pixel Crimson ${imported}`;
+        cursorSets = [...cursorSets, { id, name, builtin: false }];
+        return { id, name, roles: ['arrow', 'hand', 'ibeam', 'wait', 'cross'], skipped: 2 };
+      }
+      case 'cursor_remove': {
+        const { id } = args as { id: string };
+        cursorSets = cursorSets.filter((s) => s.id !== id);
+        const fallback = (set: string): string => (set === id ? 'glyph' : set);
+        storeSettings({
+          ...settings,
+          cursors: { ...settings.cursors, set: fallback(settings.cursors.set) },
+          themeCursors: Object.fromEntries(
+            Object.entries(settings.themeCursors).map(([theme, set]) => [theme, fallback(set)]),
+          ),
+        });
+        return undefined;
+      }
       case 'settings_save':
         settings = applyPatch(settings, (args as { patch: SettingsPatch }).patch);
         if (settings.language) sessionStorage.setItem('mock-lang', settings.language);
@@ -258,6 +319,7 @@ export function installMock(): void {
           name: 'New video',
           missing: false,
           style: { ...ownStyle },
+          links: newEntryLinks,
         };
         // `?mock&zrak=1`: the picker finds a setup file, which waits for the user's answer.
         if (new URLSearchParams(location.search).has('zrak')) {

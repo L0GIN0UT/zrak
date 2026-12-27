@@ -11,6 +11,8 @@
     "allow-settings-save",
     "allow-cursor-sets",
     "allow-cursor-preview",
+    "allow-cursor-import",
+    "allow-cursor-remove",
     "allow-cursor-settings-set",
     "allow-theme-cursor-set",
     "allow-autostart-get",

@@ -128,6 +128,7 @@ async function main(): Promise<void> {
     onError: (err) => say(String(err instanceof Error ? err.message : err)),
   });
   view.setGate(GATE);
+  if (header.themeId && header.scheme) view.setSchemes({ [header.themeId]: header.scheme });
   await view.setTheme(own ? OWN_ID : (header.themeId ?? ''));
   view.setActive(!document.hidden);
   document.addEventListener('visibilitychange', () => view.setActive(!document.hidden));

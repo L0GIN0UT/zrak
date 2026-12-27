@@ -191,3 +191,154 @@ body.theme-page #theme-host {
     transform: none;
   }
 }
+
+/* ------------------------------------------------------------------ cursor sets */
+/* previews: a dark tile until the pictures arrive, then they fade in */
+.curpic {
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+.curgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(216px, 1fr));
+  align-items: start;
+  gap: var(--sp-3);
+  padding: var(--sp-3) 2px;
+}
+.curcard {
+  position: relative;
+  min-width: 0;
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--line-strong);
+  transition: box-shadow var(--t-base) var(--ease-out);
+  @starting-style {
+    opacity: 0;
+  }
+}
+.curcard:has(.curpick[aria-checked='true']) {
+  box-shadow: 0 0 0 2px var(--select);
+}
+.curtop {
+  position: relative;
+}
+.curpick {
+  display: grid;
+  gap: var(--sp-1);
+  width: 100%;
+  padding: var(--sp-2);
+  border: 0;
+  border-radius: var(--r-lg);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+.curpick:hover {
+  background: var(--raised);
+}
+.curpick:active .curtile {
+  transform: scale(0.98);
+}
+.curtile {
+  display: flex;
+  justify-content: space-between;
+  padding: var(--sp-2);
+  margin-bottom: var(--sp-1);
+  background: var(--bg);
+  transition:
+    opacity var(--t-base) var(--ease-out),
+    transform var(--t-press) var(--ease-out);
+}
+.curtile .curpic {
+  background: var(--raised);
+  opacity: 0.4;
+  transition: opacity var(--t-enter) var(--ease-out);
+}
+.curtile[data-ready] .curpic {
+  background: transparent;
+  opacity: 1;
+}
+.curgrid.quiet .curtile {
+  opacity: 0.45;
+}
+.curname {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  font-size: var(--fs-sm);
+  transition: color var(--t-base) var(--ease-out);
+}
+.curgrid.quiet .curname {
+  color: var(--text-2);
+}
+.curname b {
+  overflow: hidden;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.curname .ic {
+  flex: none;
+  margin-left: auto;
+  color: var(--select);
+  opacity: 0;
+  transition: opacity var(--t-base) var(--ease-out);
+}
+.curpick[aria-checked='true'] .curname .ic {
+  opacity: 1;
+}
+.curpick small {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: 16px;
+}
+/* imported sets: the note leaves room for the bin in the corner */
+.curcard:has(.currm) .curpick small {
+  padding-right: var(--hit);
+  min-height: var(--hit);
+  display: flex;
+  align-items: center;
+}
+.curcard .currm {
+  position: absolute;
+  right: var(--sp-1);
+  bottom: var(--sp-2);
+  width: var(--hit);
+  height: var(--hit);
+}
+.curask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  border-top: 1px solid var(--line-strong);
+  font-size: var(--fs-xs);
+}
+.curask span {
+  flex: 1 1 100%;
+}
+.curimport {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+}
+.curimport small {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: 16px;
+}
+.settings > .alert.float {
+  position: fixed;
+  bottom: calc(var(--statusbar-h) + var(--sp-3));
+  max-width: 640px;
+  margin: 0 auto;
+  align-items: center;
+}
+.settings > .alert.float .msg {
+  overflow-wrap: anywhere;
+}

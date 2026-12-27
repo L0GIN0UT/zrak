@@ -635,18 +635,6 @@ fn sys_load(app: &AppHandle) -> Value {
     })
 }
 
-/// Every cursor file of every set is written to the temp folder and loaded by Windows; none
-/// becomes a system cursor.
-fn cursor_files() -> Value {
-    let dir = std::env::temp_dir().join(format!("zrak-selftest-cursors-{}", std::process::id()));
-    let loaded = crate::cursors::check::load_every_file(&dir, &[32, 48, 256]);
-    let _ = std::fs::remove_dir_all(&dir);
-    match loaded {
-        Ok(n) => json!({ "ok": true, "filesLoaded": n }),
-        Err(e) => json!({ "ok": false, "error": e }),
-    }
-}
-
 fn run_all(app: &AppHandle) -> Value {
     let started = Instant::now();
     let window = window_mode(app);
@@ -661,7 +649,7 @@ fn run_all(app: &AppHandle) -> Value {
     let cancel = ffmpeg_cancel_test(app);
     let full = ffmpeg_full_test(app);
     let ipc = ipc_probe(app);
-    let cursors = cursor_files();
+    let cursors = crate::cursors::check::selftest();
     let ff_ok = cancel["ok"] == json!(true) && full["ok"] == json!(true);
     let ok = [
         &window, &pause, &theme_win, &wallpaper, &placement, &pointer, &audio, &spectrum, &input,

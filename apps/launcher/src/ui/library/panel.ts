@@ -14,10 +14,14 @@ import { clear, el, setText } from '../dom';
 import { icon, type IconName } from '../icons';
 import { placeIndicator } from '../motion';
 import { ZonesPanel, type PickItem } from '../zones';
+import { ColorPopover } from './color-popover';
+import { CursorSection, type CursorRowActions } from './cursor-section';
 import { OwnSettings, type OwnActions } from './own-settings';
+import { SchemeSection, type SchemeActions } from './scheme-section';
 import { ReactionsSection, type ReactionsActions } from './reactions';
 
-export interface PanelActions extends ReactionsActions, OwnActions {
+export interface PanelActions
+  extends ReactionsActions, OwnActions, SchemeActions, CursorRowActions {
   dispatch(a: Action): void;
   runStop(): void;
   runWindow(): void;
@@ -104,6 +108,9 @@ export class LibraryPanel {
   private readonly settings = el('div', { class: 'psettings' });
   private readonly reactions: ReactionsSection;
   private readonly own: OwnSettings;
+  private readonly picker = new ColorPopover();
+  private readonly scheme: SchemeSection;
+  private readonly cursor: CursorSection;
   private state: AppState | null = null;
   private renaming: string | null = null;
   private shownId: string | null = null;
@@ -115,8 +122,10 @@ export class LibraryPanel {
     private readonly actions: PanelActions,
     private readonly host: PanelHost,
   ) {
-    this.own = new OwnSettings(actions, () => host.sources());
+    this.own = new OwnSettings(actions, () => host.sources(), this.picker);
+    this.scheme = new SchemeSection(actions, this.picker);
     this.reactions = new ReactionsSection(actions, this.own.links);
+    this.cursor = new CursorSection(actions);
     this.zones = new ZonesPanel(
       {
         open: (open) => actions.dispatch({ type: 'zones-open', open }),
@@ -134,10 +143,17 @@ export class LibraryPanel {
     );
     const head = el('div', { class: 'phead' }, this.buildTitle(), this.buildRun());
     const acts = this.buildActions();
-    this.settings.append(acts, this.own.look, this.own.sound, this.reactions.root);
+    this.settings.append(
+      acts,
+      this.scheme.root,
+      this.own.look,
+      this.own.sound,
+      this.reactions.root,
+      this.cursor.root,
+    );
     this.body.append(this.zones.root, this.settings);
     this.rest.append(head, this.body);
-    this.root.append(this.slot, this.rest);
+    this.root.append(this.slot, this.rest, this.picker.root);
     new ResizeObserver(() => this.placeIndicator()).observe(this.seg);
     document.fonts?.ready.then(() => this.placeIndicator()).catch(() => undefined);
     actions.lock.subscribe(() => this.renderLock());
@@ -301,8 +317,12 @@ export class LibraryPanel {
       this.body.scrollTop = 0;
     }
     if (this.renaming !== null && this.renaming !== s.selectedId) this.endRename(false);
+    const seen = s.tab === 'library' && !s.clean && s.dialog === null;
+    this.picker.keepFor(seen ? s.selectedId : null);
+    this.scheme.render(s);
     this.own.render(s, item);
     this.reactions.render(s);
+    this.cursor.render(s);
     if (!item) return;
     const missing = item.own?.missing === true;
     // A file that is gone has nothing to run, share or tune until it is found again.

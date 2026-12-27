@@ -1,5 +1,7 @@
 import { OPEN_GATE, sensitivityToGain, type InputGate } from '../input';
 import type { Settings } from '../ipc';
+import { DEFAULT_CURSORS, parseCursorChoice, parseThemeCursors } from './cursors';
+import { parseSchemes } from './scheme';
 
 export const DEFAULT_SETTINGS: Settings = Object.freeze({
   version: 1,
@@ -17,6 +19,7 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
     audioSensitivity: 50,
   }),
   themeReactions: Object.freeze({}),
+  themeSchemes: Object.freeze({}),
   typingAllowed: true,
   audioAllowed: true,
   pauseFullscreen: true,
@@ -26,6 +29,8 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
   setupDone: false,
   systemAccent: 'off',
   systemSelection: false,
+  cursors: DEFAULT_CURSORS,
+  themeCursors: Object.freeze({}),
   frameRate: 60,
   batteryFps30: true,
   batteryStopBelow: 20,
@@ -187,6 +192,9 @@ export function normalizeSettings(raw: Settings): Settings {
     ...raw,
     zones: raw.zones ?? {},
     themeReactions: raw.themeReactions ?? {},
+    themeSchemes: parseSchemes(raw.themeSchemes),
+    cursors: parseCursorChoice(raw.cursors),
+    themeCursors: parseThemeCursors(raw.themeCursors),
     reactions: {
       cursor: r.cursor ?? d.cursor,
       clicks: r.clicks ?? d.clicks,

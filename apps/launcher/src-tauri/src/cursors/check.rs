@@ -26,6 +26,18 @@ pub fn load_every_file(dir: &Path, sizes: &[u32]) -> CmdResult<usize> {
     Ok(loaded)
 }
 
+/// The self-test's entry: every file generated and loaded in the temp folder, none of them made a
+/// system cursor.
+pub fn selftest() -> serde_json::Value {
+    let dir = std::env::temp_dir().join(format!("zrak-selftest-cursors-{}", std::process::id()));
+    let loaded = load_every_file(&dir, &[32, 48, 256]);
+    let _ = std::fs::remove_dir_all(&dir);
+    match loaded {
+        Ok(n) => serde_json::json!({ "ok": true, "filesLoaded": n }),
+        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+    }
+}
+
 /// One PNG: a row per set, size and background, a column per role.
 #[cfg(feature = "spike")]
 pub fn write_sheet(path: &Path) -> CmdResult<()> {
@@ -84,9 +96,8 @@ mod tests {
 
     #[test]
     fn windows_loads_every_file_of_every_set() {
-        let dir = std::env::temp_dir().join(format!("zrak-cursor-files-{}", std::process::id()));
-        let loaded = load_every_file(&dir, &[32, 48]);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(loaded, Ok(3 * 2 * Role::ALL.len()));
+        let report = selftest();
+        assert_eq!(report["ok"], true, "{report}");
+        assert_eq!(report["filesLoaded"], 3 * 3 * Role::ALL.len());
     }
 }

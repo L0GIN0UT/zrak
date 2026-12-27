@@ -73,6 +73,7 @@ export class Preview {
   private view: ThemeView | null = null;
   private themeStamp: string | null = null;
   private linksPushed: readonly ReactionLink[] | null = null;
+  private strengthPushed: number | null = null;
   private readingId: string | null = null;
   private readingTimer = 0;
   private focused = document.hasFocus();
@@ -236,6 +237,7 @@ export class Preview {
     }
     const view = this.view;
     if (!view) return;
+    view.setSchemes(s.settings.themeSchemes);
     // The preview shows the selected theme with that theme's own reaction choices.
     if (created || !prev || prev.settings !== s.settings || prev.selectedId !== s.selectedId) {
       view.setGate(gateFromSettings(s.settings, s.selectedId));
@@ -247,29 +249,35 @@ export class Preview {
       const changed = this.themeStamp?.split('|')[0] !== id;
       const swapped = changed && this.themeStamp !== null;
       this.themeStamp = stamp;
-      if (item.own) view.setOwnStyle(id, item.own.style);
+      const inPlace = item.own ? view.setOwnStyle(id, item.own.style) : false;
       if (changed) this.setReading(item.own ? id : null);
-      void view
-        .setTheme(id)
-        .then(() => {
-          if (this.themeStamp !== stamp) return;
-          if (swapped) this.fadeIn();
-          const kind = view.ownKind;
-          if (kind) this.actions.opened(id, kind);
-        })
-        .catch((err: unknown) => {
-          if (this.themeStamp === stamp) this.actions.themeError(err);
-        })
-        .finally(() => {
-          if (this.themeStamp !== stamp) return;
-          this.setReading(null);
-          if (this.state) this.renderVeil(this.state);
-        });
+      // Only the colours of the picture on screen changed: it is already redrawn with them.
+      if (!inPlace || changed)
+        void view
+          .setTheme(id)
+          .then(() => {
+            if (this.themeStamp !== stamp) return;
+            if (swapped) this.fadeIn();
+            const kind = view.ownKind;
+            if (kind) this.actions.opened(id, kind);
+          })
+          .catch((err: unknown) => {
+            if (this.themeStamp === stamp) this.actions.themeError(err);
+          })
+          .finally(() => {
+            if (this.themeStamp !== stamp) return;
+            this.setReading(null);
+            if (this.state) this.renderVeil(this.state);
+          });
     } else if (stamp === null) {
       this.themeStamp = null;
       this.setReading(null);
     }
-    // The links apply on the next frame; no restart.
+    // The strength and the links apply on the next frame; no restart.
+    if (item?.own && this.strengthPushed !== item.own.style.strength) {
+      this.strengthPushed = item.own.style.strength;
+      view.setOwnStyle(item.id, item.own.style);
+    }
     if (item?.own && this.linksPushed !== item.own.links) {
       this.linksPushed = item.own.links;
       view.setOwnLinks(item.id, item.own.links);

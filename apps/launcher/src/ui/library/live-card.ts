@@ -4,6 +4,7 @@
  */
 import { t } from '../../copy';
 import { IDLE_GATE } from '../../model/settings-model';
+import type { SchemeChoices } from '../../model/scheme';
 import { ThemeView } from '../../theme-view';
 import { el } from '../dom';
 import { reducedMotion } from '../motion';
@@ -31,6 +32,7 @@ export class LiveCard {
   /** Counts shows and hides: a load that answers late belongs to none of the newer ones. */
   private turn = 0;
   private paused = false;
+  private schemes: SchemeChoices = {};
 
   constructor(private readonly host: LiveCardHost) {}
 
@@ -62,6 +64,7 @@ export class LiveCard {
       this.view.setPaused(this.paused);
     }
     const view = this.view;
+    view.setSchemes(this.schemes);
     const still = reducedMotion();
     this.box.classList.remove('on');
     card.picture.append(this.box, this.label);
@@ -100,6 +103,11 @@ export class LiveCard {
       this.view = null;
     }, RELEASE_MS);
     this.host.changed(null);
+  }
+
+  setSchemes(schemes: SchemeChoices): void {
+    this.schemes = schemes;
+    this.view?.setSchemes(schemes);
   }
 
   setPaused(paused: boolean): void {

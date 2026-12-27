@@ -18,7 +18,8 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 use crate::lifecycle;
 use crate::media::{self, DialogLabels, MediaKind};
-use crate::own::{self, CodeMeta, OwnEntry, OwnStyle, OwnView};
+use crate::own::{self, CodeMeta, CustomColors, OwnEntry, OwnStyle, OwnView};
+use crate::scheme::ThemeScheme;
 use crate::settings::SettingsStore;
 use crate::util::{lock, CmdResult};
 
@@ -87,8 +88,11 @@ pub fn sniff(b: &[u8]) -> Option<Sniffed> {
 /// What a setup holds.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Body {
-    /// A theme that ships with the app: only its id travels.
-    Builtin { theme_id: String },
+    /// A theme that ships with the app: its id, and its colour scheme when it was recoloured.
+    Builtin {
+        theme_id: String,
+        scheme: Option<ThemeScheme>,
+    },
     /// The user's own photo or video with its look and links; `media` indexes the input bytes.
     Media {
         sniffed: Sniffed,
@@ -146,6 +150,15 @@ pub fn header_value(
         (None, None) => {}
     }
     Value::Object(h)
+}
+
+/// The header of a built-in theme: its id and, when the user recoloured it, the scheme.
+pub fn header_builtin(name: &str, theme_id: &str, scheme: Option<&ThemeScheme>) -> Value {
+    let mut h = header_value(name, Some(theme_id), None, &OwnStyle::default(), None);
+    if let Some(s) = scheme {
+        h["scheme"] = json!(s);
+    }
+    h
 }
 
 /// The header of a code setup: the manifest travels in the header, the source is the body.
@@ -304,8 +317,33 @@ fn style_from(v: Option<&Value>) -> CmdResult<OwnStyle> {
     if let Some(v) = num("volume") {
         s.volume = u32::try_from(v.ok_or_else(wrong)?).map_err(|_| wrong())?;
     }
+    if let Some(v) = o.get("custom") {
+        s.custom = CustomColors::deserialize(v).map_err(|_| wrong())?;
+    }
+    if let Some(v) = o.get("hue") {
+        let hue = v.as_i64().ok_or_else(wrong)?;
+        s.hue = i32::try_from(hue).map_err(|_| wrong())?;
+    }
+    if let Some(v) = num("saturation") {
+        s.saturation = u32::try_from(v.ok_or_else(wrong)?).map_err(|_| wrong())?;
+    }
+    if let Some(v) = num("strength") {
+        s.strength = u32::try_from(v.ok_or_else(wrong)?).map_err(|_| wrong())?;
+    }
     s.validate().map_err(|_| wrong())?;
     Ok(s)
+}
+
+/// The colour scheme of a built-in theme's header: absent, or a whole valid one.
+fn scheme_from(v: Option<&Value>) -> CmdResult<Option<ThemeScheme>> {
+    let Some(v) = v.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    ThemeScheme::deserialize(v)
+        .ok()
+        .filter(ThemeScheme::is_valid)
+        .map(Some)
+        .ok_or_else(|| bad("bad-look", "the colour scheme is not valid"))
 }
 
 /// The links of a header: at most `MAX_LINKS`, unknown fields of a link dropped, then the
@@ -388,6 +426,7 @@ pub fn parse(bytes: &[u8]) -> CmdResult<Setup> {
                 name,
                 body: Body::Builtin {
                     theme_id: id.to_owned(),
+                    scheme: scheme_from(h.get("scheme"))?,
                 },
             })
         }
@@ -602,6 +641,8 @@ pub struct SetupSummary {
     pub bytes: u64,
     /// What a code setup declares it reacts to (empty for the other kinds).
     pub reacts: Vec<String>,
+    /// A built-in theme arrives with colours of its own.
+    pub recoloured: bool,
 }
 
 fn read_limited(path: &Path, limit: u64) -> CmdResult<Vec<u8>> {
@@ -637,8 +678,15 @@ pub fn stage(app: &AppHandle, path: &Path) -> CmdResult<SetupSummary> {
     let (bytes, setup) = load_setup(path)?;
     let token = media::new_token();
     *lock(&app.state::<SetupState>().staged) = Some((token.clone(), path.to_path_buf()));
+    let recoloured = matches!(
+        setup.body,
+        Body::Builtin {
+            scheme: Some(_),
+            ..
+        }
+    );
     let (kind, theme_id, links, reacts) = match setup.body {
-        Body::Builtin { theme_id } => ("builtin", Some(theme_id), None, Vec::new()),
+        Body::Builtin { theme_id, .. } => ("builtin", Some(theme_id), None, Vec::new()),
         Body::Media { sniffed, links, .. } => (kind_text(sniffed.kind), None, links, Vec::new()),
         Body::Code { meta, .. } => ("code", None, None, meta.reacts),
     };
@@ -650,6 +698,7 @@ pub fn stage(app: &AppHandle, path: &Path) -> CmdResult<SetupSummary> {
         links,
         bytes: bytes.len() as u64,
         reacts,
+        recoloured,
     })
 }
 
@@ -675,7 +724,7 @@ pub fn on_drop(app: &AppHandle, path: PathBuf) {
 )]
 pub enum ImportDone {
     Builtin { theme_id: String },
-    Media { view: OwnView },
+    Media { view: Box<OwnView> },
 }
 
 fn setups_dir(app: &AppHandle) -> CmdResult<PathBuf> {
@@ -686,6 +735,15 @@ fn setups_dir(app: &AppHandle) -> CmdResult<PathBuf> {
         .join("setups");
     std::fs::create_dir_all(&dir).map_err(|e| bad("write-failed", e))?;
     Ok(dir)
+}
+
+/// The colours an imported built-in setup brought become that theme's scheme; every page hears it.
+fn apply_scheme(app: &AppHandle, theme_id: &str, scheme: ThemeScheme) -> CmdResult<()> {
+    let settings = app.state::<SettingsStore>().update(|s| {
+        s.theme_schemes.insert(theme_id.to_owned(), scheme);
+    })?;
+    lifecycle::emit_all(app, &json!({ "type": "settings", "settings": settings }));
+    Ok(())
 }
 
 /// Adds the staged setup: the media is copied under a generated name into the app's own folder,
@@ -706,7 +764,12 @@ pub async fn setup_import_confirm(app: AppHandle, token: String) -> CmdResult<Im
         };
         let (bytes, setup) = load_setup(&path)?;
         let (sniffed, style, links, range) = match setup.body {
-            Body::Builtin { theme_id } => return Ok(ImportDone::Builtin { theme_id }),
+            Body::Builtin { theme_id, scheme } => {
+                if let Some(scheme) = scheme {
+                    apply_scheme(&app, &theme_id, scheme)?;
+                }
+                return Ok(ImportDone::Builtin { theme_id });
+            }
             Body::Code { meta, code } => {
                 let target = setups_dir(&app)?.join(format!("{}.js", &media::new_token()[..16]));
                 std::fs::write(&target, &bytes[code]).map_err(|e| bad("write-failed", e))?;
@@ -721,7 +784,9 @@ pub async fn setup_import_confirm(app: AppHandle, token: String) -> CmdResult<Im
                 };
                 let view = own::view_of(&entry);
                 return match app.state::<SettingsStore>().update(|s| s.own.push(entry)) {
-                    Ok(_) => Ok(ImportDone::Media { view }),
+                    Ok(_) => Ok(ImportDone::Media {
+                        view: Box::new(view),
+                    }),
                     Err(e) => {
                         let _ = std::fs::remove_file(&target);
                         Err(e)
@@ -755,7 +820,9 @@ pub async fn setup_import_confirm(app: AppHandle, token: String) -> CmdResult<Im
             Ok(view)
         };
         match finish() {
-            Ok(view) => Ok(ImportDone::Media { view }),
+            Ok(view) => Ok(ImportDone::Media {
+                view: Box::new(view),
+            }),
             Err(e) => {
                 let _ = std::fs::remove_file(&target);
                 Err(e)
@@ -925,15 +992,8 @@ pub async fn setup_export(
         let result = (|| -> CmdResult<u64> {
             let mut file = std::fs::File::create(&part).map_err(|e| bad("write-failed", e))?;
             let mut out = std::io::BufWriter::new(&mut file);
-            let builtin = || {
-                header_value(
-                    &display,
-                    Some(id.as_str()),
-                    None,
-                    &OwnStyle::default(),
-                    None,
-                )
-            };
+            let scheme = store.get().theme_schemes.remove(&id);
+            let builtin = || header_builtin(&display, &id, scheme.as_ref());
             let container = || -> CmdResult<Vec<u8>> {
                 match (&own_entry, data.as_deref()) {
                     (Some(e), Some(d)) => container_for_entry(e, d),
@@ -1065,10 +1125,70 @@ mod tests {
             Ok(Setup {
                 name: "Глаз".into(),
                 body: Body::Builtin {
-                    theme_id: "eye-photo".into()
+                    theme_id: "eye-photo".into(),
+                    scheme: None
                 }
             })
         );
+    }
+
+    #[test]
+    fn a_recoloured_theme_travels_with_its_scheme_and_a_forged_one_is_refused() {
+        let scheme = ThemeScheme {
+            main: "#3ec6e0".into(),
+            shadows: Some("#001020".into()),
+            highlights: None,
+            background: None,
+        };
+        let h = header_builtin("Глаз", "eye-photo", Some(&scheme));
+        assert_eq!(
+            parse(&encode(&h, &[])).map(|s| s.body),
+            Ok(Body::Builtin {
+                theme_id: "eye-photo".into(),
+                scheme: Some(scheme)
+            })
+        );
+        for forged in [
+            json!({ "main": "red" }),
+            json!({ "shadows": "#000000" }),
+            json!({ "main": "#000000", "glow": 1 }),
+            json!("#000000"),
+        ] {
+            let mut h = header_builtin("Глаз", "eye-photo", None);
+            h["scheme"] = forged;
+            assert_eq!(code(parse(&encode(&h, &[]))), "bad-look");
+        }
+    }
+
+    #[test]
+    fn the_own_colours_travel_and_old_looks_get_the_defaults() {
+        let mut h = media_header(png().len() as u64);
+        h["style"] = json!({
+            "palette": "custom", "hue": -90, "saturation": 150, "strength": 40,
+            "custom": { "dark": "#102030", "mid": "#405060", "light": "#708090", "background": "#000000" }
+        });
+        let Ok(Body::Media { style, .. }) = parse(&container(&h, &png())).map(|s| s.body) else {
+            panic!("the look was refused");
+        };
+        assert_eq!(
+            (style.hue, style.saturation, style.custom.mid.as_str()),
+            (-90, 150, "#405060")
+        );
+        assert_eq!(style.strength, 40);
+        h["style"] = json!({ "palette": "mono" });
+        let Ok(Body::Media { style, .. }) = parse(&container(&h, &png())).map(|s| s.body) else {
+            panic!("an old look was refused");
+        };
+        assert_eq!((style.hue, style.saturation, style.strength), (0, 100, 100));
+        for bad in [
+            json!({ "strength": 101 }),
+            json!({ "hue": 999 }),
+            json!({ "saturation": 201 }),
+            json!({ "custom": { "dark": "black" } }),
+        ] {
+            h["style"] = bad;
+            assert_eq!(code(parse(&container(&h, &png()))), "bad-look");
+        }
     }
 
     #[test]
@@ -1113,7 +1233,8 @@ mod tests {
         assert_eq!(
             parse(&container(&builtin, &[])).map(|s| s.body),
             Ok(Body::Builtin {
-                theme_id: "rain".into()
+                theme_id: "rain".into(),
+                scheme: None
             })
         );
     }

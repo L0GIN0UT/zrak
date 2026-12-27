@@ -58,7 +58,7 @@ fn spinner(centre: (f32, f32), radius: f32, frame: u32, tint: Rgb) -> Group {
                 polar(centre, radius, turn + 0.045),
                 polar(centre, radius * 0.56, turn + 0.012),
             ]);
-            (segment, spin_colour(i, frame, tint))
+            (segment, spin_colour(i, SPIN_FRAMES, frame, tint))
         })
         .collect()
 }

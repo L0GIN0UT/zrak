@@ -5,8 +5,11 @@
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, FILETIME, STILL_ACTIVE};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::System::Threading::{
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyCursor, GetSystemMetrics, LoadImageW, SetSystemCursor, SystemParametersInfoW, HCURSOR,
     IMAGE_CURSOR, LR_LOADFROMFILE, OCR_APPSTARTING, OCR_CROSS, OCR_HAND, OCR_HELP, OCR_IBEAM,
@@ -121,8 +124,36 @@ pub fn restore() -> CmdResult<()> {
     .map_err(|e| format!("the cursors were not restored: {e}"))
 }
 
+/// When the running process `pid` started; `None` when there is no such process. Together the two
+/// name one process even after the number is used again.
+pub fn process_started(pid: u32) -> Option<u64> {
+    // SAFETY: plain call; no such process (or no access) is an error.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut code = 0u32;
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: `handle` is open and every out parameter is valid for its call.
+    let read = unsafe {
+        GetExitCodeProcess(handle, &raw mut code)
+            .and_then(|()| GetProcessTimes(handle, created, exited, kernel, user))
+    };
+    // SAFETY: `handle` was opened above and is closed once.
+    let _ = unsafe { CloseHandle(handle) };
+    read.ok()?;
+    (code == STILL_ACTIVE.0 as u32)
+        .then(|| u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_running_process_has_a_start_time_and_an_absent_one_has_none() {
+        let own = super::process_started(std::process::id());
+        assert!(own.is_some() && own == super::process_started(std::process::id()));
+        // Process ids are multiples of four: this one cannot exist.
+        assert_eq!(super::process_started(u32::MAX), None);
+    }
+
     use super::*;
 
     #[test]

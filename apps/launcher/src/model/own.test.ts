@@ -10,6 +10,7 @@ import {
   volumeGain,
   normalizeOwnStyle,
   ownItem,
+  ownRenderConfig,
   parseOwnList,
   reactsOf,
   sameOwnStyle,
@@ -56,6 +57,10 @@ describe('own entries', () => {
       fit: 'contain',
       sound: false,
       volume: 50,
+      custom: DEFAULT_OWN_STYLE.custom,
+      hue: 0,
+      saturation: 100,
+      strength: 100,
     });
   });
 
@@ -191,6 +196,48 @@ describe('own entries', () => {
     expect(sameOwnStyle(DEFAULT_OWN_STYLE, { ...DEFAULT_OWN_STYLE, fit: 'contain' })).toBe(false);
   });
 
+  it('colour settings of a record without them are the defaults, bad ones are clamped', () => {
+    const old = normalizeOwnStyle({ palette: 'mono', cols: 120 });
+    expect([old.hue, old.saturation, old.custom]).toEqual([0, 100, DEFAULT_OWN_STYLE.custom]);
+    const bad = normalizeOwnStyle({
+      palette: 'custom',
+      hue: 999,
+      saturation: -5,
+      custom: { dark: 'x', mid: '#ABC' },
+    });
+    expect([bad.palette, bad.hue, bad.saturation]).toEqual(['custom', 180, 0]);
+    expect(bad.custom.dark).toBe(DEFAULT_OWN_STYLE.custom.dark);
+    expect(bad.custom.mid).toBe('#aabbcc');
+  });
+
+  it('a colour change makes another look', () => {
+    for (const patch of [
+      { hue: 10 },
+      { saturation: 50 },
+      { custom: { ...DEFAULT_OWN_STYLE.custom, light: '#000000' } },
+    ]) {
+      const next = { ...DEFAULT_OWN_STYLE, ...patch };
+      expect(sameOwnStyle(DEFAULT_OWN_STYLE, next)).toBe(false);
+      expect(lookKey(next)).not.toBe(lookKey(DEFAULT_OWN_STYLE));
+    }
+  });
+
+  it('draws file colours shifted and a custom palette over its own background', () => {
+    const frame = { width: 16, height: 9 };
+    const source = ownRenderConfig({ ...DEFAULT_OWN_STYLE, hue: 90, saturation: 50 }, frame);
+    expect(source.style.color).toEqual({ mode: 'source', hue: 90, saturation: 0.5 });
+    const custom = ownRenderConfig(
+      {
+        ...DEFAULT_OWN_STYLE,
+        palette: 'custom',
+        custom: { dark: '#100000', mid: '#200000', light: '#300000', background: '#000010' },
+      },
+      frame,
+    );
+    expect(custom.style.background).toEqual([0, 0, 16]);
+    expect(custom.style.color?.mode).toBe('palette');
+  });
+
   it('a code theme reacts to what its manifest says, not to links', () => {
     const [v] = parseOwnList([
       raw('own-code', { code: { reacts: ['audio', 'bogus', 'pointer'], cols: 90, rows: 40 } }),
@@ -211,5 +258,21 @@ describe('own entries', () => {
     ]) {
       expect(parseOwnList([raw('own-c', { code })])[0]?.code).toBeUndefined();
     }
+  });
+});
+
+describe('reaction strength of an own entry', () => {
+  it('is full for a record without it and stays within its range', () => {
+    expect(normalizeOwnStyle({ palette: 'mono' }).strength).toBe(100);
+    expect(normalizeOwnStyle({ strength: 40.4 }).strength).toBe(40);
+    expect(normalizeOwnStyle({ strength: 500 }).strength).toBe(100);
+    expect(normalizeOwnStyle({ strength: -3 }).strength).toBe(0);
+    expect(normalizeOwnStyle({ strength: 'much' }).strength).toBe(100);
+  });
+
+  it('changes live: it is no new look', () => {
+    const weak = { ...DEFAULT_OWN_STYLE, strength: 10 };
+    expect(lookKey(weak)).toBe(lookKey(DEFAULT_OWN_STYLE));
+    expect(sameOwnStyle(weak, DEFAULT_OWN_STYLE)).toBe(true);
   });
 });

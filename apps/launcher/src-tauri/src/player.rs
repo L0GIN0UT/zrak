@@ -18,6 +18,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::media;
 use crate::own::{OwnEntry, OwnStyle};
+use crate::scheme::ThemeScheme;
 use crate::setup::{self, Body, Setup};
 use crate::util::{lock, CmdResult};
 
@@ -186,6 +187,8 @@ pub struct PlayerState {
     pub name: String,
     pub theme_id: String,
     kind: &'static str,
+    /// The colour scheme a built-in theme's setup carries.
+    colours: Option<ThemeScheme>,
     dir: PathBuf,
     marker: Option<PathBuf>,
     scene: Mutex<String>,
@@ -218,8 +221,15 @@ pub fn prepare(
         code,
         audio: None,
     };
+    let mut scheme = None;
     let (kind, theme_id, own_entry) = match found.setup.body {
-        Body::Builtin { theme_id } => ("builtin", theme_id, None),
+        Body::Builtin {
+            theme_id,
+            scheme: colours,
+        } => {
+            scheme = colours;
+            ("builtin", theme_id, None)
+        }
         Body::Media {
             sniffed,
             style,
@@ -253,6 +263,7 @@ pub fn prepare(
         name,
         theme_id,
         kind,
+        colours: scheme,
         dir,
         marker,
         scene: Mutex::new("starting".into()),
@@ -262,6 +273,11 @@ pub fn prepare(
 }
 
 impl PlayerState {
+    /// The theme and the colour scheme the setup brought, if it brought one.
+    pub fn scheme(&self) -> Option<(String, ThemeScheme)> {
+        self.colours.clone().map(|s| (self.theme_id.clone(), s))
+    }
+
     fn write_marker(&self) {
         let Some(path) = &self.marker else { return };
         let value = json!({

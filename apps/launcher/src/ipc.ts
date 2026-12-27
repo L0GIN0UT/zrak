@@ -13,6 +13,18 @@ import { defaultLinks, normalizeLinks, type ReactionLink } from './model/reactio
 import { routeOwnSound } from './own-sound';
 import { parseSummary, type SetupKind, type SetupSummary, type ShareInfo } from './model/setup';
 import type { ZoneConfig } from './model/zones';
+import type { SchemeChoice, SchemeChoices } from './model/scheme';
+import {
+  PREVIEW_TINT,
+  parseCursorImport,
+  parseCursorPicture,
+  parseCursorSets,
+  type CursorChoice,
+  type CursorImport,
+  type CursorPicture,
+  type CursorRole,
+  type CursorSet,
+} from './model/cursors';
 
 type Invoker = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 let override: Invoker | null = null;
@@ -247,6 +259,8 @@ export interface Settings {
    * theme; everything else follows `reactions`, the choices for all themes.
    */
   themeReactions: Readonly<Record<string, ThemeReactions>>;
+  /** Colour schemes of built-in themes (key = theme id); absent = as designed. */
+  themeSchemes: SchemeChoices;
   /** Settings screen master switches. */
   typingAllowed: boolean;
   audioAllowed: boolean;
@@ -264,6 +278,10 @@ export interface Settings {
   systemAccent: SystemAccent;
   /** The Windows selection colour (the frame dragged on the desktop, selected items) follows it too. */
   systemSelection: boolean;
+  /** The cursor set applied while a wallpaper runs (written by the cursor commands only). */
+  cursors: CursorChoice;
+  /** A theme's own cursor set (theme id to set id). */
+  themeCursors: Readonly<Record<string, string>>;
   /** Frame rate cap of previews, theme windows and wallpapers: 0 = the display's. */
   frameRate: 0 | 30 | 60;
   /** On battery, draw at most 30 frames per second. */
@@ -287,6 +305,8 @@ export interface SettingsPatch {
   reactions?: Partial<Settings['reactions']>;
   /** Changed themes only (the whole set of a theme's own choices); null removes them. */
   themeReactions?: Record<string, ThemeReactions | null>;
+  /** Changed themes only; null returns a theme to its own colours. */
+  themeSchemes?: Record<string, SchemeChoice | null>;
   typingAllowed?: boolean;
   audioAllowed?: boolean;
   pauseFullscreen?: boolean;
@@ -348,7 +368,9 @@ export type ShellEvent =
   | { type: 'setup-staged'; summary: unknown }
   | { type: 'setup-failed'; message: string }
   | { type: 'sound-owner'; entry: string; owner: string | null }
-  | { type: 'own-sound'; entry: string; sound: boolean; volume: number };
+  | { type: 'own-sound'; entry: string; sound: boolean; volume: number }
+  /** An own theme's saved look changed: windows that show it take it over. */
+  | { type: 'own-look'; entry: string; style: unknown };
 
 export const bootstrap = (): Promise<Bootstrap> => invoke<Bootstrap>('bootstrap');
 export const settingsGet = (): Promise<Settings> => invoke<Settings>('settings_get');
@@ -683,3 +705,25 @@ export const stateReport = (): Promise<string> => invoke<string>('state_report')
 /** What the scene of a player is doing (`running`, `failed: ...`); only checks read it. */
 export const playerStatus = (scene: string): Promise<void> =>
   invoke<undefined>('player_status', { scene });
+
+// --- cursor sets ----------------------------------------------------------------------------------
+
+export const cursorSets = async (): Promise<CursorSet[]> =>
+  parseCursorSets(await invoke('cursor_sets'));
+/** The first frame of one cursor of a set, `size` pixels square. */
+export const cursorPreview = async (
+  set: string,
+  role: CursorRole,
+  size: number,
+): Promise<CursorPicture> =>
+  parseCursorPicture(await invoke('cursor_preview', { set, role, size, tint: PREVIEW_TINT }));
+export const cursorSettingsSet = (enabled: boolean, set: string): Promise<void> =>
+  invoke<undefined>('cursor_settings_set', { enabled, set });
+/** `set` null removes the theme's own choice. */
+export const themeCursorSet = (theme: string, set: string | null): Promise<void> =>
+  invoke<undefined>('theme_cursor_set', { theme, set });
+/** The shell opens the file dialog; rejects with `code: text`. */
+export const cursorImport = async (): Promise<CursorImport> =>
+  parseCursorImport(await invoke('cursor_import'));
+export const cursorRemove = (id: string): Promise<void> =>
+  invoke<undefined>('cursor_remove', { id });

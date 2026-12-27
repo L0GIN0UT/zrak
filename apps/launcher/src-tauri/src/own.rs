@@ -22,7 +22,10 @@ const MAX_ENTRIES: usize = 200;
 const MAX_NAME_CHARS: usize = 120;
 const MAX_PATH_CHARS: usize = 1024;
 
-const PALETTES: [&str; 4] = ["crimson", "mono", "amber", "source"];
+const PALETTES: [&str; 5] = ["crimson", "mono", "amber", "source", "custom"];
+pub const HUE: std::ops::RangeInclusive<i32> = -180..=180;
+pub const SATURATION_MAX: u32 = 200;
+pub const STRENGTH_MAX: u32 = 100;
 const CHARSETS: [&str; 3] = ["symbols", "extended", "ascii"];
 const FITS: [&str; 2] = ["cover", "contain"];
 pub const COLS: std::ops::RangeInclusive<u32> = 40..=240;
@@ -40,6 +43,43 @@ pub struct OwnStyle {
     pub sound: bool,
     /// Sound volume in percent, 0..=100.
     pub volume: u32,
+    /// The three tones and the background of the `custom` palette.
+    pub custom: CustomColors,
+    /// Hue rotation of the file's own colours in degrees, -180..=180.
+    pub hue: i32,
+    /// Saturation of the file's own colours in percent, 0..=200 (100 = as in the file).
+    pub saturation: u32,
+    /// Strength of the reaction links in percent, 0..=100.
+    pub strength: u32,
+}
+
+/// `#rrggbb` colours of the `custom` palette.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct CustomColors {
+    pub dark: String,
+    pub mid: String,
+    pub light: String,
+    pub background: String,
+}
+
+impl Default for CustomColors {
+    fn default() -> Self {
+        Self {
+            dark: "#1d4a63".into(),
+            mid: "#3ec6e0".into(),
+            light: "#eefbff".into(),
+            background: "#000000".into(),
+        }
+    }
+}
+
+impl CustomColors {
+    fn is_valid(&self) -> bool {
+        [&self.dark, &self.mid, &self.light, &self.background]
+            .into_iter()
+            .all(|c| crate::scheme::is_hex(c))
+    }
 }
 
 pub const VOLUME_MAX: u32 = 100;
@@ -55,6 +95,10 @@ impl Default for OwnStyle {
             fit: "cover".into(),
             sound: false,
             volume: 50,
+            custom: CustomColors::default(),
+            hue: 0,
+            saturation: 100,
+            strength: STRENGTH_MAX,
         }
     }
 }
@@ -66,6 +110,10 @@ impl OwnStyle {
             && FITS.contains(&self.fit.as_str())
             && COLS.contains(&self.cols)
             && self.volume <= VOLUME_MAX
+            && self.custom.is_valid()
+            && HUE.contains(&self.hue)
+            && self.saturation <= SATURATION_MAX
+            && self.strength <= STRENGTH_MAX
             && [400, 500, 600, 700].contains(&self.weight);
         if ok {
             Ok(())
@@ -135,6 +183,12 @@ const LINK_TARGETS: [&str; 11] = [
     "density",
 ];
 const LINK_KEYS: [&str; 6] = ["id", "source", "target", "amount", "smooth", "enabled"];
+
+/// The links a newly added file starts with: the reaction switches that are on by default. The
+/// page reads the same file.
+fn new_entry_links() -> Vec<serde_json::Value> {
+    serde_json::from_str(include_str!("../../src/model/new-entry-links.json")).unwrap_or_default()
+}
 
 /// The reaction links of an entry (the page's model, kept as JSON): every field checked here.
 pub fn validate_links(links: &[serde_json::Value]) -> CmdResult<()> {
@@ -405,7 +459,7 @@ pub async fn own_add(
             name,
             path,
             style: OwnStyle::default(),
-            links: None,
+            links: Some(new_entry_links()),
             code: None,
             audio: Some(audio),
         };
@@ -530,11 +584,17 @@ pub fn own_style_set(
 ) -> CmdResult<()> {
     style.validate()?;
     let (sound, volume) = (style.sound, style.volume);
+    let look = style.clone();
     store.update(|s| {
         if let Some(e) = s.own.iter_mut().find(|e| e.id == id) {
             e.style = style;
         }
     })?;
+    // Theme windows and wallpapers take the new look without being restarted.
+    crate::lifecycle::emit_all(
+        &app,
+        &serde_json::json!({ "type": "own-look", "entry": id, "style": look }),
+    );
     // Running views change their sound at once, without restarting the video.
     crate::lifecycle::emit_all(
         &app,
@@ -784,6 +844,47 @@ mod tests {
             code: None,
             audio: None,
         }
+    }
+
+    #[test]
+    fn colour_settings_default_for_old_records_and_are_checked() {
+        let old: OwnStyle = serde_json::from_str(r#"{"palette":"mono"}"#).unwrap_or_default();
+        assert_eq!((old.hue, old.saturation), (0, 100));
+        assert_eq!(old.custom, CustomColors::default());
+        assert!(old.validate().is_ok());
+        let with = |f: &dyn Fn(&mut OwnStyle)| {
+            let mut s = OwnStyle {
+                palette: "custom".into(),
+                ..OwnStyle::default()
+            };
+            f(&mut s);
+            s.validate().is_ok()
+        };
+        assert!(with(&|_| {}) && with(&|s| s.hue = -180) && with(&|s| s.saturation = 0));
+        assert!(!with(&|s| s.hue = 181) && !with(&|s| s.saturation = 201));
+        assert!(!with(&|s| s.custom.light = "white".into()));
+        assert!(!with(&|s| s.custom.background = "#000".into()));
+    }
+
+    #[test]
+    fn the_reaction_strength_is_full_for_old_records_and_bounded() {
+        let old: OwnStyle = serde_json::from_str(r#"{"palette":"mono"}"#).unwrap_or_default();
+        assert_eq!(old.strength, STRENGTH_MAX);
+        let with = |strength| {
+            OwnStyle {
+                strength,
+                ..OwnStyle::default()
+            }
+            .validate()
+            .is_ok()
+        };
+        assert!(with(0) && with(STRENGTH_MAX) && !with(STRENGTH_MAX + 1));
+    }
+
+    #[test]
+    fn a_new_entry_starts_with_valid_links() {
+        let links = new_entry_links();
+        assert!(!links.is_empty() && validate_links(&links).is_ok());
     }
 
     #[test]

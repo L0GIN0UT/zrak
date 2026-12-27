@@ -281,8 +281,9 @@
   color: var(--text-2);
   margin: 0 0 var(--sp-2);
 }
-.bgrow label {
+.bgname {
   flex: 1;
+  min-width: 0;
 }
 .bgrow input[type='color'] {
   width: var(--hit);
@@ -537,4 +538,19 @@
 }
 .dialog .btn.two small {
   white-space: normal;
+}
+
+/* the picker stands in the side column, so the picture it changes stays uncovered */
+.c-side .colorpop {
+  top: auto;
+  right: var(--sp-2);
+  bottom: calc(var(--statusbar-h) + var(--sp-2));
+  position-try-fallbacks: none;
+  transform-origin: right bottom;
+}
+/* the long summary of "more" takes two lines */
+.style-scroll .disc {
+  height: auto;
+  min-height: var(--hit);
+  padding: var(--sp-1) 0;
 }

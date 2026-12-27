@@ -138,8 +138,11 @@ export class OwnReactions {
     this.links = links;
   }
 
-  /** One frame at theme time `t` (seconds). The returned object is reused. */
-  tick(t: number, input: ReactionInput, gate: InputGate = OPEN_GATE): ReactionTick {
+  /**
+   * One frame at theme time `t` (seconds); `strength` (0..1) scales the reactions. The returned
+   * object is reused.
+   */
+  tick(t: number, input: ReactionInput, gate: InputGate = OPEN_GATE, strength = 1): ReactionTick {
     const dt = this.last === null ? 0 : clamp(t - this.last, 0, 0.25);
     this.last = t;
     if (this.clicks !== null && input.clicks > this.clicks) this.clickAt = t;
@@ -161,7 +164,7 @@ export class OwnReactions {
     s.battery = input.battery === undefined ? null : clamp(finite(input.battery), 0, 1);
     for (const id of SOURCE_IDS) if (gated(id, gate, input)) s[id] = null;
 
-    const v = evaluateLinks(this.links, s, dt, this.state, this.values);
+    const v = evaluateLinks(this.links, s, dt, this.state, this.values, strength);
     if (v.trigger > 0) {
       this.burstAt = t;
       this.burstStrength = v.trigger;

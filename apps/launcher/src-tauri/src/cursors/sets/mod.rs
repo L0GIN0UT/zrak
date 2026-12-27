@@ -13,9 +13,9 @@ const BODY: Rgb = [0xf4, 0xf1, 0xf1];
 /// The unlit part of a busy indicator.
 const UNLIT: Rgb = [0x6e, 0x6b, 0x70];
 
-/// Frames of one turn of a busy indicator, and how long each shows.
+/// Frames of one turn of a busy indicator, and how long each shows (1/60 s).
 const SPIN_FRAMES: u32 = 12;
-const SPIN_DELAY_MS: u32 = 67;
+const SPIN_RATE: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Set {
@@ -50,7 +50,7 @@ impl Set {
 }
 
 /// The system cursors a set replaces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
     Arrow,
     Help,
@@ -135,14 +135,17 @@ pub fn art(set: Set, role: Role, size: u32, tint: Rgb) -> Art {
     Art {
         frames: images,
         hotspot,
-        delay_ms: SPIN_DELAY_MS,
+        rates: vec![SPIN_RATE; frames as usize],
     }
 }
 
-/// How brightly segment `i` of a busy indicator shows in `frame`: the lit head is the tint, two
-/// segments behind it are the body colour, the rest wait.
-fn spin_colour(i: u32, frame: u32, tint: Rgb) -> Rgb {
-    match (frame + SPIN_FRAMES - i) % SPIN_FRAMES {
+/// How brightly segment `i` of `count` of a busy indicator shows in `frame`: the lit head is the
+/// tint, two segments behind it are the body colour, the rest wait.
+fn spin_colour(i: u32, count: u32, frame: u32, tint: Rgb) -> Rgb {
+    // How far the head is past the segment, in 1/(SPIN_FRAMES * count) of a turn.
+    let turn = SPIN_FRAMES * count;
+    let past = (frame * count + turn - i * SPIN_FRAMES) % turn;
+    match past / SPIN_FRAMES {
         0 => tint,
         1 | 2 => BODY,
         _ => UNLIT,

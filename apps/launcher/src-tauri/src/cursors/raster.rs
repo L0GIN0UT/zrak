@@ -114,6 +114,48 @@ impl Image {
     }
 }
 
+/// The same picture at another size. Every new pixel is the average of the source area it covers,
+/// weighted by alpha, so whole-number enlargements stay sharp.
+pub fn resample(image: &Image, size: u32) -> Image {
+    let from = image.size;
+    if from == size {
+        return image.clone();
+    }
+    // Source and target share a grid of `from * size` units per side: overlaps are whole numbers.
+    let span = |i: u32| (i * from, (i + 1) * from);
+    let covered = |(start, end): (u32, u32)| {
+        (start / size..end.div_ceil(size))
+            .map(move |s| (s, u64::from(end.min((s + 1) * size) - start.max(s * size))))
+    };
+    let total = u64::from(from) * u64::from(from);
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let mut colour = [0u64; 3];
+            let mut alpha = 0u64;
+            for (sy, wy) in covered(span(y)) {
+                for (sx, wx) in covered(span(x)) {
+                    let at = ((sy * from + sx) * 4) as usize;
+                    let weight = wx * wy * u64::from(image.rgba[at + 3]);
+                    alpha += weight;
+                    for (c, sum) in colour.iter_mut().enumerate() {
+                        *sum += weight * u64::from(image.rgba[at + c]);
+                    }
+                }
+            }
+            if alpha == 0 {
+                continue;
+            }
+            let at = ((y * size + x) * 4) as usize;
+            for (c, sum) in colour.iter().enumerate() {
+                rgba[at + c] = ((sum + alpha / 2) / alpha) as u8;
+            }
+            rgba[at + 3] = ((alpha + total / 2) / total) as u8;
+        }
+    }
+    Image { size, rgba }
+}
+
 /// The colour at one sample: the topmost group that covers it or outlines it.
 fn sample(near: &[(usize, &Shape, Rgb)], outline: f32, p: (f32, f32)) -> Option<Rgb> {
     let mut end = near.len();
@@ -242,6 +284,26 @@ mod tests {
         let img = render(&drawing, 16);
         assert_eq!(img.pixel(7, 9)[..3], OUTLINE);
         assert_eq!(img.pixel(9, 9)[..3], WHITE);
+    }
+
+    #[test]
+    fn resampling_keeps_whole_steps_sharp_and_ignores_clear_pixels() {
+        let img = Image {
+            size: 2,
+            rgba: [
+                [255, 0, 0, 255],
+                [0, 255, 0, 0],
+                [255, 0, 0, 255],
+                [0, 255, 0, 0],
+            ]
+            .concat(),
+        };
+        let up = resample(&img, 4);
+        assert_eq!(up.pixel(1, 1), [255, 0, 0, 255]);
+        assert_eq!(up.pixel(2, 1)[3], 0);
+        assert_eq!(resample(&up, 2).pixel(0, 0), [255, 0, 0, 255]);
+        // Half red, half clear: still pure red, half as opaque.
+        assert_eq!(resample(&img, 1).pixel(0, 0), [255, 0, 0, 128]);
     }
 
     #[test]

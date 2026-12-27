@@ -32,6 +32,8 @@ import { duration } from './motion';
 export interface LinksEditorActions {
   /** The whole new list (the page keeps no other copy). */
   change(links: ReactionLink[]): void;
+  /** Switches on the input of a link whose input is off. */
+  enable(row: ReactionRow): void;
 }
 
 interface Row {
@@ -46,6 +48,7 @@ interface Row {
   fill: HTMLElement;
   meter: HTMLElement;
   off: HTMLElement;
+  offText: HTMLElement;
   source: SourceId;
   isOff: boolean;
   shown: number;
@@ -55,7 +58,16 @@ const SMOOTH_STEP_IDS = Object.keys(SMOOTH_STEPS) as SmoothStep[];
 const METER_RESOLUTION = 200;
 
 const srcLabel = (id: SourceId): string => t(`lk.src.${id}` as CopyKey);
-const tgtLabel = (id: TargetId): string => t(`lk.tgt.${id}` as CopyKey);
+/** A parameter the style panels also have is called the same here. */
+const STYLE_NAMES: Partial<Record<TargetId, CopyKey>> = {
+  brightness: 'st.gamma',
+  detail: 'st.detail',
+  tear: 'st.tear',
+  split: 'st.split',
+  scan: 'st.scan',
+  density: 'st.density',
+};
+const tgtLabel = (id: TargetId): string => t(STYLE_NAMES[id] ?? (`lk.tgt.${id}` as CopyKey));
 const presetLabel = (id: PresetId): string => t(`lk.preset.${id}` as CopyKey);
 const pct = (amount: number): number => Math.round(amount * 100);
 
@@ -278,7 +290,13 @@ export class LinksEditor {
 
     const fill = el('i');
     const meter = el('span', { class: 'lk-meter', 'aria-hidden': 'true' }, fill);
-    const off = el('span', { class: 'lk-off', hidden: true });
+    const offText = el('span');
+    const enable = el('button', { type: 'button', class: 'link' }, t('main.enable'));
+    enable.addEventListener('click', () => {
+      const cur = this.links.find((x) => x.id === id);
+      if (cur) this.actions.enable(SOURCES[cur.source].row);
+    });
+    const off = el('span', { class: 'lk-off', hidden: true }, offText, ' ', enable);
     const card = el(
       'div',
       { class: 'lk-row', 'data-id': id },
@@ -308,6 +326,7 @@ export class LinksEditor {
       fill,
       meter,
       off,
+      offText,
       source: l.source,
       isOff: false,
       shown: -1,
@@ -335,7 +354,7 @@ export class LinksEditor {
     row.meter.hidden = off;
     row.off.hidden = !off;
     if (off) {
-      setText(row.off, t('lk.off'));
+      setText(row.offText, t('lk.off'));
       row.off.title = t('lk.off.title', { name: srcLabel(l.source) });
     }
     row.shown = -1; // the next meter frame repaints the bar

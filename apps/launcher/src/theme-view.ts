@@ -27,7 +27,8 @@ import {
 } from './input';
 import { accentFromPixels, type Rgb } from './model/accent';
 import { pointerSample, ownOpen, soundClaim, soundRelease, type InputSample } from './ipc';
-import { audibleGain, isOwnId, ownStyleSettings, type OwnStyle } from './model/own';
+import { audibleGain, isOwnId, ownRenderConfig, type OwnStyle } from './model/own';
+import { themeBackground, themeScheme, type SchemeChoices } from './model/scheme';
 import { onOwnSound, soundOwnerOf } from './own-sound';
 import { densityCols, type ReactionLink, type SourceValues } from './model/reactions';
 import {
@@ -44,7 +45,7 @@ import type { SceneMeta } from './sandbox/protocol';
 import { failureText, showSceneFailure } from './ui/scene-failure';
 import { FrameWindow } from './stats';
 import { openPlayer, type Player } from './ui/converter/media';
-import { COLS_MAX, COLS_MIN, gridFor, renderConfig } from './ui/converter/style-model';
+import { COLS_MAX, COLS_MIN, gridFor } from './ui/converter/style-model';
 
 export const FONT_FAMILY = '"JetBrains Mono"';
 
@@ -55,6 +56,8 @@ interface OwnRun {
   token: string;
   player: Player;
   look: OwnReactions;
+  /** The saved look the picture is drawn with. */
+  style: OwnStyle;
   base: Partial<Style>;
   /** A new video frame is waiting to be uploaded. */
   dirty: boolean;
@@ -202,6 +205,12 @@ export class ThemeView {
   /** The newest links the page edited for an entry; they win over what the shell sent at open. */
   private linksFor: { id: string; links: readonly ReactionLink[] } | null = null;
   private styleFor: { id: string; style: OwnStyle } | null = null;
+  /** The load whose own picture is on screen; behind `loadToken` while another one is opening. */
+  private ownToken = 0;
+  /** Colour schemes of built-in themes, and the one the running theme was given (as text). */
+  private schemes: SchemeChoices = {};
+  private schemeKey = '';
+  private themeId: string | null = null;
   private themeBroken = false;
   private reported = false;
   private loadToken = 0;
@@ -345,9 +354,7 @@ export class ThemeView {
       ...PRESETS.crimson,
       charset: def.charset,
       // The bars around a letterboxed grid are the theme's background, not black.
-      background: def.background
-        ? ([def.background[0], def.background[1], def.background[2]] as const)
-        : ([0, 0, 0] as const),
+      background: themeBackground(this.schemes, id),
     };
     this.themeBroken = false;
     this.reported = false;
@@ -357,6 +364,8 @@ export class ThemeView {
     this.entry = entry;
     this.cellAspect = cellAspect;
     this.runner = entry.createRunner(1);
+    this.themeId = id;
+    this.applyScheme(renderer, id);
     const parked = entry.scripts.rest?.(0); // where the theme parks the gaze until the cursor moves
     this.pointer = new PointerInput({
       pointerX: parked?.pointerX ?? -1.4,
@@ -368,6 +377,34 @@ export class ThemeView {
     this.clock.suspend();
     this.fit();
     this.applyRunning();
+  }
+
+  /** The colour schemes of the built-in themes; the running theme changes on its next frame. */
+  setSchemes(schemes: SchemeChoices): void {
+    this.schemes = schemes;
+    const id = this.themeId;
+    if (!this.renderer || !this.runner || id === null) return;
+    if (this.schemeKey === JSON.stringify(schemes[id] ?? null)) return;
+    this.applyScheme(this.renderer, id);
+    this.redrawStill();
+  }
+
+  /** A view that is not running shows a change at once, without advancing the theme. */
+  private redrawStill(): void {
+    const renderer = this.renderer;
+    if (!renderer || this.running || this.themeBroken) return;
+    this.step(renderer, this.clock.time);
+    try {
+      renderer.draw(this.clock.time);
+    } catch (err) {
+      this.fail(err);
+    }
+  }
+
+  private applyScheme(renderer: Renderer, id: string): void {
+    this.schemeKey = JSON.stringify(this.schemes[id] ?? null);
+    this.runner?.setScheme(themeScheme(this.schemes, id));
+    renderer.setStyle({ background: themeBackground(this.schemes, id) });
   }
 
   /** Reuses the renderer when the cell proportions match, else builds a new one. */
@@ -422,7 +459,7 @@ export class ThemeView {
       const frame = this.frameShape();
       // The look the page already holds wins: the shell may not have saved the last change yet.
       const look = this.styleFor?.id === id ? this.styleFor.style : opened.style;
-      let cfg = renderConfig(ownStyleSettings(look), frame, look.fit);
+      let cfg = ownRenderConfig(look, frame);
       const cap = this.opts.cols;
       if (cap !== undefined && cap < cfg.cols) {
         const g = gridFor(cap, frame);
@@ -455,6 +492,7 @@ export class ThemeView {
           token: opened.info.token,
           player,
           look: new OwnReactions(links),
+          style: look,
           base: cfg.style,
           dirty: false,
           applied: { gammaAdd: 0, detailAdd: 0, night: 0 },
@@ -472,6 +510,7 @@ export class ThemeView {
         this.own = run;
         this.opts.host.style.overflow = 'hidden'; // the shifted picture must not leave its box
       } else if (this.own) {
+        this.own.style = look;
         this.own.base = cfg.style;
         this.own.applied = { gammaAdd: 0, detailAdd: 0, night: 0 };
         this.own.baseCols = cfg.cols;
@@ -491,6 +530,9 @@ export class ThemeView {
       this.fit();
       this.applyRunning();
       this.syncPlayer();
+      this.ownToken = token;
+      // A colour changed while the file was being opened is not lost.
+      if (this.styleFor?.id === id) this.recolourOwn(id, this.styleFor.style);
     } catch (err) {
       player?.dispose();
       throw err;
@@ -608,10 +650,41 @@ export class ThemeView {
 
   /**
    * The look of an own entry as the page holds it; used by the next `setTheme` of that entry in
-   * place of the shell's copy, which may still be one change behind while it is being saved.
+   * place of the shell's copy, which may still be one change behind while it is being saved. True
+   * when the picture on screen already shows it (only its colours differed): no reload is needed.
    */
-  setOwnStyle(id: string, style: OwnStyle): void {
+  setOwnStyle(id: string, style: OwnStyle): boolean {
     this.styleFor = { id, style };
+    return this.recolourOwn(id, style);
+  }
+
+  /** The saved look of an own entry changed elsewhere: a window that shows it takes it over. */
+  applyOwnLook(id: string, style: OwnStyle): void {
+    if (this.setOwnStyle(id, style) || this.own?.id !== id) return;
+    this.setTheme(id).catch((err: unknown) => this.fail(err));
+  }
+
+  /** Puts new colours on the own picture on screen; false when the change needs a reload. */
+  private recolourOwn(id: string, style: OwnStyle): boolean {
+    const own = this.own;
+    const renderer = this.renderer;
+    if (!own || !renderer || own.id !== id || this.ownToken !== this.loadToken) return false;
+    const was = own.style;
+    if (
+      was.cols !== style.cols ||
+      was.charset !== style.charset ||
+      was.weight !== style.weight ||
+      was.fit !== style.fit
+    ) {
+      return false;
+    }
+    const cfg = ownRenderConfig(style, own.frame);
+    renderer.setStyle(cfg.style);
+    own.style = style;
+    own.base = cfg.style;
+    own.applied = { gammaAdd: 0, detailAdd: 0, night: 0 };
+    this.redrawStill();
+    return true;
   }
 
   /** The links of the own picture on screen changed: takes effect on the next frame. */
@@ -704,7 +777,7 @@ export class ThemeView {
 
   /** One frame of an own picture: upload, reactions, look, shift. */
   private stepOwn(renderer: Renderer, own: OwnRun, t: number): void {
-    const tick = own.look.tick(t, this.pointer.input, this.gate);
+    const tick = own.look.tick(t, this.pointer.input, this.gate, own.style.strength / 100);
     if (own.dirty) {
       own.dirty = false;
       renderer.updateSource();

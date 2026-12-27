@@ -1,0 +1,42 @@
+[
+  {
+    "id": "sw-cursor-1",
+    "source": "pointerX",
+    "target": "shiftX",
+    "amount": 1,
+    "smooth": 0.3,
+    "enabled": true
+  },
+  {
+    "id": "sw-cursor-2",
+    "source": "pointerY",
+    "target": "shiftY",
+    "amount": 1,
+    "smooth": 0.3,
+    "enabled": true
+  },
+  {
+    "id": "sw-click-1",
+    "source": "click",
+    "target": "glitch",
+    "amount": 1,
+    "smooth": 0,
+    "enabled": true
+  },
+  {
+    "id": "sw-bass-1",
+    "source": "bass",
+    "target": "brightness",
+    "amount": 0.8,
+    "smooth": 0.3,
+    "enabled": true
+  },
+  {
+    "id": "sw-night-1",
+    "source": "daylight",
+    "target": "night",
+    "amount": -1,
+    "smooth": 0,
+    "enabled": true
+  }
+]

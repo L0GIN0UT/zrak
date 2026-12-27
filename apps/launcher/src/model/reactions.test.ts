@@ -237,3 +237,41 @@ describe('grid density', () => {
     expect(densityCols(168, -2, 40, 240)).toBe(108);
   });
 });
+
+describe('reaction strength', () => {
+  const links = [
+    link({ id: 'a', source: 'bass', target: 'brightness', amount: 0.8 }),
+    link({ id: 'b', source: 'load', target: 'tear', amount: 1 }),
+  ];
+  const at = (strength?: number) =>
+    evaluateLinks(
+      links,
+      { ...quiet(), bass: 1, load: 0.5 },
+      1 / 60,
+      newEvalState(),
+      newTargetValues(),
+      strength,
+    );
+
+  it('scales every link and is full when not given', () => {
+    expect(at()).toMatchObject({ brightness: 0.8, tear: 0.5 });
+    expect(at(1)).toMatchObject({ brightness: 0.8, tear: 0.5 });
+    expect(at(0.5)).toMatchObject({ brightness: 0.4, tear: 0.25 });
+    expect(at(0)).toMatchObject({ brightness: 0, tear: 0 });
+  });
+
+  it('keeps the strength in range', () => {
+    expect(at(7).brightness).toBe(0.8);
+    expect(at(-1).brightness).toBe(0);
+    expect(at(Number.NaN).brightness).toBe(0.8);
+  });
+
+  it('weakens the burst of a click instead of losing it', () => {
+    const click = [link({ source: 'click', target: 'glitch', amount: 1 })];
+    const state = newEvalState();
+    const out = newTargetValues();
+    evaluateLinks(click, { ...quiet(), click: 0 }, 1 / 60, state, out, 0.2);
+    evaluateLinks(click, { ...quiet(), click: 1 }, 1 / 60, state, out, 0.2);
+    expect(out.trigger).toBeCloseTo(0.2);
+  });
+});

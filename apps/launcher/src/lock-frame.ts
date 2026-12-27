@@ -1,5 +1,6 @@
 import { IDLE_GATE } from './model/settings-model';
 import type { OwnStyle } from './model/own';
+import type { SchemeChoices } from './model/scheme';
 import { ThemeView } from './theme-view';
 
 /** Theme time of the frame: the same moment the library thumbnails show. */
@@ -10,6 +11,8 @@ export interface LockFrameRequest {
   themeId: string;
   /** The look of an own picture (absent for built-in themes). */
   own?: OwnStyle | undefined;
+  /** The colour schemes of the built-in themes. */
+  schemes: SchemeChoices;
   /** The size of the picture in device pixels (the primary monitor's). */
   width: number;
   height: number;
@@ -40,6 +43,7 @@ export async function renderLockFrame(req: LockFrameRequest): Promise<Uint8Array
   });
   try {
     view.setGate(IDLE_GATE);
+    view.setSchemes(req.schemes);
     view.setActive(false);
     view.setMaxPixels(width * height);
     if (req.own) view.setOwnStyle(req.themeId, req.own);

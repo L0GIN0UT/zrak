@@ -1,7 +1,8 @@
-import { THEMES } from '@asci/themes';
 import type { InputGate } from './input';
 import { isOwnId } from './model/own';
 import { MAX_RENDER_PIXELS, ThemeView } from './theme-view';
+import { themeBackground, type SchemeChoices } from './model/scheme';
+import type { OwnStyle } from './model/own';
 import { activeZones, zoneBox, zoneBudget, zoneRects, type ZoneConfig } from './model/zones';
 
 export interface ZoneWallOptions {
@@ -31,6 +32,7 @@ export class ZoneWall {
   private cfg: ZoneConfig;
   /** What a theme may see, by theme id (every theme has its own reaction choices). */
   private gateFor: ((themeId: string) => InputGate) | null = null;
+  private schemes: SchemeChoices = {};
   private fps: number | undefined;
   private paused = false;
   private wanted = false;
@@ -62,6 +64,23 @@ export class ZoneWall {
     for (const s of this.slots) {
       if (s.view && s.themeId !== null) s.view.setGate(gateFor(s.themeId));
     }
+  }
+
+  setSchemes(schemes: SchemeChoices): void {
+    this.schemes = schemes;
+    for (const s of this.slots) {
+      if (!s.view || s.themeId === null) continue;
+      s.view.setSchemes(schemes);
+      this.paintSlot(s.el, s.themeId);
+    }
+  }
+
+  applyOwnLook(id: string, style: OwnStyle): void {
+    for (const s of this.slots) s.view?.applyOwnLook(id, style);
+  }
+
+  private paintSlot(el: HTMLElement, themeId: string): void {
+    el.style.background = `rgb(${themeBackground(this.schemes, themeId).join(' ')})`;
   }
 
   setMaxFps(fps: number | undefined): void {
@@ -138,8 +157,8 @@ export class ZoneWall {
     }
     // The zone may have had another theme: the new one comes with its own reaction choices.
     if (this.gateFor) slot.view.setGate(this.gateFor(themeId));
-    const bg = THEMES[themeId]?.theme.background;
-    slot.el.style.background = bg ? `rgb(${bg.join(' ')})` : '#000';
+    this.paintSlot(slot.el, themeId);
+    slot.view.setSchemes(this.schemes);
     const view = slot.view;
     try {
       await view.setTheme(themeId);

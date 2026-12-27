@@ -287,6 +287,8 @@ export function contribution(link: ReactionLink, v: number | null): number {
  * damped spring of its own; contributions are summed per target and clamped to the target's range.
  * With no links every value is exactly 0 (the plain picture). `dt` is seconds, clamped to 0..0.25.
  * The glitch target is an impulse: a burst starts when its input jumps above its slow average.
+ * `strength` (0..1) scales what all links ask for: every target value and the burst. Whether a
+ * burst starts is decided before it, so a weaker setting weakens a click instead of losing it.
  */
 export function evaluateLinks(
   links: readonly ReactionLink[],
@@ -294,6 +296,7 @@ export function evaluateLinks(
   dtRaw: number,
   state: EvalState,
   out: TargetValues,
+  strength = 1,
 ): TargetValues {
   const dt = Number.isFinite(dtRaw) ? clamp(dtRaw, 0, 0.25) : 0;
   state.time += dt;
@@ -329,6 +332,11 @@ export function evaluateLinks(
   }
   state.prev = g;
   state.avg = dt > 0 ? avg + (g - avg) * (1 - Math.exp(-dt / GLITCH_AVG_TAU)) : avg;
+  const k = Number.isFinite(strength) ? clamp(strength, 0, 1) : 1;
+  if (k < 1) {
+    for (const id of TARGET_IDS) out[id] *= k;
+    out.trigger *= k;
+  }
   out.triggers = state.triggers;
   return out;
 }

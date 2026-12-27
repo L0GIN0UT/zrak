@@ -84,6 +84,17 @@ describe('settings patches', () => {
   });
 });
 
+describe('theme colour schemes in a patch', () => {
+  it('only the changed theme travels, and null returns it to its own colours', () => {
+    const one = { ...DEFAULT_SETTINGS, themeSchemes: { eye: { main: '#3ec6e0' } } };
+    expect(diffSettings(DEFAULT_SETTINGS, one)).toEqual({
+      themeSchemes: { eye: { main: '#3ec6e0' } },
+    });
+    expect(diffSettings(one, DEFAULT_SETTINGS)).toEqual({ themeSchemes: { eye: null } });
+    expect(applyPatch(one, { themeSchemes: { eye: null } }).themeSchemes).toEqual({});
+  });
+});
+
 describe('a theme’s own reaction choices in a patch', () => {
   it('only the changed theme travels, and a theme without choices is removed', () => {
     const one = { ...DEFAULT_SETTINGS, themeReactions: { skull: { cursor: false } } };

@@ -53,6 +53,7 @@ export class ThemeGrid {
   private builtFor: readonly ThemeItem[] | null = null;
   private order: string[] = [];
   private state: AppState | null = null;
+  private schemes: AppState['settings']['themeSchemes'] | null = null;
   private asleep = false;
 
   constructor(private readonly actions: GridActions) {
@@ -232,9 +233,17 @@ export class ThemeGrid {
 
   render(s: AppState): void {
     this.state = s;
+    const recoloured = this.schemes !== s.settings.themeSchemes;
+    if (recoloured) {
+      this.schemes = s.settings.themeSchemes;
+      this.stills.setSchemes(this.schemes);
+      this.live.setSchemes(this.schemes);
+    }
     if (this.builtFor !== s.themes) {
       this.builtFor = s.themes;
       this.sync(s.themes);
+    } else if (recoloured && !this.asleep) {
+      this.stills.request(s.themes);
     }
     const visible = visibleItems(s);
     this.order = visible.map((i) => i.id);

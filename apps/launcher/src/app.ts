@@ -1,8 +1,15 @@
 import { THEMES } from '@asci/themes';
-import { currentLanguage, t, themeName, type CopyKey, type Lang } from './copy';
+import { currentLanguage, plural, t, themeName, type CopyKey, type Lang } from './copy';
 import {
   bootstrap,
   autostartGet,
+  cursorImport,
+  cursorPreview,
+  cursorRemove,
+  cursorSets,
+  cursorSettingsSet,
+  themeCursorSet,
+  settingsGet,
   lockscreenRestore,
   lockscreenSet,
   lockscreenState,
@@ -45,6 +52,8 @@ import {
   type ShellEvent,
   type Snapshot,
 } from './ipc';
+import { CursorLibrary } from './model/cursor-library';
+import { globalSet, importErrorKey, type CursorChoice } from './model/cursors';
 import { escTarget } from './model/esc';
 import { themeOnMonitor, themeRunState } from './model/run-state';
 import {
@@ -64,6 +73,7 @@ import { SettingsSync } from './model/settings-sync';
 import { LockScreenModel } from './model/lockscreen';
 import { renderLockFrame } from './lock-frame';
 import { StartupModel } from './model/startup';
+import { withScheme } from './model/scheme';
 import type { ThemeItem } from './model/library';
 import { withOwn, type OwnStyle, type OwnView } from './model/own';
 import { routeOwnSound } from './own-sound';
@@ -208,6 +218,67 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     saveTimer = 0;
     const patch = sync.pending(store.state.settings);
     return patch ? settingsSave(patch) : Promise.resolve();
+  };
+
+  // ---- cursor sets -----------------------------------------------------------------------------
+
+  const cursors = new CursorLibrary(
+    { cursorSets, cursorPreview, cursorImport, cursorRemove },
+    fail,
+  );
+  /** The page shows the new choice at once; a refusal brings back what the shell has. */
+  const sendCursors = (sent: Promise<void>): void => {
+    sent.catch((err: unknown) => {
+      console.error(err);
+      dispatch({ type: 'notice', text: t('cur.err.internal') });
+      settingsGet()
+        .then((fresh) =>
+          dispatch({
+            type: 'settings',
+            settings: sync.receive(normalizeSettings(fresh), store.state.settings),
+          }),
+        )
+        .catch(fail);
+    });
+  };
+  const setCursors = (choice: CursorChoice): void => {
+    changeSettings((s) => ({ ...s, cursors: choice }));
+    sendCursors(cursorSettingsSet(choice.enabled, choice.set));
+  };
+  const enableCursors = (): void => {
+    const choice = store.state.settings.cursors;
+    const set = cursors.sets.length > 0 ? globalSet(choice, cursors.sets) : choice.set;
+    setCursors({ enabled: true, set });
+  };
+  const setThemeCursor = (id: string, set: string | null): void => {
+    changeSettings((s) => {
+      const themeCursors: Record<string, string> = { ...s.themeCursors };
+      if (set === null) delete themeCursors[id];
+      else themeCursors[id] = set;
+      return { ...s, themeCursors };
+    });
+    sendCursors(themeCursorSet(id, set));
+  };
+  const importCursors = async (): Promise<string | null> => {
+    try {
+      const done = await cursors.import();
+      if (!done) return null;
+      const added = t('cur.added', {
+        name: done.name,
+        cursors: plural(done.roles.length, 'cursor'),
+      });
+      const skipped = done.skipped > 0 ? t('cur.added.skipped', { k: done.skipped }) : '';
+      dispatch({ type: 'notice', text: added + skipped, done: true });
+      return done.id;
+    } catch (err) {
+      console.error(err);
+      const key = importErrorKey(parseBackendError(err).code);
+      if (key) dispatch({ type: 'notice', text: t(key) });
+      return null;
+    }
+  };
+  const removeCursors = (id: string): void => {
+    cursors.remove(id).catch(fail);
   };
 
   // ---- zones -----------------------------------------------------------------------------------
@@ -474,6 +545,15 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       .catch(ownFailed);
   };
   const LINKS_SAVE_MS = 300;
+  /** Changed by dragging: written once the drag has settled. */
+  const SETTLE_FIRST = new Set<keyof OwnStyle>([
+    'volume',
+    'cols',
+    'custom',
+    'hue',
+    'saturation',
+    'strength',
+  ]);
   const styleSaves = new Map<string, number>();
   const setOwnStyle = (id: string, patch: Partial<OwnStyle>): void => {
     const list = ownViews().map((v) =>
@@ -493,7 +573,7 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       });
     }
     window.clearTimeout(styleSaves.get(id));
-    if (keys.length === 1 && (keys[0] === 'volume' || keys[0] === 'cols')) {
+    if (keys.length === 1 && SETTLE_FIRST.has(keys[0] as keyof OwnStyle)) {
       // A slider drag: the file is written once it has settled.
       styleSaves.set(
         id,
@@ -578,6 +658,9 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
         changeSettings((s) => toggleReaction(s, row, store.state.selectedId)),
       setSensitivity: (v) => changeSettings((s) => withSensitivity(s, v, store.state.selectedId)),
       openSettings: () => dispatch({ type: 'tab', tab: 'settings' }),
+      cursors,
+      setThemeCursor,
+      enableCursors,
       themeError: fail,
       addOwn,
       removeOwn,
@@ -590,6 +673,12 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       lock: lockModel,
       setOwnStyle,
       setOwnLinks,
+      setScheme: (id, choice) =>
+        changeSettings((s) =>
+          JSON.stringify(s.themeSchemes[id] ?? null) === JSON.stringify(choice)
+            ? s
+            : { ...s, themeSchemes: withScheme(s.themeSchemes, id, choice) },
+        ),
     },
     names,
   );
@@ -607,7 +696,15 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
     const screen = store.state.monitors.find((m) => m.primary) ?? store.state.monitors[0];
     const [, , width, height] = screen?.rect ?? [0, 0, 1920, 1080];
     void lockModel
-      .put(id, () => renderLockFrame({ themeId: id, own: item.own?.style, width, height }))
+      .put(id, () =>
+        renderLockFrame({
+          themeId: id,
+          own: item.own?.style,
+          schemes: store.state.settings.themeSchemes,
+          width,
+          height,
+        }),
+      )
       .then((outcome) => {
         if (outcome === 'busy') return;
         if (outcome === 'done') {
@@ -666,6 +763,11 @@ export async function startLauncher(info: LaunchInfo): Promise<void> {
       updaterInstall,
     },
     change: changeSettings,
+    cursors,
+    setCursors,
+    importCursors,
+    removeCursors,
+    dismissNotice: () => dispatch({ type: 'notice', text: null }),
     setLanguage: (next: Lang) => changeLanguage(next, 'settings'),
     startup,
     lock: lockModel,

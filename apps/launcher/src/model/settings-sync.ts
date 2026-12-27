@@ -47,6 +47,8 @@ export function diffSettings(base: Settings, next: Settings): SettingsPatch | nu
   if (zones) patch['zones'] = zones;
   const themes = diffByKey(base.themeReactions, next.themeReactions);
   if (themes) patch['themeReactions'] = themes;
+  const schemes = diffByKey(base.themeSchemes, next.themeSchemes);
+  if (schemes) patch['themeSchemes'] = schemes;
   return Object.keys(patch).length === 0 ? null : patch;
 }
 
@@ -132,6 +134,9 @@ export function applyPatch(s: Settings, patch: SettingsPatch | null): Settings {
     themeReactions: patch.themeReactions
       ? mergeByKey(s.themeReactions, patch.themeReactions)
       : (s.themeReactions ?? {}),
+    themeSchemes: patch.themeSchemes
+      ? mergeByKey(s.themeSchemes, patch.themeSchemes)
+      : (s.themeSchemes ?? {}),
   };
 }
 

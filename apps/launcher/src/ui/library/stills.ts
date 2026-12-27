@@ -7,6 +7,7 @@ import { THEMES } from '@asci/themes';
 import { IDLE_GATE } from '../../model/settings-model';
 import type { ThemeItem } from '../../model/library';
 import { lookKey } from '../../model/own';
+import type { SchemeChoices } from '../../model/scheme';
 import { ThemeView } from '../../theme-view';
 import { el } from '../dom';
 
@@ -48,10 +49,6 @@ function pngObjectUrl(dataUrl: string): string | null {
   }
 }
 
-/** What a still is drawn from. */
-const stampOf = (item: ThemeItem): string =>
-  item.own ? `${item.own.missing}|${lookKey(item.own.style)}` : 'static';
-
 /** Reads and removes the stills a previous page left for this one; anything odd is dropped. */
 function takeKept(): Map<string, KeptStill> {
   const out = new Map<string, KeptStill>();
@@ -82,6 +79,7 @@ export class Stills {
   /** Stills kept across a reload by `stash`, taken out of the storage right away. */
   private readonly kept = takeKept();
   private readonly images = new Map<string, HTMLImageElement>();
+  private schemes: SchemeChoices = {};
 
   constructor(private readonly host: StillsHost) {}
 
@@ -100,6 +98,18 @@ export class Stills {
     if (old !== null) URL.revokeObjectURL(old);
   }
 
+  /** The colour schemes the next stills are drawn with (`request` then redraws what changed). */
+  setSchemes(schemes: SchemeChoices): void {
+    this.schemes = schemes;
+  }
+
+  /** What a still is drawn from. */
+  private stampOf(item: ThemeItem): string {
+    return item.own
+      ? `${item.own.missing}|${lookKey(item.own.style)}`
+      : JSON.stringify(this.schemes[item.id] ?? null);
+  }
+
   /** No new still is started while the page is paused. */
   setPaused(paused: boolean): void {
     this.paused = paused;
@@ -110,7 +120,7 @@ export class Stills {
     for (const item of items) {
       // A code theme is never run just for a still: its card keeps the placeholder.
       if (item.own?.code) continue;
-      const stamp = stampOf(item);
+      const stamp = this.stampOf(item);
       if (this.stamps.get(item.id) === stamp) continue;
       this.stamps.set(item.id, stamp);
       // Back from a reload (a language change): the still drawn before it is shown at once.
@@ -178,7 +188,7 @@ export class Stills {
         failed = false;
         const missing = item.own?.missing === true;
         // Removed or restyled while it was being drawn: the result is not wanted any more.
-        const current = (): boolean => this.stamps.get(item.id) === stampOf(item);
+        const current = (): boolean => this.stamps.get(item.id) === this.stampOf(item);
         const slow = window.setTimeout(() => {
           if (item.own && !missing) this.host.busy(item.id, true);
         }, BUSY_AFTER_MS);
@@ -206,6 +216,7 @@ export class Stills {
     const aspect = (item.grid.cols * cell) / item.grid.rows;
     host.style.width = `${WIDTH_PX}px`;
     host.style.height = `${Math.round(WIDTH_PX / aspect)}px`;
+    view.setSchemes(this.schemes);
     if (item.own) view.setOwnStyle(item.id, item.own.style);
     await view.setTheme(item.id);
     await new Promise<void>((r) => requestAnimationFrame(() => r()));

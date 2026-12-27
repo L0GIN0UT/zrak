@@ -36,6 +36,7 @@ mod power;
 mod quit_signal;
 mod report;
 mod runs;
+mod scheme;
 #[cfg(feature = "spike")]
 mod selftest;
 mod settings;
@@ -184,6 +185,8 @@ pub fn run() {
         commands::accent_report,
         cursors::commands::cursor_sets,
         cursors::commands::cursor_preview,
+        cursors::commands::cursor_import,
+        cursors::commands::cursor_remove,
         cursors::commands::cursor_settings_set,
         cursors::commands::theme_cursor_set,
         commands::lockscreen_state,
@@ -288,6 +291,8 @@ pub fn run() {
         commands::accent_report,
         cursors::commands::cursor_sets,
         cursors::commands::cursor_preview,
+        cursors::commands::cursor_import,
+        cursors::commands::cursor_remove,
         cursors::commands::cursor_settings_set,
         cursors::commands::theme_cursor_set,
         commands::lockscreen_state,
@@ -398,6 +403,11 @@ pub fn run() {
                 let (state, entry) = player::prepare(found, player_marker)?;
                 if let Some(entry) = entry {
                     store.update(|s| s.own.push(entry))?;
+                }
+                if let Some((id, scheme)) = state.scheme() {
+                    store.update(|s| {
+                        s.theme_schemes.insert(id, scheme);
+                    })?;
                 }
                 store.update(|s| s.first_run_done = true)?;
                 player_name = Some(state.name.clone());

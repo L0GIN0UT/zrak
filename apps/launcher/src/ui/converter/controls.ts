@@ -15,6 +15,8 @@ export interface SliderOptions {
   /** The grey text beside the label ("0 — чисто", "168 × 63"). */
   hint?: (v: number) => string;
   numberLabel: string;
+  /** One quiet line under the label saying what the value does. */
+  note?: string;
   onInput(v: number): void;
 }
 
@@ -45,7 +47,16 @@ export class Slider {
       inputmode: 'numeric',
       'aria-label': o.numberLabel,
     });
-    this.root = el('div', { class: 'param' }, label, this.range, this.number);
+    this.root = el('div', { class: 'param' }, label);
+    if (o.note !== undefined) {
+      const note = el('p', { class: 'hint', id: `${id}-note` }, o.note);
+      this.range.setAttribute('aria-describedby', note.id);
+      this.number.setAttribute('aria-describedby', note.id);
+      this.root.append(note);
+    }
+    this.root.append(this.range, this.number);
+    // A range around zero is filled from its middle mark, not from the left edge.
+    this.range.classList.toggle('bipolar', o.min < 0 && o.max > 0);
     this.range.addEventListener('input', () => this.commit(Number(this.range.value)));
     this.number.addEventListener('input', () => {
       const raw = this.number.value.trim();
@@ -65,10 +76,10 @@ export class Slider {
   private paint(v: number, syncNumber = true): void {
     if (this.range.value !== String(v)) this.range.value = String(v);
     if (syncNumber && this.number.value !== String(v)) this.number.value = String(v);
-    this.range.style.setProperty(
-      '--fill',
-      `${((v - this.o.min) / (this.o.max - this.o.min)) * 100}%`,
-    );
+    const at = (x: number): number => ((x - this.o.min) / (this.o.max - this.o.min)) * 100;
+    const zero = this.o.min < 0 && this.o.max > 0 ? at(0) : 0;
+    this.range.style.setProperty('--from', `${Math.min(zero, at(v))}%`);
+    this.range.style.setProperty('--fill', `${Math.max(zero, at(v))}%`);
     const hint = this.o.hint?.(v) ?? '';
     if (this.hintEl.textContent !== hint) this.hintEl.textContent = hint;
   }
@@ -210,6 +221,11 @@ export class Swatches<T extends string> {
       this.buttons.push(b);
       this.root.append(b);
     }
+  }
+
+  setGradient(value: T, gradient: string): void {
+    const at = this.items.findIndex((i) => i.value === value);
+    this.buttons[at]?.querySelector('i')?.style.setProperty('--pal', gradient);
   }
 
   set(value: T, disabled = false): void {

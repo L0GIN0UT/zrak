@@ -33,7 +33,28 @@ pub enum Text {
     TrayQuit,
     /// Shown by a damaged player before it exits.
     PlayerDamaged,
+    /// The dialog that picks a downloaded cursor pack, and its file filter.
+    CursorPackTitle,
+    CursorPackFilter,
 }
+
+/// Russian words of cursor file names, by role id (the English ones live with the pack reader).
+pub const CURSOR_WORDS_RU: &[(&str, &[&str])] = &[
+    ("arrow", &["обычный", "основной", "стрелка"]),
+    ("help", &["справка", "помощь"]),
+    ("app-starting", &["фоновый", "фоновыйрежим", "запуск"]),
+    ("wait", &["занят", "ожидание", "загрузка"]),
+    ("cross", &["точный", "прицел", "крест"]),
+    ("ibeam", &["текст"]),
+    ("no", &["недоступно", "запрет", "нельзя"]),
+    ("size-ns", &["вертикальный", "вертикаль"]),
+    ("size-we", &["горизонтальный", "горизонталь"]),
+    ("size-nwse", &["диагональ1", "диагональный1"]),
+    ("size-nesw", &["диагональ2", "диагональный2"]),
+    ("size-all", &["перемещение", "переместить"]),
+    ("up-arrow", &["альтернативный", "вверх"]),
+    ("hand", &["ссылка", "рука"]),
+];
 
 /// `ru*` locale names are Russian, everything else English. Pure.
 pub fn from_locale_name(name: &str) -> Lang {
@@ -116,6 +137,14 @@ pub fn text_in(lang: Lang, which: Text) -> &'static str {
         (Lang::En, Text::PlayerDamaged) => {
             "Zrak: the file is damaged or cut off and cannot be opened. Download it again."
         }
+        (Lang::Ru, Text::CursorPackTitle) => {
+            "Набор курсоров: архив .zip или любой файл из папки набора"
+        }
+        (Lang::En, Text::CursorPackTitle) => {
+            "Cursor pack: a .zip archive, or any file from the pack's folder"
+        }
+        (Lang::Ru, Text::CursorPackFilter) => "Набор курсоров",
+        (Lang::En, Text::CursorPackFilter) => "Cursor pack",
     }
 }
 
@@ -149,6 +178,8 @@ mod tests {
             Text::TrayStop,
             Text::TrayQuit,
             Text::PlayerDamaged,
+            Text::CursorPackTitle,
+            Text::CursorPackFilter,
         ] {
             let (ru, en) = (text_in(Lang::Ru, t), text_in(Lang::En, t));
             assert!(!ru.is_empty() && !en.is_empty());

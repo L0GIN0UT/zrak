@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use crate::own::OwnEntry;
+use crate::scheme::ThemeScheme;
 use crate::util::{lock, CmdResult};
 
 /// Schema version written to the file. A file with a newer version is not read (defaults are used)
@@ -92,6 +93,9 @@ pub struct Settings {
     /// A theme's own reaction choices (key = theme id): only the switches the user set for that
     /// theme; everything else follows `reactions`.
     pub theme_reactions: BTreeMap<String, ReactionsPatch>,
+    /// Colour schemes of built-in themes (key = theme id); a theme without one looks as designed.
+    #[serde(deserialize_with = "crate::scheme::lenient")]
+    pub theme_schemes: BTreeMap<String, ThemeScheme>,
     /// Settings screen: the typing rate may be measured at all (master switch).
     pub typing_allowed: bool,
     /// Settings screen: the sound may be analysed at all (master switch).
@@ -151,6 +155,7 @@ impl Default for Settings {
             language: None,
             reactions: Reactions::default(),
             theme_reactions: BTreeMap::new(),
+            theme_schemes: BTreeMap::new(),
             typing_allowed: true,
             audio_allowed: true,
             pause_fullscreen: true,
@@ -311,6 +316,8 @@ pub struct SettingsPatch {
     pub reactions: Option<ReactionsPatch>,
     /// Themes whose own choices changed (the whole set for that theme); `null` removes them.
     pub theme_reactions: Option<BTreeMap<String, Option<ReactionsPatch>>>,
+    /// Themes whose scheme changed; `null` returns a theme to its own colours.
+    pub theme_schemes: Option<BTreeMap<String, Option<ThemeScheme>>>,
     pub typing_allowed: Option<bool>,
     pub audio_allowed: Option<bool>,
     pub pause_fullscreen: Option<bool>,
@@ -374,6 +381,18 @@ impl Settings {
                 }
             }
         }
+        if let Some(schemes) = &p.theme_schemes {
+            for (id, scheme) in schemes {
+                match scheme {
+                    Some(s) => {
+                        self.theme_schemes.insert(id.clone(), s.clone());
+                    }
+                    None => {
+                        self.theme_schemes.remove(id);
+                    }
+                }
+            }
+        }
         if let Some(zones) = &p.zones {
             for (key, cfg) in zones {
                 match cfg {
@@ -419,6 +438,9 @@ impl Settings {
             })
         {
             return Err("themeReactions is not valid".into());
+        }
+        if !crate::scheme::all_valid(&self.theme_schemes) {
+            return Err("themeSchemes is not valid".into());
         }
         // Shape only: a set this build does not know falls back when the cursors are applied.
         if !crate::cli::valid_theme_id(&self.cursors.set) {
@@ -792,6 +814,36 @@ mod tests {
         assert_eq!(parse(&text), s);
         s.cursors.set = "../x".into();
         assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn theme_schemes_round_trip_patch_and_survive_garbage() {
+        let scheme = ThemeScheme {
+            main: "#3ec6e0".into(),
+            shadows: None,
+            highlights: None,
+            background: Some("#101010".into()),
+        };
+        let patch = |v: Option<ThemeScheme>| SettingsPatch {
+            theme_schemes: Some(BTreeMap::from([("eye".to_owned(), v)])),
+            ..SettingsPatch::default()
+        };
+        let mut s = Settings::default();
+        s.apply(&patch(Some(scheme.clone())));
+        assert!(s.validate().is_ok());
+        let text = serde_json::to_string(&s).unwrap_or_default();
+        assert_eq!(parse(&text).theme_schemes.get("eye"), Some(&scheme));
+        s.apply(&patch(None));
+        assert!(s.theme_schemes.is_empty());
+        // A page cannot store a colour that is not one.
+        s.apply(&patch(Some(ThemeScheme {
+            main: "url(x)".into(),
+            ..scheme
+        })));
+        assert!(s.validate().is_err());
+        // A damaged file loses the scheme, not the other settings.
+        let kept = parse(r#"{"version":1,"frameRate":30,"themeSchemes":{"eye":{"main":5}}}"#);
+        assert!(kept.theme_schemes.is_empty() && kept.frame_rate == 30);
     }
 
     #[test]
