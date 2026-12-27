@@ -1,4 +1,5 @@
-import type { MutableEffects } from '@asci/engine';
+import type { MutableEffects, RGB } from '@asci/engine';
+import { createSchemeRemap, type ColorScheme, type SchemeRemap } from './common/scheme';
 import type { InputScript, ThemeDefinition, ThemeInput, ThemeSurface } from './types';
 
 /** At most this many fixed steps run in one `advance` call; the rest of a long stall is skipped. */
@@ -17,6 +18,10 @@ export interface ThemeRunner<S> {
    */
   advance(toTime: number, input: ThemeInput): number;
   render(surface: ThemeSurface, effects: MutableEffects): void;
+  /** Recolours every later `render` (see `ColorScheme`); `null` is the theme's own colours. */
+  setScheme(scheme: ColorScheme | null): void;
+  /** The background the scheme asks for, or `null` to keep the theme's own. */
+  readonly background: RGB | null;
   /** The theme's debug read-out (empty when it has none). */
   describe(): string;
 }
@@ -29,6 +34,7 @@ export function createThemeRunner<S>(theme: ThemeDefinition<S>, seed: number): T
   if (!Number.isFinite(step) || step <= 0) throw new Error('Theme step must be finite and > 0');
   const state = theme.create(seed);
   let steps = 0;
+  let remap: SchemeRemap | null = null;
   return {
     get time() {
       return steps * step;
@@ -48,6 +54,13 @@ export function createThemeRunner<S>(theme: ThemeDefinition<S>, seed: number): T
     },
     render(surface, effects) {
       theme.render(state, surface, effects);
+      remap?.apply(surface.colors);
+    },
+    setScheme(scheme) {
+      remap = scheme ? createSchemeRemap(scheme) : null;
+    },
+    get background() {
+      return remap?.background ?? null;
     },
     describe() {
       return theme.describe ? theme.describe(state) : '';

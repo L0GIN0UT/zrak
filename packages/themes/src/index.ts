@@ -8,6 +8,8 @@ export type {
   ThemeSurface,
 } from './types';
 export { daylight, isNight } from './daylight';
+export { SCHEME_PRESETS, createSchemeRemap, deriveScheme, normalizeScheme } from './common/scheme';
+export type { ColorScheme, SchemePresetId, SchemeRemap } from './common/scheme';
 export { MAX_CATCH_UP_STEPS, MAX_SCRIPT_SECONDS, createThemeRunner, runScript } from './runner';
 export type { ThemeRunner } from './runner';
 export {

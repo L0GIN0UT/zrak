@@ -20,10 +20,14 @@ import {
 import {
   AUDIO_BANDS,
   MAX_CATCH_UP_STEPS,
+  SCHEME_PRESETS,
   THEMES,
   bandsLevel,
+  normalizeScheme,
   songBands,
+  type ColorScheme,
   type MutableThemeSurface,
+  type SchemePresetId,
   type ThemeInput,
   type ThemeEntry,
   type ThemeRunner,
@@ -92,6 +96,41 @@ async function decodeFile(file: File): Promise<ImageBitmap> {
   } finally {
     full.close();
   }
+}
+
+const hexRgb = (text: string): number[] | null =>
+  /^[0-9a-f]{6}$/i.test(text)
+    ? [0, 2, 4].map((i) => Number.parseInt(text.slice(i, i + 2), 16))
+    : null;
+
+/**
+ * ?scheme=<preset id or rrggbb> recolours a theme; ?shadows=, ?highlights= and ?bg= (rrggbb)
+ * override its tones (on the carmine scheme when ?scheme= is absent).
+ */
+function schemeFromUrl(params: URLSearchParams, fail: (err: unknown) => void): ColorScheme | null {
+  const name = params.get('scheme');
+  const extras = [
+    ['shadows', 'shadows'],
+    ['highlights', 'highlights'],
+    ['bg', 'background'],
+  ] as const;
+  if (name === null && !extras.some(([param]) => params.has(param))) return null;
+  const preset =
+    name === null
+      ? SCHEME_PRESETS.carmine
+      : Object.hasOwn(SCHEME_PRESETS, name)
+        ? SCHEME_PRESETS[name as SchemePresetId]
+        : null;
+  const raw: Record<string, unknown> = { ...(preset ?? { main: hexRgb(name ?? '') }) };
+  for (const [param, key] of extras) {
+    const value = params.get(param);
+    if (value !== null) raw[key] = hexRgb(value);
+  }
+  const scheme = normalizeScheme(raw);
+  if (!scheme) {
+    fail(`colour scheme not understood (${Object.keys(SCHEME_PRESETS).join(', ')} or rrggbb)`);
+  }
+  return scheme;
 }
 
 async function loadUrl(url: string): Promise<HTMLImageElement> {
@@ -427,6 +466,9 @@ async function start(
         ? activeEntry.runScript(themeSeed, (t) => withFixed(script(t)), frozenTime ?? 0)
         : activeEntry.createRunner(themeSeed);
     sourceName = `theme ${activeEntry.theme.id}`;
+    runner.setScheme(schemeFromUrl(params, fail));
+    const background = runner.background;
+    if (background) renderer.setStyle({ background: [...background] });
   }
   // The surface a theme draws on: the live engine buffers plus a frozen copy of the characters
   // (the theme never sees the engine's ramp), refreshed only when the ramp object changes.
