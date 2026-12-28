@@ -1,6 +1,7 @@
-//! The `blade` set: sharp angular solid shapes, hard corners, one tinted facet along an edge.
+//! The `blade` set: sharp angular solid shapes with hard corners; the cutting edge of each is a
+//! tinted sliver.
 
-use super::{polar, spin_colour, turned, Pose, Role, BODY, SPIN_FRAMES};
+use super::{polar, spin_colour, turned, Pose, Role, BODY};
 use crate::cursors::raster::{Drawing, Group, Rgb, Shape};
 
 const OUTLINE: f32 = 0.05;
@@ -9,56 +10,57 @@ fn poly(points: &[(f32, f32)]) -> Shape {
     Shape::Poly(points.to_vec())
 }
 
-/// The shard arrow with its tip at (0.07, 0.06), scaled from the tip.
+/// The shard arrow with its tip at (0.07, 0.06), scaled from the tip: a long point, a wing and a
+/// tail, the edge of the wing tinted.
 fn shard(scale: f32, tint: Rgb) -> Group {
     let at = |x: f32, y: f32| (0.07 + x * scale, 0.06 + y * scale);
     vec![
         (
-            poly(&[at(0.0, 0.0), at(0.63, 0.55), at(0.31, 0.57), at(0.07, 0.86)]),
+            poly(&[at(0.0, 0.0), at(0.58, 0.56), at(0.26, 0.54), at(0.05, 0.86)]),
             BODY,
         ),
-        (poly(&[at(0.0, 0.0), at(0.63, 0.55), at(0.34, 0.49)]), tint),
+        (poly(&[at(0.0, 0.0), at(0.58, 0.56), at(0.4, 0.55)]), tint),
     ]
 }
 
-/// A double-headed blade across the middle, turned by `degrees`; the lower half is tinted.
+/// A double-headed blade across the middle, turned by `degrees`; one edge of each head is
+/// tinted.
 fn resize(degrees: f32, tint: Rgb) -> Group {
     const WHOLE: [(f32, f32); 10] = [
         (-0.46, 0.0),
-        (-0.18, -0.21),
-        (-0.18, -0.08),
-        (0.18, -0.08),
-        (0.18, -0.21),
+        (-0.17, -0.2),
+        (-0.2, -0.06),
+        (0.2, -0.06),
+        (0.17, -0.2),
         (0.46, 0.0),
-        (0.18, 0.21),
-        (0.18, 0.08),
-        (-0.18, 0.08),
-        (-0.18, 0.21),
+        (0.17, 0.2),
+        (0.2, 0.06),
+        (-0.2, 0.06),
+        (-0.17, 0.2),
     ];
-    const FACET: [(f32, f32); 5] = [
-        (0.0, 0.0),
-        (0.46, 0.0),
-        (0.18, 0.21),
-        (0.18, 0.08),
-        (0.0, 0.08),
+    const FACETS: [[(f32, f32); 3]; 2] = [
+        [(0.46, 0.0), (0.17, 0.2), (0.2, 0.06)],
+        [(-0.46, 0.0), (-0.17, -0.2), (-0.2, -0.06)],
     ];
     vec![
         (turned(&WHOLE, degrees), BODY),
-        (turned(&FACET, degrees), tint),
+        (turned(&FACETS[0], degrees), tint),
+        (turned(&FACETS[1], degrees), tint),
     ]
 }
 
-/// Twelve sharp segments around `centre`.
+/// Eight blades around `centre`, each leaning the way the light runs.
 fn spinner(centre: (f32, f32), radius: f32, frame: u32, tint: Rgb) -> Group {
-    (0..SPIN_FRAMES)
+    const BLADES: u32 = 8;
+    (0..BLADES)
         .map(|i| {
-            let turn = i as f32 / SPIN_FRAMES as f32;
-            let segment = poly(&[
-                polar(centre, radius, turn - 0.012),
-                polar(centre, radius, turn + 0.045),
-                polar(centre, radius * 0.56, turn + 0.012),
+            let turn = i as f32 / BLADES as f32;
+            let blade = poly(&[
+                polar(centre, radius * 0.4, turn - 0.035),
+                polar(centre, radius, turn + 0.03),
+                polar(centre, radius * 0.5, turn + 0.055),
             ]);
-            (segment, spin_colour(i, SPIN_FRAMES, frame, tint))
+            (blade, spin_colour(i, BLADES, frame, tint))
         })
         .collect()
 }
@@ -193,7 +195,7 @@ pub(super) fn pose(role: Role, tint: Rgb, frame: u32) -> Pose {
                 (0.43, 0.42),
                 (0.24, 0.48),
             ]);
-            let facet = poly(&[(0.5, 0.06), (0.76, 0.48), (0.57, 0.42)]);
+            let facet = poly(&[(0.5, 0.06), (0.76, 0.48), (0.63, 0.44)]);
             (vec![vec![(body, BODY), (facet, tint)]], (0.5, 0.07))
         }
         Role::Hand => {
