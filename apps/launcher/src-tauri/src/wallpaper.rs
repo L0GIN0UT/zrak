@@ -4,12 +4,18 @@
 //! detected at run time (see [`Layout`]) instead of being hard-coded:
 //! * `TopLevelSibling` (Windows 7 up to 11 23H2): after the `0x052C` message to `Progman` a
 //!   top-level `WorkerW` appears behind the window that hosts `SHELLDLL_DefView` (the icons).
-//! * `ProgmanChild` (recent Windows 11 builds, seen on 26300): `Progman` holds `SHELLDLL_DefView`
-//!   (icons, on top) and a `WorkerW` below it that paints the wallpaper. The app window becomes a
-//!   child of that `WorkerW` and goes to the bottom of its z-order, so it covers the wallpaper and
-//!   stays under the icons. Parenting to `Progman` instead (just above or below the `WorkerW`)
-//!   puts the window behind the wallpaper layer, where it cannot be seen.
-//! * `ProgmanDirect`: neither exists; the window becomes a child of `Progman` itself, at the bottom.
+//! * `ProgmanLayer` (Windows 11 from 24H2, seen on 26300): `Progman` has no surface of its own
+//!   (`WS_EX_NOREDIRECTIONBITMAP`) and holds two children: `SHELLDLL_DefView` (the icons, a layered
+//!   window, mostly transparent) on top and a `WorkerW` below it, in which Windows draws its own
+//!   background. The app window becomes a third child of `Progman`, between the two. It has to be
+//!   a layered window as well (opacity 255): a plain child of a window without a surface is never
+//!   seen. Being a child of the `WorkerW` instead works only while Windows shows a still picture:
+//!   with a slideshow it draws over the children of that window, and the wallpaper is gone a
+//!   moment after it appeared.
+//! * `ProgmanChild`: `Progman` holds a `WorkerW` but is an ordinary window with a surface. The app
+//!   window becomes a child of that `WorkerW`, at the bottom of its z-order.
+//! * `ProgmanDirect`: neither exists; the window becomes a child of `Progman` itself, below the
+//!   icons.
 //!
 //! All state changes go through the [`Shell`] trait so that the attach/detach state machine can be
 //! unit-tested with a fake; [`Win32`] is the real implementation.
@@ -40,14 +46,16 @@ use windows::Win32::UI::WindowsAndMessaging::EnumChildWindows;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GetAncestor, GetClassNameW, GetClientRect,
     GetDesktopWindow, GetForegroundWindow, GetLayeredWindowAttributes, GetParent, GetShellWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, SendMessageTimeoutW, SetForegroundWindow, SetParent, SetWindowLongPtrW,
-    SetWindowPos, GA_PARENT, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
-    LWA_ALPHA, LWA_COLORKEY, SET_WINDOW_POS_FLAGS, SMTO_NORMAL, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOW_LONG_PTR_INDEX,
-    WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE,
-    WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetParent, SetWindowLongPtrW, SetWindowPos, GA_PARENT, GWL_EXSTYLE, GWL_STYLE, GW_CHILD,
+    GW_HWNDNEXT, HWND_BOTTOM, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY,
+    SET_WINDOW_POS_FLAGS, SMTO_NORMAL, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOW_LONG_PTR_INDEX, WS_CAPTION,
+    WS_CHILD, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::util::{lock, CmdResult};
@@ -62,13 +70,23 @@ pub const WINDOW_GONE: &str = "the main window no longer exists";
 #[serde(rename_all = "kebab-case")]
 pub enum Layout {
     TopLevelSibling,
+    ProgmanLayer,
     ProgmanChild,
     ProgmanDirect,
 }
 
-/// Picks the parent from what was found. Pure, so the detection rules have a test.
-fn pick_target<H: Copy>(progman: H, progman_child: Option<H>, sibling: Option<H>) -> (H, Layout) {
+/// Picks the parent from what was found. `surfaceless`: `Progman` has no surface of its own, so
+/// its children are separate layers. Pure, so the detection rules have a test.
+fn pick_target<H: Copy>(
+    progman: H,
+    progman_child: Option<H>,
+    sibling: Option<H>,
+    surfaceless: bool,
+) -> (H, Layout) {
     if let Some(workerw) = progman_child {
+        if surfaceless {
+            return (progman, Layout::ProgmanLayer);
+        }
         return (workerw, Layout::ProgmanChild);
     }
     if let Some(workerw) = sibling {
@@ -85,10 +103,11 @@ pub struct Styles {
 }
 
 impl Styles {
-    /// The styles of a desktop-layer child: no frame, not a popup, no taskbar button. The visible
-    /// bit is left as it is; showing is the job of `SetWindowPos`. Pure; restoring is simply
-    /// putting the original `Styles` back.
-    pub fn for_wallpaper(self) -> Self {
+    /// The styles of a desktop-layer child: no frame, not a popup, no taskbar button; a layered
+    /// window where the layout asks for a layer of its own. The visible bit is left as it is;
+    /// showing is the job of `SetWindowPos`. Pure; restoring is simply putting the original
+    /// `Styles` back.
+    pub fn for_wallpaper(self, layout: Layout) -> Self {
         let drop = WS_POPUP.0
             | WS_CAPTION.0
             | WS_THICKFRAME.0
@@ -101,9 +120,14 @@ impl Styles {
             | WS_EX_DLGMODALFRAME.0
             | WS_EX_STATICEDGE.0
             | WS_EX_WINDOWEDGE.0;
+        let layer = if layout == Layout::ProgmanLayer {
+            WS_EX_LAYERED.0
+        } else {
+            0
+        };
         Self {
             style: (self.style & !drop) | WS_CHILD.0,
-            ex_style: (self.ex_style & !edges) | WS_EX_TOOLWINDOW.0,
+            ex_style: (self.ex_style & !edges) | WS_EX_TOOLWINDOW.0 | layer,
         }
     }
 }
@@ -557,7 +581,10 @@ fn layout_target(progman: HWND) -> (HWND, Layout) {
     // SAFETY: plain call with valid arguments.
     let child = unsafe { FindWindowExW(Some(progman), None, w!("WorkerW"), PCWSTR::null()) }.ok();
     if child.is_some() {
-        return pick_target(progman, child, None);
+        // SAFETY: plain call with a valid handle; the cast keeps the 32 style bits.
+        let ex = unsafe { GetWindowLongPtrW(progman, GWL_EXSTYLE) } as u32;
+        let surfaceless = ex & WS_EX_NOREDIRECTIONBITMAP.0 != 0 && icons_of(progman).is_some();
+        return pick_target(progman, child, None, surfaceless);
     }
     let mut found = FindDefView {
         top: HWND::default(),
@@ -571,7 +598,108 @@ fn layout_target(progman: HWND) -> (HWND, Layout) {
         // SAFETY: plain call with valid arguments.
         unsafe { FindWindowExW(None, Some(found.top), w!("WorkerW"), PCWSTR::null()) }.ok()
     };
-    pick_target(progman, None, sibling)
+    pick_target(progman, None, sibling, false)
+}
+
+/// The icon window among the direct children of `parent`, if `parent` is the window that holds it.
+fn icons_of(parent: HWND) -> Option<HWND> {
+    // SAFETY: plain call with valid arguments.
+    unsafe { FindWindowExW(Some(parent), None, w!("SHELLDLL_DefView"), PCWSTR::null()) }.ok()
+}
+
+/// One child of the window that holds the icons, as the order rule sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sibling {
+    Icons,
+    /// The wallpaper window being checked.
+    This,
+    /// A layer in which Windows draws its own background.
+    Background,
+    Other,
+}
+
+/// Whether the wallpaper is out of its place among `siblings` (front to back): it belongs behind
+/// the icons and in front of every background layer of Windows. Pure.
+fn out_of_order(siblings: &[Sibling]) -> bool {
+    let at = |kind: Sibling| siblings.iter().position(|s| *s == kind);
+    let Some(this) = at(Sibling::This) else {
+        return false;
+    };
+    let before_icons = at(Sibling::Icons).is_some_and(|icons| this < icons);
+    let behind_background = siblings
+        .iter()
+        .take(this)
+        .any(|s| *s == Sibling::Background);
+    before_icons || behind_background
+}
+
+/// The children of `parent` from the front to the back, as the order rule sees them.
+fn siblings_of(parent: HWND, hwnd: HWND) -> Vec<Sibling> {
+    let mut out = Vec::new();
+    // SAFETY: plain calls with valid handles; the walk ends at the last child or after a bounded
+    // number of steps.
+    let mut cur = unsafe { GetWindow(parent, GW_CHILD) }.ok();
+    while let Some(child) = cur {
+        if out.len() >= 64 {
+            break;
+        }
+        out.push(if child == hwnd {
+            Sibling::This
+        } else {
+            match class_of(child).as_str() {
+                "SHELLDLL_DefView" => Sibling::Icons,
+                "WorkerW" => Sibling::Background,
+                _ => Sibling::Other,
+            }
+        });
+        // SAFETY: as above.
+        cur = unsafe { GetWindow(child, GW_HWNDNEXT) }.ok();
+    }
+    out
+}
+
+/// The background layers of Windows that are in front of `hwnd` among the children of `parent`.
+fn backgrounds_in_front(parent: HWND, hwnd: HWND) -> Vec<HWND> {
+    let mut out = Vec::new();
+    // SAFETY: plain calls with valid handles; the walk ends at `hwnd`, at the last child or after
+    // a bounded number of steps.
+    let mut cur = unsafe { GetWindow(parent, GW_CHILD) }.ok();
+    let mut steps = 0;
+    while let Some(child) = cur {
+        if child == hwnd || steps >= 64 {
+            break;
+        }
+        if class_of(child) == "WorkerW" {
+            out.push(child);
+        }
+        steps += 1;
+        // SAFETY: as above.
+        cur = unsafe { GetWindow(child, GW_HWNDNEXT) }.ok();
+    }
+    out
+}
+
+/// Whether a wallpaper that shares its parent with the icons has lost its place between them and
+/// the background of Windows (the shell rebuilt or raised its own layer).
+pub fn order_off(hwnd: HWND) -> bool {
+    // SAFETY: plain call; a window without a parent yields an error.
+    let Ok(parent) = (unsafe { GetParent(hwnd) }) else {
+        return false;
+    };
+    icons_of(parent).is_some() && out_of_order(&siblings_of(parent, hwnd))
+}
+
+/// Puts a wallpaper window back between the icons and the background of Windows (main thread).
+pub fn restack(hwnd: HWND) -> CmdResult<()> {
+    // SAFETY: plain call; a window without a parent yields an error.
+    let parent =
+        unsafe { GetParent(hwnd) }.map_err(|_| "the wallpaper has no parent".to_owned())?;
+    set_pos(
+        hwnd,
+        parent,
+        [0; 4],
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    )
 }
 
 /// One top-level window, reduced to the facts the cover rule needs: where it is and what kind of
@@ -1102,11 +1230,27 @@ fn set_both(
     Ok(())
 }
 
-/// `SetWindowPos` for a wallpaper child, at the bottom of its parent's z-order.
-fn set_pos(hwnd: HWND, at: [i32; 4], flags: SET_WINDOW_POS_FLAGS) -> CmdResult<()> {
-    // SAFETY: valid window handle; the flags only move, resize and show.
-    unsafe { SetWindowPos(hwnd, Some(HWND_BOTTOM), at[0], at[1], at[2], at[3], flags) }
-        .map_err(|e| format!("SetWindowPos failed: {e}"))
+/// `SetWindowPos` for a wallpaper child of `parent`. Where `parent` also holds the icons, the
+/// window goes right behind them and every background layer of Windows behind the window;
+/// elsewhere it goes to the bottom of the parent's z-order.
+fn set_pos(hwnd: HWND, parent: HWND, at: [i32; 4], flags: SET_WINDOW_POS_FLAGS) -> CmdResult<()> {
+    let icons = icons_of(parent);
+    let after = icons.unwrap_or(HWND_BOTTOM);
+    // SAFETY: valid window handles; the flags only move, resize and show.
+    unsafe { SetWindowPos(hwnd, Some(after), at[0], at[1], at[2], at[3], flags) }
+        .map_err(|e| format!("SetWindowPos failed: {e}"))?;
+    if icons.is_none() {
+        return Ok(());
+    }
+    // Several wallpapers (one per monitor) share this parent: the background goes behind all of
+    // them, not right behind this one.
+    let order = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    for layer in backgrounds_in_front(parent, hwnd) {
+        // SAFETY: valid window handles; only the z-order of the shell's layer changes.
+        unsafe { SetWindowPos(layer, Some(HWND_BOTTOM), 0, 0, 0, 0, order) }
+            .map_err(|e| format!("SetWindowPos(background layer) failed: {e}"))?;
+    }
+    Ok(())
 }
 
 impl Shell for Win32 {
@@ -1175,7 +1319,15 @@ impl Shell for Win32 {
                     set_long(hwnd, GWL_STYLE, value, "style")
                 }
             },
-        )
+        )?;
+        let layered = WS_EX_LAYERED.0 as isize;
+        if styles.ex_style as isize & layered != 0 && old.1 & layered == 0 {
+            // A window that has just become layered shows nothing until it is told its opacity.
+            // SAFETY: plain call with a valid handle; fully opaque, no colour key.
+            unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }
+                .map_err(|e| format!("SetLayeredWindowAttributes failed: {e}"))?;
+        }
+        Ok(())
     }
 
     fn reparent(&self, hwnd: HWND, parent: Option<HWND>) -> CmdResult<()> {
@@ -1213,14 +1365,14 @@ impl Shell for Win32 {
             monitor.right - monitor.left,
             monitor.bottom - monitor.top,
         ];
-        set_pos(hwnd, sent, flags)?;
+        set_pos(hwnd, parent, sent, flags)?;
         let mut attempts = 1;
         let mut actual = window_rect(hwnd).map_or(target, |r| rect_arr(&r));
         if actual != target {
             // Came out elsewhere (another DPI context between the parent and us, a frame, a handler
             // that resized the window): once more, corrected by the difference that was read back.
             sent = corrected(sent, actual, target);
-            set_pos(hwnd, sent, flags)?;
+            set_pos(hwnd, parent, sent, flags)?;
             attempts = 2;
             actual = window_rect(hwnd).map_or(target, |r| rect_arr(&r));
         }
@@ -1278,7 +1430,7 @@ fn attach_with(
     }
     let (parent, layout) = target;
     // Style first, then SetParent (documented order for popup -> child).
-    shell.set_styles(hwnd, saved.styles.for_wallpaper())?;
+    shell.set_styles(hwnd, saved.styles.for_wallpaper(layout))?;
     if let Err(e) = shell.reparent(hwnd, Some(parent)) {
         let _ = shell.set_styles(hwnd, saved.styles);
         return Err(e);
@@ -1535,7 +1687,7 @@ mod tests {
             style: WS_POPUP.0 | WS_CAPTION.0 | WS_THICKFRAME.0 | WS_SYSMENU.0 | CLIP_CHILDREN,
             ex_style: WS_EX_APPWINDOW.0 | 0x0010_0000,
         };
-        let w = original.for_wallpaper();
+        let w = original.for_wallpaper(Layout::ProgmanChild);
         assert_eq!(w.style & WS_POPUP.0, 0);
         assert_eq!(w.style & WS_CAPTION.0, 0);
         assert_eq!(w.style & WS_THICKFRAME.0, 0);
@@ -1544,7 +1696,15 @@ mod tests {
         assert_eq!(w.ex_style & WS_EX_APPWINDOW.0, 0);
         assert_ne!(w.ex_style & WS_EX_TOOLWINDOW.0, 0);
         assert_ne!(w.ex_style & 0x0010_0000, 0);
-        assert_eq!(w.for_wallpaper(), w, "applying twice changes nothing");
+        assert_eq!(
+            w.for_wallpaper(Layout::ProgmanChild),
+            w,
+            "applying twice changes nothing"
+        );
+        assert_eq!(w.ex_style & WS_EX_LAYERED.0, 0);
+        let layer = original.for_wallpaper(Layout::ProgmanLayer);
+        assert_ne!(layer.ex_style & WS_EX_LAYERED.0, 0, "a layer of its own");
+        assert_eq!(layer.style, w.style);
     }
 
     #[test]
@@ -1553,12 +1713,15 @@ mod tests {
             style: WS_POPUP.0 | WS_CAPTION.0,
             ex_style: 0,
         };
-        assert_eq!(hidden.for_wallpaper().style & VISIBLE, 0);
+        assert_eq!(
+            hidden.for_wallpaper(Layout::ProgmanChild).style & VISIBLE,
+            0
+        );
         let shown = Styles {
             style: hidden.style | VISIBLE,
             ex_style: 0,
         };
-        assert_ne!(shown.for_wallpaper().style & VISIBLE, 0);
+        assert_ne!(shown.for_wallpaper(Layout::ProgmanChild).style & VISIBLE, 0);
     }
 
     #[test]
@@ -1652,9 +1815,48 @@ mod tests {
 
     #[test]
     fn target_detection_prefers_the_progman_child() {
-        assert_eq!(pick_target(1, Some(2), Some(3)), (2, Layout::ProgmanChild));
-        assert_eq!(pick_target(1, None, Some(3)), (3, Layout::TopLevelSibling));
-        assert_eq!(pick_target(1, None, None), (1, Layout::ProgmanDirect));
+        assert_eq!(
+            pick_target(1, Some(2), Some(3), false),
+            (2, Layout::ProgmanChild)
+        );
+        assert_eq!(
+            pick_target(1, None, Some(3), false),
+            (3, Layout::TopLevelSibling)
+        );
+        assert_eq!(
+            pick_target(1, None, None, false),
+            (1, Layout::ProgmanDirect)
+        );
+    }
+
+    #[test]
+    fn a_progman_without_a_surface_takes_the_wallpaper_as_a_layer_of_its_own() {
+        assert_eq!(
+            pick_target(1, Some(2), Some(3), true),
+            (1, Layout::ProgmanLayer)
+        );
+        // Without the background layer of Windows there is nothing to sit in front of.
+        assert_eq!(
+            pick_target(1, None, Some(3), true),
+            (3, Layout::TopLevelSibling)
+        );
+    }
+
+    #[test]
+    fn a_wallpaper_belongs_behind_the_icons_and_in_front_of_the_background() {
+        use Sibling::{Background, Icons, Other, This};
+        assert!(!out_of_order(&[Icons, This, Background]));
+        assert!(!out_of_order(&[Icons, Other, This, Background]));
+        // A second wallpaper (another monitor) between the two is fine.
+        assert!(!out_of_order(&[Icons, This, Other, Background, Background]));
+        assert!(
+            out_of_order(&[Icons, Background, This]),
+            "Windows drew over it"
+        );
+        assert!(out_of_order(&[Background, Icons, This]));
+        assert!(out_of_order(&[This, Icons, Background]), "over the icons");
+        assert!(!out_of_order(&[Icons, Background]), "not among them at all");
+        assert!(!out_of_order(&[This]));
     }
 
     const M1: [i32; 4] = [0, 0, 1920, 1080];
@@ -1843,7 +2045,7 @@ mod tests {
             style: WS_POPUP.0,
             ex_style: WS_EX_CLIENTEDGE.0 | WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0,
         }
-        .for_wallpaper();
+        .for_wallpaper(Layout::ProgmanChild);
         assert_eq!(
             w.ex_style & (WS_EX_CLIENTEDGE.0 | WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0),
             0

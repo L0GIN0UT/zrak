@@ -23,6 +23,8 @@ const FIRST_FRAME_WAIT: Duration = Duration::from_secs(3);
 /// How long recovery waits for Explorer to come back.
 const EXPLORER_WAIT: Duration = Duration::from_secs(60);
 const MONITOR_PERIOD: Duration = Duration::from_millis(500);
+/// How often the order of the desktop layers is looked at while a wallpaper runs.
+const ORDER_PERIOD: Duration = Duration::from_millis(40);
 /// The power status is read every this many monitor ticks (about 5 s).
 const POWER_EVERY_TICKS: u32 = 10;
 /// A monitor tick that comes later than this after the previous one means the PC slept.
@@ -579,7 +581,10 @@ fn keep_wallpapers_on_monitors(app: &AppHandle) {
             continue;
         };
         let Ok(hwnd) = window.hwnd() else { continue };
-        if !wallpaper::is_attached(&run.wp) || !wallpaper::placement_off(hwnd, place.rect) {
+        if !wallpaper::is_attached(&run.wp) {
+            continue;
+        }
+        if !wallpaper::placement_off(hwnd, place.rect) {
             continue;
         }
         let (raw, rect) = (hwnd.0 as isize, place.rect);
@@ -591,8 +596,54 @@ fn keep_wallpapers_on_monitors(app: &AppHandle) {
     }
 }
 
+/// A wallpaper must stay between the icons and the background of Windows. With a slideshow the
+/// shell builds a new background layer for every slide, in front of the wallpaper, and removes the
+/// old one a second later; the wallpaper goes back in front of it. Returns whether any wallpaper
+/// is attached (there is something to watch).
+fn keep_wallpapers_in_order(app: &AppHandle) -> bool {
+    let mut any = false;
+    for run in app.state::<Runs>().wallpapers() {
+        if !wallpaper::is_attached(&run.wp) {
+            continue;
+        }
+        any = true;
+        let Some(window) = app.get_webview_window(&run.label) else {
+            continue;
+        };
+        let Ok(hwnd) = window.hwnd() else { continue };
+        if !wallpaper::order_off(hwnd) {
+            continue;
+        }
+        let raw = hwnd.0 as isize;
+        let fixed = on_main(app, move || wallpaper::restack(hwnd_from(raw))).and_then(|r| r);
+        if let Err(e) = fixed {
+            eprintln!("asci-launcher: wallpaper order not corrected: {e}");
+        }
+    }
+    any
+}
+
+/// Watches the order of the desktop layers while a wallpaper runs: often, because every moment the
+/// background of Windows spends in front of the wallpaper is seen as a flash.
+fn spawn_order_watch(app: AppHandle) {
+    let spawned = std::thread::Builder::new()
+        .name("wallpaper-order".into())
+        .spawn(move || loop {
+            let watching = !QUITTING.load(Ordering::Relaxed) && keep_wallpapers_in_order(&app);
+            std::thread::sleep(if watching {
+                ORDER_PERIOD
+            } else {
+                MONITOR_PERIOD
+            });
+        });
+    if let Err(e) = spawned {
+        eprintln!("asci-launcher: the order watch could not start: {e}");
+    }
+}
+
 /// Watches whether anybody can see each window (and tells its page), and whether a monitor went.
 pub fn spawn_monitor(app: AppHandle) {
+    spawn_order_watch(app.clone());
     let spawned = std::thread::Builder::new()
         .name("pause-monitor".into())
         .spawn(move || {
