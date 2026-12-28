@@ -20,8 +20,15 @@ export { assertFontAvailable, loadFont } from './atlas';
 export type { FontSpec } from './atlas';
 export { buildGlyphLut, buildRamp, lookupGlyph, orderByCoverage, uniqueGlyphs } from './ramp';
 export type { Ramp } from './ramp';
-export { cellOrigin, computeLayout, gridAspect, pixelToCellIndex } from './layout';
-export type { GridLayout } from './layout';
+export {
+  cellOrigin,
+  computeLayout,
+  fillSurface,
+  fixedLayout,
+  gridAspect,
+  pixelToCellIndex,
+} from './layout';
+export type { FillSurface, GridLayout } from './layout';
 export { fitSourceRect, sourceLod } from './fit';
 export type { FitMode, SourceRect } from './fit';
 export {

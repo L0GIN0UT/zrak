@@ -13,7 +13,7 @@ import {
 } from './effects';
 import { assertFontAvailable, createAtlas, createRamp, type Atlas, type FontSpec } from './atlas';
 import { fitSourceRect, sourceLod, type FitMode } from './fit';
-import { computeLayout, gridAspect, type GridLayout } from './layout';
+import { computeLayout, fixedLayout, gridAspect, type GridLayout } from './layout';
 import { LUT_SIZE, type Ramp } from './ramp';
 import {
   CONVERT_SHADER,
@@ -158,8 +158,16 @@ export interface Renderer {
   /**
    * Sets the drawing buffer size in device pixels (defaults to the canvas' current size)
    * and redraws immediately, so the cleared buffer is never presented.
+   *
+   * `cells` fixes the cell size in pixels (see `fillSurface`): the grid is centred and may reach
+   * past the canvas. It stays fixed until `null` is passed, which returns to the largest cells
+   * that fit with a letterbox. Left out, the current way stays.
    */
-  resize(width?: number, height?: number): void;
+  resize(
+    width?: number,
+    height?: number,
+    cells?: { readonly cellW: number; readonly cellH: number } | null,
+  ): void;
   /**
    * Merges a (clamped) style patch; takes effect on the next draw without rebuilding GL objects.
    * A new charset rebuilds ramp and atlas first and commits only on success: on failure the
@@ -405,12 +413,17 @@ export function createRenderer(
   let opaque = false; // the source promises alpha 255: straight into the mip chain
   let faultW = 0; // size of the source whose upload failed (updateSource(next) retries on a change)
   let faultH = 0;
-  let layout = computeLayout(
+  /** The cell size the host fixed with `resize`; null = the largest cells that fit. */
+  let fixedCells: { readonly cellW: number; readonly cellH: number } | null = null;
+  const place = (w: number, h: number, c: number, r: number): GridLayout =>
+    fixedCells
+      ? fixedLayout(w, h, c, r, fixedCells.cellW, fixedCells.cellH)
+      : computeLayout(w, h, c, r, cellAspect);
+  let layout = place(
     output ? output.width : canvas.width,
     output ? output.height : canvas.height,
     cols,
     rows,
-    cellAspect,
   );
   let atlas!: Atlas; // built right after the first build(), never null afterwards
   let gpu: Gpu | null = null;
@@ -1107,7 +1120,7 @@ export function createRenderer(
   }
 
   function applyLayout(): void {
-    layout = computeLayout(surfaceW(), surfaceH(), cols, rows, cellAspect);
+    layout = place(surfaceW(), surfaceH(), cols, rows);
     layoutDirty = true;
     clearFaults();
     if (gridAspect(layout) !== lastAspect) {
@@ -1260,7 +1273,7 @@ export function createRenderer(
     if (nextCols === cols && nextRows === rows) return;
     // Everything that can throw (CPU allocations, atlas, GL textures) runs before any state is
     // replaced, so a failure leaves the old grid fully intact.
-    const nextLayout = computeLayout(surfaceW(), surfaceH(), nextCols, nextRows, cellAspect);
+    const nextLayout = place(surfaceW(), surfaceH(), nextCols, nextRows);
     const nextAtlas =
       nextLayout.cellW !== atlas.cellW || nextLayout.cellH !== atlas.cellH
         ? createAtlas(ramp, font, nextLayout.cellW, nextLayout.cellH, maxTexture)
@@ -1409,8 +1422,10 @@ export function createRenderer(
     },
     setOutput,
     readCells,
-    resize(width = canvas.width, height = canvas.height) {
+    resize(width = canvas.width, height = canvas.height, cells) {
       if (disposed) return;
+      if (cells !== undefined)
+        fixedCells = cells ? { cellW: cells.cellW, cellH: cells.cellH } : null;
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
       if (output) return; // the output target does not depend on the canvas
