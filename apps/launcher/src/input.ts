@@ -127,6 +127,18 @@ export function pointerInside(
 }
 
 /**
+ * Whether the cursor is inside the window's client area. A wallpaper's window is its monitor, so
+ * this tells the cursor on that monitor from the cursor on another one. Pure.
+ */
+export function pointerInClient(sample: Pick<InputSample, 'x' | 'y' | 'client'>): boolean {
+  const client = sample.client;
+  if (!client || client.width <= 0 || client.height <= 0) return false;
+  const x = sample.x - client.x;
+  const y = sample.y - client.y;
+  return x >= 0 && y >= 0 && x < client.width && y < client.height;
+}
+
+/**
  * Counts presses of the primary button: one per rising edge, however long it is held. A press can
  * be refused (`onPress` false: it began outside the picture); the held button then never counts.
  */
@@ -525,15 +537,19 @@ export class PointerInput {
     ticket: number = this.epoch,
     origin: CanvasOrigin | null = null,
     anyClick = false,
+    ownScreen = false,
   ): void {
     if (ticket !== this.epoch) return;
     const gate = this.gate;
     const p = gate.cursor ? mapPointer(sample, canvas, grid, origin, anyClick) : null;
+    // A wallpaper belongs to its monitor: on another monitor the cursor is as good as gone.
+    const elsewhere = ownScreen && !pointerInClient(sample);
     // The launcher's preview follows the cursor only while it is over the preview itself: over the
     // rest of the launcher, another window (or one covering the launcher) the gaze glides to rest
     // and a press is not ours.
     const away =
-      origin !== null && !anyClick && (sample.over === false || !pointerInside(sample, origin));
+      elsewhere ||
+      (origin !== null && !anyClick && (sample.over === false || !pointerInside(sample, origin)));
     if (!gate.cursor || away) this.target = null;
     else if (p) {
       this.input.pointerX = p.x;
@@ -543,10 +559,11 @@ export class PointerInput {
     // Followers always see the sample (their smoothing stays continuous); the gate decides what
     // reaches the theme. `primary` follows the user's "swap mouse buttons" setting.
     // In the launcher the picture is a part of the window: only a press on it counts.
-    // A zone of a wallpaper counts every press, as a whole wallpaper does (`anyClick`).
+    // A zone of a wallpaper counts every press, as a whole wallpaper does (`anyClick`), except one
+    // made on another monitor.
     const clicks = this.counter.update(
       sample.primary,
-      anyClick || !origin || (!away && pointerInside(sample, origin)),
+      !elsewhere && (anyClick || !origin || (!away && pointerInside(sample, origin))),
     );
     this.input.clicks = gate.clicks ? clicks : 0;
     this.input.pointerDown = gate.clicks && this.counter.down;

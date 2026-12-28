@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   BandFollower,
   ClickCounter,
+  pointerInClient,
   pointerInside,
   LevelFollower,
   PointerInput,
@@ -890,6 +891,88 @@ describe('click gating in the launcher', () => {
       0,
     );
     expect(p.input.clicks).toBe(1);
+  });
+});
+
+describe('a wallpaper keeps to its own monitor', () => {
+  // The wallpaper's window is its monitor: 1920 x 1080 at the origin; a second one lies to the right.
+  const client = { x: 0, y: 0, width: 1920, height: 1080 };
+  const canvas = { width: 1920, height: 1080 };
+  const grid = { originX: 0, originY: 0, width: 1920, height: 1080 };
+  const sample = (x: number, y: number, primary: boolean): InputSample => ({
+    x,
+    y,
+    primary,
+    secondary: false,
+    left: primary,
+    right: false,
+    middle: false,
+    inVirtualScreen: true,
+    client,
+    audioPeak: 0,
+    keyPresses: 0,
+  });
+  const settle = (p: PointerInput): void => {
+    for (let t = 0; t <= 4000; t += 100) p.easeStep(t);
+  };
+  const wallpaper = (p: PointerInput, s: InputSample, now: number, zone = false): void =>
+    p.apply(s, canvas, grid, now, undefined, null, zone, true);
+
+  it('pointerInClient tells the monitor of the window from the others', () => {
+    expect(pointerInClient(sample(0, 0, false))).toBe(true);
+    expect(pointerInClient(sample(1919, 1079, false))).toBe(true);
+    expect(pointerInClient(sample(1920, 500, false))).toBe(false);
+    expect(pointerInClient(sample(-1, 500, false))).toBe(false);
+    expect(pointerInClient({ x: 5, y: 5, client: null })).toBe(false);
+  });
+
+  it('follows the cursor on its monitor and lets go of it on another one', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    wallpaper(p, sample(1440, 540, false), 0);
+    settle(p);
+    expect(p.input.pointerX).toBeCloseTo(0.5, 6);
+    wallpaper(p, sample(2400, 540, false), 10);
+    settle(p);
+    expect(Math.hypot(p.input.pointerX, p.input.pointerY)).toBeLessThan(0.01); // back at rest
+    wallpaper(p, sample(480, 540, false), 20);
+    settle(p);
+    expect(p.input.pointerX).toBeCloseTo(-0.5, 6);
+  });
+
+  it('a press on another monitor is not a press on this wallpaper, whole or zoned', () => {
+    for (const zone of [false, true]) {
+      const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+      wallpaper(p, sample(2400, 540, true), 0, zone);
+      // held and dragged onto this monitor: it began elsewhere and never counts
+      wallpaper(p, sample(900, 540, true), 10, zone);
+      expect(p.input.clicks).toBe(0);
+      expect(p.input.pointerDown).toBe(false);
+      wallpaper(p, sample(900, 540, false), 20, zone);
+      wallpaper(p, sample(900, 540, true), 30, zone);
+      expect(p.input.clicks).toBe(1);
+    }
+  });
+
+  it('a theme window still follows the cursor wherever it is', () => {
+    const p = new PointerInput({ pointerX: 0, pointerY: 0 });
+    p.apply(sample(2400, 540, true), canvas, grid, 0);
+    settle(p);
+    expect(p.input.pointerX).toBeCloseTo(1.5, 6);
+    expect(p.input.clicks).toBe(1);
+  });
+});
+
+describe('mapPointer on a grid that covers the canvas', () => {
+  // The grid is taller than the canvas: 75 pixels of it are cut off above and below.
+  const client = { x: 0, y: 0, width: 1600, height: 900 };
+  const canvas = { width: 1600, height: 900 };
+  const grid = { originX: 0, originY: -75, width: 1600, height: 1050 };
+
+  it('the centre stays the centre and the screen edge is the cut edge of the picture', () => {
+    expect(mapPointer({ x: 800, y: 450, client }, canvas, grid)).toEqual({ x: 0, y: 0 });
+    const corner = mapPointer({ x: 1600, y: 900, client }, canvas, grid);
+    expect(corner?.x).toBeCloseTo(1, 9);
+    expect(corner?.y).toBeCloseTo(900 / 1050, 9);
   });
 });
 

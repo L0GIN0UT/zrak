@@ -6,6 +6,7 @@ import {
   DEFAULT_EFFECTS,
   PRESETS,
   createRenderer,
+  fillSurface,
   loadFont,
   type FitMode,
   type Renderer,
@@ -87,6 +88,13 @@ const STATS_WINDOW_MS = 2000;
 export const MAX_RENDER_DPR = 1.5;
 export const MAX_RENDER_PIXELS = 2_400_000;
 
+/**
+ * How far the cells may be widened or narrowed for a picture to fill its box with nothing cut off.
+ * A 168 x 74 grid of 0.7 cells is close to 16:10; a 16:9 screen needs 12 %. A box whose shape is
+ * farther off (21:9, a portrait monitor, a narrow zone) loses rows or columns beyond this.
+ */
+export const FILL_STRETCH = 0.13;
+
 /** The backing-store size for a box of `w` x `h` device pixels at `dpr`: capped scale and area. Pure. */
 export function capRenderSize(
   w: number,
@@ -112,6 +120,11 @@ export interface ThemeViewOptions {
   live: boolean;
   /** The canvas covers the whole window (a theme window): the pointer needs no offset. */
   fullWindow?: boolean | undefined;
+  /**
+   * The picture belongs to its window's monitor (a wallpaper): the cursor on another monitor is
+   * absent, and a press made there is not a press on this picture.
+   */
+  ownScreen?: boolean | undefined;
   /** Grid columns; the rows follow the theme's own proportions (the hover mini-preview). */
   cols?: number | undefined;
   /** The backing store is this many times the box (still within the pixel caps); the page scales it down. */
@@ -273,6 +286,7 @@ export class ThemeView {
           ticket,
           this.canvasOrigin(),
           this.zone,
+          this.opts.ownScreen === true,
         );
       } catch (err) {
         this.pointer.applyFailure(performance.now(), ticket); // silence; the pointer keeps its place
@@ -353,7 +367,7 @@ export class ThemeView {
     const style = {
       ...PRESETS.crimson,
       charset: def.charset,
-      // The bars around a letterboxed grid are the theme's background, not black.
+      // What the grid does not reach (a fractional pixel at an edge) is the theme's background.
       background: themeBackground(this.schemes, id),
     };
     this.themeBroken = false;
@@ -793,6 +807,7 @@ export class ThemeView {
       const cap = this.opts.cols ?? COLS_MAX;
       const g = gridFor(densityCols(own.baseCols, own.gridStep, COLS_MIN, cap), own.frame);
       renderer.setGrid(g.width, g.height);
+      this.fit(); // the canvas is made of the cells of the grid it shows
     }
     const gammaAdd = quantise(tick.gammaAdd, 0.02);
     const detailAdd = quantise(tick.detailAdd, 0.02);
@@ -870,7 +885,13 @@ export class ThemeView {
       devicePixelRatio,
       this.maxPixels,
     );
-    this.renderer?.resize(size.width, size.height);
+    const renderer = this.renderer;
+    if (!renderer) return;
+    // The picture fills its box whatever the box's shape (see `fillSurface`): the canvas is cut to
+    // the cells that are seen and the page stretches it over the box.
+    const { cols, rows } = renderer.cells;
+    const s = fillSurface(size.width, size.height, cols, rows, this.cellAspect, FILL_STRETCH);
+    renderer.resize(s.width, s.height, { cellW: s.cellW, cellH: s.cellH });
   }
 
   /** Sizes the canvas to its box now (the observer reports later). */

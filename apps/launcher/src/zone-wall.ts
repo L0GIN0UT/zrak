@@ -150,6 +150,7 @@ export class ZoneWall {
         host: slot.el,
         live: true,
         fullWindow: true,
+        ownScreen: true,
         driven: true,
         sound: true,
         onError: (err) => this.o.onError(err, slot.themeId),

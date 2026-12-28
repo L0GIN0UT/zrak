@@ -4,6 +4,7 @@
  * behind `import.meta.env.DEV` and never reaches a production build.
  *
  * Query options: `monitors=1|2`, `fail=1` (wallpaper attach fails), `run=wallpaper|window`,
+ * `page=wallpaper|window&theme=<id>` (the page is a theme window or a wallpaper, not the launcher),
  * `cursorImport=<code>` (every cursor set import fails with that code),
  * `dialog=1` (opens the close dialog), `dialog=export` (the "export is running" dialog), `typing=off`, `sound=on` (sound and typing switched on), `empty=1` is not supported (themes come from
  * the real registry).
@@ -166,9 +167,10 @@ export function installMock(): void {
     switch (cmd) {
       case 'launch_info':
         return {
-          role: 'launcher',
-          themeId: null,
-          wallpaper: false,
+          role: q.get('page') === null ? 'launcher' : 'theme',
+          themeId: q.get('page') === null ? null : q.get('theme'),
+          wallpaper: q.get('page') === 'wallpaper',
+          monitor: q.get('page') === 'wallpaper' ? 1 : null,
           selftest: false,
           debugMarker: false,
           theme: null,

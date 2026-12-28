@@ -94,8 +94,9 @@ export async function startThemeWindow(
   const zonesOf = (): ZoneConfig | undefined =>
     info.monitor ? current.zones[monitorKey(info.monitor)] : undefined;
   let zonesKey = JSON.stringify(zonesOf() ?? null);
-  // Whatever the canvas does not reach (letterbox, the last fractional pixel) shows the theme's own
-  // background colour, on the page itself and on its root, never the system wallpaper.
+  // Whatever the canvas does not reach (the last fractional pixel, the moment before the first
+  // frame) shows the theme's own background colour, on the page itself and on its root, never the
+  // system wallpaper.
   const paintPage = (): void => {
     if (!THEMES[choice.id]) return;
     const colour = `rgb(${themeBackground(current.themeSchemes, choice.id).join(' ')})`;
