@@ -9,7 +9,7 @@ Zrak is a Windows desktop tool that does two things:
 
 Free and open source (MIT).
 
-> **Status: early development.** There is no public release yet (an installer can be built locally, see below). The app runs from source or from a local build; things change quickly. Progress is tracked in [docs/diagrams/01-roadmap.md](docs/diagrams/01-roadmap.md) and [docs/roadmap.md](docs/roadmap.md) (both in Russian).
+> **Status: early development.** Ready builds are on the [Releases](https://github.com/L0GIN0UT/zrak/releases) page; things change quickly. Progress is tracked in [docs/diagrams/01-roadmap.md](docs/diagrams/01-roadmap.md) and [docs/roadmap.md](docs/roadmap.md) (both in Russian).
 
 ## Privacy
 
@@ -32,9 +32,16 @@ Privacy is a product feature:
 - **Reactions of your own themes.** Six switches turn on ready effects: the picture drifts after the cursor, clicks give glitches, bass pumps brightness, highs drive the bands, typing tears rows, and night makes it darker and colder. One strength control scales all of them. The link editor is under «Advanced: own links».
 - **Cursors.** Three cursor sets are drawn by the program (Glyph, Blade, Reticle) and tinted by the wallpaper colour. You can also load a downloaded cursor pack: a `.zip` archive or a folder with `.cur` / `.ani` files. Imported files are not handed to Windows as they are: Zrak decodes the pictures within strict limits and writes its own files. While a wallpaper runs, the cursors are replaced; when the last wallpaper stops or Zrak quits, your own cursors come back. Windows settings are not changed. Choose the set in Settings («Cursor look») or per theme in the panel.
 
+## Wallpaper
+
+- **Any screen.** The picture fills the whole screen whatever its shape, without bars at the edges. On 16:9, 16:10 and 3:2 a built-in theme is seen whole; on wider screens and in narrow zones some rows or columns stay outside, equally on both sides.
+- **Several monitors.** Each monitor has its own wallpaper, and a monitor can be split into zones. A wallpaper follows the cursor and counts clicks only on its own monitor: when the cursor leaves for the next one, the gaze glides back to rest.
+- **Windows background.** The wallpaper works with a picture and with a slideshow as the desktop background in Personalisation. The desktop icons stay on top. The Windows background is not changed and is back when the wallpaper stops.
+- **Lock screen.** «To lock screen» gives the Windows lock screen one still frame of the theme. Nothing moves there: Windows draws that screen itself and takes only a picture from a program.
+
 ## Install
 
-When a release is published: download `Zrak_<version>_x64-setup.exe` from the repository's Releases page and run it. It installs for the current user only (no administrator rights), the installer is available in English and Russian, and Zrak can be removed in Windows Settings, Apps; the data folder is deleted only if you tick the checkbox on the uninstall screen. A portable zip (`Zrak-<version>-portable-x64.zip`) is published next to it. Windows 10 or 11 is required; the WebView2 Runtime is downloaded by the installer if it is missing.
+Download `Zrak_<version>_x64-setup.exe` from the repository's Releases page and run it. It installs for the current user only (no administrator rights), the installer is available in English and Russian, and Zrak can be removed in Windows Settings, Apps; the data folder is deleted only if you tick the checkbox on the uninstall screen. A portable zip (`Zrak-<version>-portable-x64.zip`) is published next to it. Windows 10 or 11 is required; the WebView2 Runtime is downloaded by the installer if it is missing.
 
 **SmartScreen.** The installer is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC" when you start it. That is expected for an unsigned program: choose "More info", then "Run anyway". To be sure the file is the one that was published, compare `Get-FileHash <file>` with the SHA-256 in `SHA256SUMS.txt` next to the download.
 
