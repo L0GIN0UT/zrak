@@ -93,8 +93,11 @@ export function transformPoints(s: HeadState): void {
   }
 }
 
-/** View-space normal of point `i` into `out` (jaw points follow the opened jaw; call after `transformPoints`). */
-export function viewNormal(s: HeadState, i: number, out: Float64Array): void {
+/**
+ * View-space normal of point `i` into `out` at `at` (jaw points follow the opened jaw; call after
+ * `transformPoints`).
+ */
+export function viewNormal(s: HeadState, i: number, out: Float64Array, at: number): void {
   const md = s.model;
   const m = s.m;
   const nx = md.nx[i] as number;
@@ -107,7 +110,7 @@ export function viewNormal(s: HeadState, i: number, out: Float64Array): void {
     nz = ny * sj + nz * cj;
     ny = ty;
   }
-  out[0] = (m[0] as number) * nx + (m[1] as number) * ny + (m[2] as number) * nz;
-  out[1] = (m[3] as number) * nx + (m[4] as number) * ny + (m[5] as number) * nz;
-  out[2] = (m[6] as number) * nx + (m[7] as number) * ny + (m[8] as number) * nz;
+  out[at] = (m[0] as number) * nx + (m[1] as number) * ny + (m[2] as number) * nz;
+  out[at + 1] = (m[3] as number) * nx + (m[4] as number) * ny + (m[5] as number) * nz;
+  out[at + 2] = (m[6] as number) * nx + (m[7] as number) * ny + (m[8] as number) * nz;
 }

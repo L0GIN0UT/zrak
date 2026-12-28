@@ -2,9 +2,25 @@ import type { MutableEffects } from '@asci/engine';
 import type { ThemeSurface } from '../types';
 import { clamp, clamp01, hash4, lerp, rand4 } from '../math';
 import * as K from '../eye/constants';
-import { EYE_CHARSET, LUT_N, RAMP_CHARS } from '../eye/tables';
+import { EYE_CHARSET } from '../eye/tables';
 import { CRACK_REACH, MAX_IMPACTS } from './crack';
 import { gradeCells } from '../common/mood';
+import {
+  clearSplat,
+  createSplatScene,
+  setView,
+  splatPoints,
+  type SplatPoints,
+  type SplatScene,
+} from '../common/splat3d';
+import {
+  commitShade,
+  createShadeParams,
+  shadeCells,
+  sharpenCells,
+  type ShadeParams,
+} from '../common/splat3d-shade';
+import { ensureLut, writeCells } from '../common/splat3d-output';
 import {
   BG_PARTICLES,
   BG_STRIDE,
@@ -20,16 +36,6 @@ import { BURST_LEN, CRACK_HEAL, CRACK_HOLD, CRACK_SPEED, type HeadState } from '
 
 /** Design rows: the model is drawn at `rows / DESIGN_ROWS` cells per model row. */
 const DESIGN_ROWS = 74;
-/** Dither: +- half of this many ramp steps, static per cell (as the eye's). */
-const DITHER_STEPS = 1;
-/** Splat footprint of a point (half size in cells at the design scale). */
-const SPLAT_X = 0.95;
-const SPLAT_Y = 0.8;
-/** Back faces further turned away than this are culled (their points never show). */
-const CULL = -0.12;
-/** Shadow map: texels per side, splat size, and the depth bias (model rows). */
-const SM = 128;
-const SM_BIAS = 1.5;
 /** Burst glitch levels. */
 const BURST_TEAR = 0.12;
 const BURST_SCAN = 0.25;
@@ -47,33 +53,17 @@ const LOAD_GLOW_SKULL = 0.3;
 const LOAD_GLOW_STATUE = 0.15;
 const LOAD_RIM_SKULL = 0.12;
 const LOAD_RIM_STATUE = 0.3;
-/** Resolution of the tone curve table (steps per unit of brightness). */
-const GAMMA_SCALE = 512;
-/** Cells dimmer than this get a static scatter of this width around the empty threshold. */
-const SOFT_EDGE = 0.1;
-const SOFT_SPREAD = 0.07;
+export { ensureLut };
 
-export interface HeadCache {
-  readonly cols: number;
-  readonly rows: number;
-  readonly cellAspect: number;
-  /** Nearest depth and winning point (index + 1, 0 = none) per cell. */
-  readonly zb: Float32Array;
-  readonly win: Int32Array;
-  /** Nearest-to-light depth per shadow texel. */
-  readonly smap: Float32Array;
-  /** Per-cell composed tone and palette coordinate, ember core and halo. */
-  readonly vf: Float32Array;
-  readonly qf: Float32Array;
+export interface HeadCache extends SplatScene {
+  /** Scratch of `drawEmbers`: iris glow, halo on nearby walls and hot pupil per cell. */
   readonly emb: Float32Array;
-  readonly tmp: Float32Array;
   readonly hal: Float32Array;
+  readonly tmp: Float32Array;
   /** Static background field behind the head (0..1), see `background.ts`. */
   readonly haze: Float32Array;
   /** Tileable noise texture that gives the field its drifting body. */
   readonly tex: Float32Array;
-  /** Colour brightness per cell: 1 for the head, lower for the background (written by `fillField`). */
-  readonly dim: Float32Array;
   /** Fade of the background toward the frame edge, 0..1 (static). */
   readonly edge: Float32Array;
   /** Blurred head coverage and its horizontal pass (scratch of `fillField`). */
@@ -81,23 +71,13 @@ export interface HeadCache {
   readonly occTmp: Float32Array;
   /** Scalar arguments of the background's streak routine (see `background.ts`). */
   readonly sp: Float64Array;
-  /** Tone curve (v^gamma) sampled at `GAMMA_SCALE` steps per unit. */
-  readonly gammaLut: Float32Array;
-  readonly noise: Uint8Array;
-  readonly rowShift: Int16Array;
-  readonly lut: Uint16Array;
-  lutCoverage: Float32Array;
-  lutBuilt: boolean;
-  lutStep: number;
-  /** Per-instance scratch: view normal of the shaded point, fracture state of the shaded point. */
-  readonly nrm: Float64Array;
   /** Static per-particle constants of the background (see `drawBackground`), `BG_STRIDE` each. */
   readonly bg: Float64Array;
-  /** Palette sampled at `PAL_N` coordinates, RGB triples (0..255 floats). */
-  readonly pal: Float32Array;
+  /** Fracture state of the shaded point. */
   readonly ck: Float64Array;
-  /** Light and shadow basis (view space), set once per cache. */
-  readonly lx: Float64Array;
+  /** The state's transformed cloud, as the splat core reads it. */
+  readonly points: SplatPoints;
+  readonly shade: ShadeParams;
 }
 
 /** Everything that depends only on the grid: buffers, light basis, haze, noise. */
@@ -111,119 +91,32 @@ export function buildCache(
   const n = cols * rows;
   const asp = Number.isFinite(cellAspect) && cellAspect > 0 ? cellAspect : K.CELL_ASPECT;
   const c: HeadCache = {
-    cols,
-    rows,
-    cellAspect,
-    zb: new Float32Array(n),
-    win: new Int32Array(n),
-    smap: new Float32Array(SM * SM),
-    vf: new Float32Array(n),
-    qf: new Float32Array(n),
+    ...createSplatScene(cols, rows, cellAspect, s.cfg, coverageLength, 'head'),
     emb: new Float32Array(n),
-    tmp: new Float32Array(n),
     hal: new Float32Array(n),
+    tmp: new Float32Array(n),
     haze: new Float32Array(n),
     tex: new Float32Array(TEX_W * TEX_H),
-    dim: new Float32Array(n),
     edge: new Float32Array(n),
     occ: new Float32Array(n),
     occTmp: new Float32Array(n),
     sp: new Float64Array(10),
-    gammaLut: new Float32Array(Math.ceil(GAMMA_SCALE * 1.6) + 1),
-    noise: new Uint8Array(n),
-    rowShift: new Int16Array(rows),
-    lut: new Uint16Array(LUT_N),
-    lutCoverage: new Float32Array(coverageLength),
-    lutBuilt: false,
-    lutStep: 0.1,
-    lx: new Float64Array(9),
-    nrm: new Float64Array(3),
     bg: new Float64Array(BG_PARTICLES * BG_STRIDE),
-    pal: buildPalette(),
     ck: new Float64Array(2),
+    points: { x: s.vx, y: s.vy, z: s.vz, face: s.wz, lit: s.wl, ao: s.model.ao },
+    shade: createShadeParams(s.cfg),
   };
-  // Light and the basis of the shadow map.
-  const [x, y, z] = s.cfg.light;
-  const il = 1 / Math.hypot(x, y, z);
-  const lx = x * il;
-  const ly = y * il;
-  const lz = z * il;
-  // Lx = normalize(up x L) = (lz, 0, -lx) / |.|, Ly = L x Lx
-  const ia = 1 / Math.hypot(lz, lx);
-  const ax = lz * ia;
-  const ay = 0;
-  const az = -lx * ia;
-  c.lx.set([lx, ly, lz, ax, ay, az, ly * az - lz * ay, lz * ax - lx * az, lx * ay - ly * ax]);
-  for (let i = 0; i < c.gammaLut.length; i++) c.gammaLut[i] = (i / GAMMA_SCALE) ** s.cfg.gamma;
-  buildField(s, c, asp);
-  for (let i = 0; i < n; i++) c.noise[i] = hash4(i % cols, Math.floor(i / cols), 7, 99) & 255;
-  return c;
-}
-
-/** Palette coordinates in the colour table (the coordinate is quantised to 1 / (PAL_N - 1)). */
-const PAL_N = 512;
-
-/** `K.PALETTE` sampled evenly: coordinate 0 (white) .. 1 (crimson) through its stops. */
-function buildPalette(): Float32Array {
-  const P = K.PALETTE;
-  const last = P.length - 1;
-  const out = new Float32Array(PAL_N * 3);
-  for (let n = 0; n < PAL_N; n++) {
-    const q = n / (PAL_N - 1);
-    const x = q * last;
-    const i = x >= last ? last - 1 : Math.floor(x);
-    const m = x - i;
-    const a = P[i] as readonly [number, number, number];
-    const b = P[i + 1] as readonly [number, number, number];
-    for (let ch = 0; ch < 3; ch++)
-      out[n * 3 + ch] = (a[ch] as number) + ((b[ch] as number) - (a[ch] as number)) * m;
-  }
-  return out;
-}
-
-/** Brightness -> glyph lookup, linear in measured coverage (as the engine's, restricted to the ramp). */
-export function ensureLut(
-  c: HeadCache,
-  coverage: readonly number[],
-  chars: readonly string[],
-): void {
-  const n = coverage.length;
-  if (n < 2) throw new Error('head theme: the surface has no glyph coverage');
-  if (chars.length !== n) throw new Error('head theme: characters and coverage differ in length');
-  let same = c.lutBuilt && c.lutCoverage.length === n;
-  // the table stores Float32: compare against the rounded value, or a host passing doubles
-  // would rebuild it every frame
-  for (let i = 0; same && i < n; i++)
-    if (c.lutCoverage[i] !== Math.fround(coverage[i] as number)) same = false;
-  if (same) return;
-  if (c.lutCoverage.length !== n) c.lutCoverage = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    if (!Number.isFinite(coverage[i])) throw new Error('head theme: non-finite glyph coverage');
-    c.lutCoverage[i] = coverage[i] as number;
-  }
-  const cand: number[] = [];
-  for (const ch of RAMP_CHARS) {
-    const index = chars.indexOf(ch);
-    if (index > 0) cand.push(index);
-  }
-  if (cand.length < 2) throw new Error('head theme: the surface charset lacks the ramp glyphs');
-  cand.sort((a, b) => (coverage[a] as number) - (coverage[b] as number) || a - b);
-  const max = coverage[cand[cand.length - 1] as number] as number;
-  c.lut[0] = 0;
-  let j = 0;
-  for (let k = 1; k < LUT_N; k++) {
-    const goal = (k / (LUT_N - 1)) * max;
-    while (
-      j < cand.length - 1 &&
-      Math.abs((coverage[cand[j + 1] as number] as number) - goal) <=
-        Math.abs((coverage[cand[j] as number] as number) - goal)
-    ) {
-      j++;
+  // the statue dissolves toward the bottom of the frame
+  if (s.cfg.kind === 'statue') {
+    const fadeFrom = rows * 0.83;
+    const fadeTo = rows * 0.985;
+    for (let r = 0; r < rows; r++) {
+      const ft = Math.min(1, Math.max(0, (r + 0.5 - fadeFrom) / (fadeTo - fadeFrom)));
+      c.rowGain[r] = 1 - ft * ft * (3 - 2 * ft);
     }
-    c.lut[k] = cand[j] as number;
   }
-  c.lutStep = 1 / (cand.length - 1);
-  c.lutBuilt = true;
+  buildField(s, c, asp);
+  return c;
 }
 
 /** Row displacement table of the ambient slip glitch for this frame (zeros when none is active). */
@@ -363,6 +256,34 @@ function drawDust(
   }
 }
 
+/** View normals of the cell winners (the jaw points follow the opened jaw). */
+function resolveHeadNormals(s: HeadState, c: HeadCache): void {
+  const { win, normals } = c;
+  for (let cell = 0; cell < win.length; cell++) {
+    const wi = win[cell] as number;
+    if (wi !== 0) viewNormal(s, wi - 1, normals, cell * 3);
+  }
+}
+
+/** Dark hairlines with a brief warm glow over the shaded stone. */
+function applyCracks(s: HeadState, c: HeadCache, glowPulse: number): void {
+  const { win, toneRaw, coordRaw, ck } = c;
+  for (let cell = 0; cell < win.length; cell++) {
+    const wi = win[cell] as number;
+    if (wi === 0) continue;
+    crackAt(s, ck, wi - 1);
+    const line = ck[0] as number;
+    if (line <= 0.02) continue;
+    let v = (toneRaw[cell] as number) * (1 - 0.92 * line);
+    const glow = ck[1] as number;
+    if (glow > 0.02) {
+      v += 0.2 * glow * glowPulse;
+      coordRaw[cell] = (coordRaw[cell] as number) * (1 - glow) + 0.95 * glow;
+    }
+    toneRaw[cell] = v;
+  }
+}
+
 export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffects): void {
   const cfg = s.cfg;
   const asp =
@@ -379,273 +300,34 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
   fillRowShift(s, c);
 
   const { cols, rows } = c;
-  const { zb, win, vf, qf, smap, gammaLut } = c;
-  const NRM = c.nrm;
-  const CK = c.ck;
   const vs = (rows / DESIGN_ROWS) * cfg.scale;
   const hs = vs / asp;
   const cx = cols / 2;
   const cy = rows / 2 - (cfg.offsetY * rows) / DESIGN_ROWS;
-  const md = s.model;
-  const n = md.n;
+  const n = s.model.n;
 
-  const L = c.lx;
-  const l0 = L[0] as number;
-  const l1 = L[1] as number;
-  const l2 = L[2] as number;
-  const u0 = L[3] as number;
-  const u1 = L[4] as number;
-  const u2 = L[5] as number;
-  const w0 = L[6] as number;
-  const w1 = L[7] as number;
-  const w2 = L[8] as number;
-  lightInModel(s, l0, l1, l2);
+  lightInModel(s, c.lx[0] as number, c.lx[1] as number, c.lx[2] as number);
   transformPoints(s);
-  zb.fill(-1e9);
-  win.fill(0);
-  smap.fill(-1e9);
-
-  // --- one pass over the points: z-buffer splat of the front faces, shadow map of the lit side ----
-  const hx = Math.max(0.5, SPLAT_X * vs);
-  const hy = Math.max(0.5, SPLAT_Y * vs);
-  const smScale = (SM * 0.5) / (md.radius * 1.05);
-  const smHalf = SM / 2 - 1;
-  const pvx = s.vx;
-  const pvy = s.vy;
-  const pvz = s.vz;
-  const pwz = s.wz;
-  const pwl = s.wl;
-  for (let i = 0; i < n; i++) {
-    if ((pwz[i] as number) < CULL) continue;
-    const x = pvx[i] as number;
-    const y = pvy[i] as number;
-    const z = pvz[i] as number;
-    {
-      const fx0 = cx + x * hs - 0.5;
-      const fy0 = cy - y * vs - 0.5;
-      let c0 = Math.ceil(fx0 - hx);
-      let c1 = Math.floor(fx0 + hx);
-      let r0 = Math.ceil(fy0 - hy);
-      let r1 = Math.floor(fy0 + hy);
-      if (c0 < 0) c0 = 0;
-      if (r0 < 0) r0 = 0;
-      if (c1 >= cols) c1 = cols - 1;
-      if (r1 >= rows) r1 = rows - 1;
-      for (let r = r0; r <= r1; r++) {
-        const o = r * cols;
-        for (let col = c0; col <= c1; col++) {
-          if (z > (zb[o + col] as number)) {
-            zb[o + col] = z;
-            win[o + col] = i + 1;
-          }
-        }
-      }
-    }
-    if ((pwl[i] as number) >= -0.3) {
-      const iu = Math.floor((x * u0 + y * u1 + z * u2) * smScale + smHalf);
-      const iw = Math.floor((x * w0 + y * w1 + z * w2) * smScale + smHalf);
-      if (iu >= 0 && iw >= 0 && iu < SM - 1 && iw < SM - 1) {
-        const d = x * l0 + y * l1 + z * l2;
-        const o = iw * SM + iu;
-        if (d > (smap[o] as number)) smap[o] = d;
-        if (d > (smap[o + 1] as number)) smap[o + 1] = d;
-        if (d > (smap[o + SM] as number)) smap[o + SM] = d;
-        if (d > (smap[o + SM + 1] as number)) smap[o + SM + 1] = d;
-      }
-    }
-  }
+  setView(c, vs, cx, cy, s.model.radius);
+  clearSplat(c);
+  splatPoints(c, c.points, 0, n);
 
   // --- shade the visible surface -------------------------------------------------------------------
-  const gain = 1 + 0.05 * s.flicker + 0.04 * (s.breath - 0.5) + 0.08 * s.typing * s.flicker;
   const ld = s.mood.load;
   const skull = cfg.kind === 'skull';
-  const rimK =
+  c.shade.exposure = 1 + 0.05 * s.flicker + 0.04 * (s.breath - 0.5) + 0.08 * s.typing * s.flicker;
+  c.shade.rim =
     cfg.rim *
     (1 + 1.8 * s.env + 1.0 * s.flash) *
     (1 + (skull ? LOAD_RIM_SKULL : LOAD_RIM_STATUE) * ld);
-  // fill from the opposite side (toward the viewer), back light behind the shadow side
-  const fi = 1 / Math.hypot(l0, 0.1, 0.75);
-  const f0 = -l0 * fi;
-  const f1 = 0.1 * fi;
-  const f2 = 0.75 * fi;
-  const side = l0 > 0 ? -1 : 1;
-  const ri = 1 / Math.hypot(0.8, 0.25, 0.55);
-  const r0 = side * 0.8 * ri;
-  const r1 = 0.25 * ri;
-  const r2 = -0.55 * ri;
-  const hvx = l0;
-  const hvy = l1;
-  const hvz = l2 + 1;
-  const ih = 1 / Math.hypot(hvx, hvy, hvz);
-  const crackLive = cfg.kind === 'statue' && s.crack.live;
   const glowPulse =
     (1 + 0.7 * s.env + 0.9 * s.flash) * (1 + (skull ? LOAD_GLOW_SKULL : LOAD_GLOW_STATUE) * ld);
-  const fadeFrom = rows * 0.83;
-  const fadeTo = rows * 0.985;
-  fillField(s, c);
-  const gamTop = gammaLut.length - 1;
-  for (let r = 0; r < rows; r++) {
-    let fade = 1;
-    if (cfg.kind === 'statue') {
-      const ft = Math.min(1, Math.max(0, (r + 0.5 - fadeFrom) / (fadeTo - fadeFrom)));
-      fade = 1 - ft * ft * (3 - 2 * ft);
-    }
-    for (let col = 0; col < cols; col++) {
-      const cell = r * cols + col;
-      const wi = win[cell] as number;
-      if (wi === 0) continue; // the background field is already in `vf` / `qf`
-      const i = wi - 1;
-      viewNormal(s, i, NRM);
-      const nx = NRM[0] as number;
-      const ny = NRM[1] as number;
-      const nz = NRM[2] as number;
-      const ao = md.ao[i] as number;
-      const ndl = nx * l0 + ny * l1 + nz * l2;
-      let lit = ndl > 0 ? ndl : 0;
-      if (lit > 0) {
-        const x = s.vx[i] as number;
-        const y = s.vy[i] as number;
-        const z = s.vz[i] as number;
-        const tu = (x * u0 + y * u1 + z * u2) * smScale + smHalf;
-        const tw = (x * w0 + y * w1 + z * w2) * smScale + smHalf;
-        const d = x * l0 + y * l1 + z * l2 + SM_BIAS;
-        const iu = Math.min(SM - 2, Math.max(0, Math.floor(tu)));
-        const iw = Math.min(SM - 2, Math.max(0, Math.floor(tw)));
-        const o = iw * SM + iu;
-        let open = 0;
-        if (d >= (smap[o] as number)) open++;
-        if (d >= (smap[o + 1] as number)) open++;
-        if (d >= (smap[o + SM] as number)) open++;
-        if (d >= (smap[o + SM + 1] as number)) open++;
-        lit *= open * 0.25;
-      }
-      const sky = 0.55 + 0.45 * (ny * 0.5 + 0.5);
-      const ao2 = 1 - cfg.aoStrength * (1 - ao * ao);
-      // key (bone white): shadowed Lambert, specular lobe on top
-      let spec = 0;
-      if (cfg.spec > 0 && lit > 0) {
-        const nh = (nx * hvx + ny * hvy + nz * hvz) * ih;
-        if (nh > 0) {
-          const n2 = nh * nh;
-          const n4 = n2 * n2;
-          const n8 = n4 * n4;
-          const n16 = n8 * n8;
-          spec = cfg.spec * n16 * n8 * n4 * n2 * (lit / (ndl > 0 ? ndl : 1));
-        }
-      }
-      const key = cfg.diffuse * lit * (0.2 + 0.8 * ao2) + spec;
-      // fill (crimson) from the opposite side: wrapped so that the whole shadow side is modelled,
-      // blocked only by deep occlusion (sockets, nostrils, under the chin)
-      const fw = (nx * f0 + ny * f1 + nz * f2 + 0.3) * (1 / 1.3);
-      const fillL = fw > 0 ? fw : 0;
-      const fill = cfg.fillGain * fillL * fillL * (0.15 + 0.85 * ao2) + cfg.ambient * ao2 * sky;
-      // thin back light (pale pink) along the silhouette on the shadow side
-      const bw = nx * r0 + ny * r1 + nz * r2;
-      const rimT = 1 - (nz > 0 ? nz : 0);
-      const rim = bw > 0 ? rimK * bw * rimT * (0.35 + 0.65 * ao) : 0;
-      let v = (key + fill + rim) * gain;
-      const total = key + fill + rim + 1e-4;
-      const gi = Math.round(v * GAMMA_SCALE);
-      v = gi <= 0 ? 0 : (gammaLut[gi > gamTop ? gamTop : gi] as number);
-      // colour by light: key -> bone white, fill -> crimson, rim -> pale pink
-      // (smoothstep and toneQ are written out here: a call returning a double allocates a heap
-      // number per cell once the optimiser stops inlining in a function this large)
-      let sh = ((fill + 0.6 * rim) / total - 0.2) * (1 / 0.6);
-      sh = sh < 0 ? 0 : sh > 1 ? 1 : sh;
-      let q = 0.95 * (sh * sh * (3 - 2 * sh)) * (rim > 0.5 * fill ? 0.55 : 1);
-      let tq = (0.5 - v) * (1 / 0.45);
-      tq = tq < 0 ? 0 : tq > 1 ? 1 : tq;
-      tq = tq * tq * (3 - 2 * tq) * 0.7;
-      if (q < tq) q = tq;
-      if (crackLive) {
-        crackAt(s, CK, i);
-        const line = CK[0] as number;
-        if (line > 0.02) {
-          v *= 1 - 0.92 * line;
-          const glow = CK[1] as number;
-          if (glow > 0.02) {
-            v += 0.2 * glow * glowPulse;
-            q = q * (1 - glow) + 0.95 * glow;
-          }
-        }
-      }
-      v *= fade;
-      vf[cell] = v;
-      qf[cell] = q;
-    }
-  }
-
-  // --- local contrast on the lit surface: smooth the splat noise, then bring the relief back --------
-  {
-    const tmp = c.tmp;
-    const sm = c.emb;
-    for (let r = 1; r < rows - 1; r++) {
-      for (let col = 1; col < cols - 1; col++) {
-        const cell = r * cols + col;
-        if (win[cell] === 0) continue;
-        let sum = 2 * (vf[cell] as number);
-        let w = 2;
-        const na = cell - 1;
-        const nb = cell + 1;
-        const nc = cell - cols;
-        const nd = cell + cols;
-        if (win[na] !== 0) {
-          sum += vf[na] as number;
-          w++;
-        }
-        if (win[nb] !== 0) {
-          sum += vf[nb] as number;
-          w++;
-        }
-        if (win[nc] !== 0) {
-          sum += vf[nc] as number;
-          w++;
-        }
-        if (win[nd] !== 0) {
-          sum += vf[nd] as number;
-          w++;
-        }
-        sm[cell] = sum / w;
-      }
-    }
-    for (let r = 1; r < rows - 1; r++) {
-      for (let col = 1; col < cols - 1; col++) {
-        const cell = r * cols + col;
-        if (win[cell] === 0) continue;
-        const v0 = sm[cell] as number;
-        let sum = 0;
-        let cnt = 0;
-        const lo = cell - 2;
-        const hi = cell + 2;
-        const up = cell - 2 * cols;
-        const dn = cell + 2 * cols;
-        if (win[lo] !== 0) {
-          sum += sm[lo] as number;
-          cnt++;
-        }
-        if (win[hi] !== 0) {
-          sum += sm[hi] as number;
-          cnt++;
-        }
-        if (up >= 0 && win[up] !== 0) {
-          sum += sm[up] as number;
-          cnt++;
-        }
-        if (dn < cols * rows && win[dn] !== 0) {
-          sum += sm[dn] as number;
-          cnt++;
-        }
-        const nv = cnt > 0 ? v0 + cfg.contrast * (v0 - sum / cnt) : v0;
-        tmp[cell] = nv > 0 ? nv : 0;
-      }
-    }
-    for (let r = 1; r < rows - 1; r++) {
-      for (let col = 1; col < cols - 1; col++) {
-        const cell = r * cols + col;
-        if (win[cell] !== 0) vf[cell] = tmp[cell] as number;
-      }
-    }
-  }
+  fillField(s, c); // the background field goes into the cells the head leaves empty
+  resolveHeadNormals(s, c);
+  shadeCells(c, c.points, c.shade);
+  if (cfg.kind === 'statue' && s.crack.live) applyCracks(s, c, glowPulse);
+  commitShade(c);
+  sharpenCells(c);
 
   // --- embers in the sockets (skull): glow from inside the 3D hollows ---------------------------------
   if (cfg.embers.length > 0) drawEmbers(s, c, hs, vs, cx, cy, glowPulse);
@@ -654,46 +336,8 @@ export function renderHead(s: HeadState, surface: ThemeSurface, fx: MutableEffec
   drawParticles(s, c);
   if (cfg.kind === 'statue' && s.crack.live) drawDust(s, c, hs, vs, cx, cy);
 
-  // --- emit the glyphs ---------------------------------------------------------------------------------
-  const { glyphs, colors } = surface;
-  const lut = c.lut;
-  const pal = c.pal;
-  const dimA = c.dim;
-  const ditherK = DITHER_STEPS * c.lutStep;
-  for (let row = 0; row < rows; row++) {
-    const sh = c.rowShift[row] as number;
-    for (let col = 0; col < cols; col++) {
-      const i = row * cols + col;
-      const sc = col - sh;
-      const j = sc < 0 || sc >= cols ? -1 : row * cols + sc;
-      const v = j < 0 ? 0 : (vf[j] as number);
-      // faint cells (the haze) thin out with a static scatter instead of ending on a hard edge
-      const edge = v < SOFT_EDGE ? ((c.noise[i] as number) / 255 - 0.5) * SOFT_SPREAD : 0;
-      if (!(v + edge >= K.EMPTY_L)) {
-        glyphs[i] = 0;
-        const o = i * 3;
-        colors[o] = 0;
-        colors[o + 1] = 0;
-        colors[o + 2] = 0;
-        continue;
-      }
-      const d = v + ((c.noise[i] as number) / 255 - 0.5) * ditherK;
-      const idx = d <= 0 ? 0 : d >= 1 ? LUT_N - 1 : Math.round(d * (LUT_N - 1));
-      const g = lut[idx] as number;
-      glyphs[i] = g === 0 ? 1 : g;
-      const q = qf[j] as number;
-      const pi = (q <= 0 ? 0 : q >= 1 ? PAL_N - 1 : Math.round(q * (PAL_N - 1))) * 3;
-      const k = (K.COLOR_K + K.COLOR_K_SPAN * (v > 1 ? 1 : v)) * (dimA[j] as number);
-      const o = i * 3;
-      const r8 = (pal[pi] as number) * k + 0.5;
-      const g8 = (pal[pi + 1] as number) * k + 0.5;
-      const b8 = (pal[pi + 2] as number) * k + 0.5;
-      colors[o] = r8 >= 255 ? 255 : r8 | 0;
-      colors[o + 1] = g8 >= 255 ? 255 : g8 | 0;
-      colors[o + 2] = b8 >= 255 ? 255 : b8 | 0;
-    }
-  }
-  gradeCells(glyphs, colors, cols * rows, s.mood.day, s.mood.warm);
+  writeCells(c, surface);
+  gradeCells(surface.glyphs, surface.colors, cols * rows, s.mood.day, s.mood.warm);
 }
 
 function drawEmbers(

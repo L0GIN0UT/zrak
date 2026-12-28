@@ -1,10 +1,13 @@
 import { createThemeRunner, runScript, type ThemeRunner } from './runner';
+import { BLACKHOLE_SCRIPTS, blackholeTheme } from './blackhole';
 import { EYE_SCRIPTS, eyeTheme } from './eye';
 import { EYE_PHOTO_SCRIPTS, eyePhotoTheme } from './eye-photo';
+import { EYEWALL_SCRIPTS, eyewallTheme } from './eyewall';
 import { RAIN_SCRIPTS, rainTheme } from './rain';
 import { SIGNAL_SCRIPTS, signalTheme } from './signal';
 import { SKULL_SCRIPTS, skullTheme } from './skull';
 import { STATUE_SCRIPTS, statueTheme } from './statue';
+import { SERPENT_SCRIPTS, serpentTheme } from './serpent';
 import { SWARM_SCRIPTS, swarmTheme } from './swarm';
 import type { InputScript, ThemeDefinition } from './types';
 
@@ -37,4 +40,7 @@ export const THEMES: Readonly<Record<string, ThemeEntry>> = Object.freeze({
   swarm: entry(swarmTheme, SWARM_SCRIPTS),
   statue: entry(statueTheme, STATUE_SCRIPTS),
   skull: entry(skullTheme, SKULL_SCRIPTS),
+  blackhole: entry(blackholeTheme, BLACKHOLE_SCRIPTS),
+  serpent: entry(serpentTheme, SERPENT_SCRIPTS),
+  eyewall: entry(eyewallTheme, EYEWALL_SCRIPTS),
 });

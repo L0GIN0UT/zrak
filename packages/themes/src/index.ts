@@ -44,5 +44,16 @@ export { STATUE_SCRIPTS, statueTheme } from './statue';
 export type { StatueState } from './statue';
 export { SKULL_SCRIPTS, skullTheme } from './skull';
 export type { SkullState } from './skull';
+export {
+  BLACKHOLE_CHARSET,
+  BLACKHOLE_SCRIPTS,
+  BlackholeConstants,
+  blackholeTheme,
+} from './blackhole';
+export type { BlackholeState } from './blackhole';
+export { EYEWALL_CHARSET, EYEWALL_SCRIPTS, EyewallConstants, eyewallTheme } from './eyewall';
+export type { EyewallState } from './eyewall';
+export { SERPENT_SCRIPTS, SerpentConstants, serpentTheme } from './serpent';
+export type { SerpentState } from './serpent';
 export { THEMES } from './registry';
 export type { ThemeEntry } from './registry';

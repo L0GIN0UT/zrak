@@ -781,6 +781,9 @@ export const enThemes: ThemeCopy = {
     swarm: 'Swarm',
     statue: 'Statue',
     skull: 'Skull',
+    blackhole: 'Black Hole',
+    serpent: 'Serpent',
+    eyewall: 'Wall of Eyes',
   },
   descriptions: {
     'eye-photo': 'An eye from a photograph: follows the cursor, tears into glitch on click.',
@@ -790,8 +793,21 @@ export const enThemes: ThemeCopy = {
     swarm: 'A flock of particles: chases the cursor and swirls around it.',
     statue: 'A marble head follows the cursor, a click leaves cracks.',
     skull: 'A skull turns to follow the cursor, the jaw snaps on click.',
+    blackhole:
+      'A black hole hangs in the middle and drags the field of symbols into itself; its disc leans toward the cursor.',
+    serpent:
+      'A python coiled into a cocoon: its head turns after the cursor, and a click makes it angry.',
+    eyewall: 'A living wall with some twenty eyes, every one of them following the cursor.',
   },
   reactions: {
+    blackhole: {
+      pointer: 'The disc leans toward the cursor',
+      click: 'An ejection: shock ring, jets and glitch',
+      audio: 'The disc shows the spectrum, bass pulses the ring',
+      typing: 'Clumps fall into the disc, more the faster you type',
+      time: 'Colder and darker at night, warmer at dusk',
+      load: 'A hotter, faster, more restless disc',
+    },
     eye: {
       pointer: 'The pupil follows the cursor',
       click: 'The eye blinks, glitch across the frame',
@@ -837,6 +853,22 @@ export const enThemes: ThemeCopy = {
       typing: 'The teeth chatter as you type',
       time: 'Colder and darker at night, warmer at dusk',
       load: 'Hotter eyes, the jaw trembles',
+    },
+    eyewall: {
+      pointer: 'Every eye watches the cursor, the nearest ones squint',
+      click: 'A blink wave from the click, with a glitch',
+      audio: 'Bass widens the pupils, beats make eyes blink',
+      typing: 'The eyes look down and read',
+      time: 'More eyes sleep at night, warmer at dusk',
+      load: 'Restless glances, more veins in the whites',
+    },
+    serpent: {
+      pointer: 'The head turns and nods to the cursor, the pupils follow it',
+      click: 'Anger: it lunges at the cursor, fangs out, with a glitch',
+      audio: 'The eyes and the dots on the coils flare with the bass',
+      typing: 'A shiver runs over the scales',
+      time: 'Colder and darker at night, warmer at dusk',
+      load: 'The coils breathe harder, the scales creep faster',
     },
     rain: {
       pointer: 'An umbrella: dry under the cursor',
