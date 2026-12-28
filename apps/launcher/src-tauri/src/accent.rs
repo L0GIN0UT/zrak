@@ -1,7 +1,8 @@
 //! The Windows colours follow the running wallpaper (off until the user asks for it).
 //!
 //! A wallpaper page reports one colour of its picture. While the accent setting is on, that colour
-//! becomes the system accent (the same preference the Windows settings page writes); while the
+//! becomes the system accent (the same preference the Windows settings page writes) and the frame
+//! of the active window; while the
 //! selection setting is on, it becomes the selection colour of this session (the frame dragged on
 //! the desktop, selected items of classic windows). The colours the user
 //! had are kept in a small file next to the settings, so they come back when the wallpapers stop,
@@ -34,6 +35,10 @@ const PERSONALIZE_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\T
 /// Title bars and window borders switch.
 const DWM_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\DWM");
 const PREVALENCE: PCWSTR = w!("ColorPrevalence");
+/// The colour of the frame of the active window (`0xFFBBGGRR`), and the two older values the
+/// window manager keeps beside it (`0xC4RRGGBB`).
+const BORDER: PCWSTR = w!("AccentColor");
+const COLORIZATION: [PCWSTR; 2] = [w!("ColorizationColor"), w!("ColorizationAfterglow")];
 /// The colour the wallpaper had when it was last applied: three numbers, nothing else.
 const LAST_FILE: &str = "accent-last.json";
 
@@ -199,6 +204,22 @@ fn write_dword(key: PCWSTR, name: PCWSTR, value: u32) {
             4,
         )
     };
+}
+
+/// The older form of a colour of the preference: `0xC4RRGGBB` for `0xFFBBGGRR`. Pure.
+pub fn colorization(accent: u32) -> u32 {
+    let [r, g, b, _] = accent.to_le_bytes();
+    0xC400_0000 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
+}
+
+/// The frame of the active window takes its colour from values of the window manager's own.
+/// Windows is meant to bring them along with the preference, but now and then it leaves the
+/// colour before in them, so they are written here; the window manager watches them.
+fn write_border(accent: u32) {
+    write_dword(DWM_KEY, BORDER, accent);
+    for name in COLORIZATION {
+        write_dword(DWM_KEY, name, colorization(accent));
+    }
 }
 
 /// Tells the shell that the colour settings changed (what the Windows settings page sends).
@@ -421,6 +442,7 @@ impl Worker {
     /// Puts our selection colour back when it is the one that should show and Windows shows
     /// another. Changes nothing when it is already there, so our own change does not echo.
     fn reassert(&mut self) {
+        self.reassert_border();
         let s = &self.inner;
         let Some(applied) = s.applied else { return };
         if !s.selection_set || !applied.selection {
@@ -429,6 +451,19 @@ impl Worker {
         let want = [colorref(applied.rgb) & 0x00FF_FFFF; 2];
         if read_selection() != want {
             write_selection(want);
+        }
+    }
+
+    /// The same for the frame of the active window: Windows may write the colour before into it
+    /// a moment after ours.
+    fn reassert_border(&self) {
+        let s = &self.inner;
+        let Some(applied) = s.applied else { return };
+        if s.accent_set
+            && applied.mode != SystemAccent::Off
+            && read_dword(DWM_KEY, BORDER) != Some(colorref(applied.rgb))
+        {
+            write_border(colorref(applied.rgb));
         }
     }
 
@@ -463,9 +498,11 @@ impl Worker {
         if want.mode != SystemAccent::Off {
             // Windows derives the start colour and the shades from the accent itself.
             write_pref(colour, colour)?;
+            write_border(colour);
             s.accent_set = true;
         } else if s.accent_set {
             write_pref(saved.start, saved.accent)?;
+            write_border(saved.accent);
             s.accent_set = false;
         }
         apply_switches(s, want.mode);
@@ -523,6 +560,7 @@ impl Worker {
                 eprintln!("asci-launcher: accent colour not restored: {e}");
                 return; // `saved` and the file stay: tried again at the next chance
             }
+            write_border(saved.accent);
             s.accent_set = false;
         }
         s.saved = None;
@@ -578,6 +616,12 @@ mod tests {
     fn a_colour_is_packed_the_way_windows_keeps_it() {
         assert_eq!(colorref([0xB0, 0x30, 0x3F]), 0xFF3F_30B0);
         assert_eq!(colorref([0, 0, 0]), 0xFF00_0000);
+    }
+
+    #[test]
+    fn the_older_form_of_a_colour_swaps_red_and_blue() {
+        assert_eq!(colorization(colorref([0xA0, 0x33, 0x46])), 0xC4A0_3346);
+        assert_eq!(colorization(0xFFD4_7800), 0xC400_78D4);
     }
 
     #[test]
