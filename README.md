@@ -22,7 +22,7 @@ Privacy is a product feature:
 
 ## Themes
 
-`eye`, `eye-photo`, `signal`, `swarm`, `skull`, `statue`, `rain`. A theme is plain data plus pure functions: it receives smoothed input values and draws character cells — no DOM, timers, clock, randomness or network.
+`eye`, `eye-photo`, `signal`, `swarm`, `skull`, `statue`, `rain`, `blackhole`, `serpent`, `eyewall`. A theme is plain data plus pure functions: it receives smoothed input values and draws character cells — no DOM, timers, clock, randomness or network.
 
 ## Library, colours and cursors
 
